@@ -3,11 +3,12 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
 
-type Kind = 'local-folder' | 'settings';
+type Kind = 'local-folder' | 'settings' | 'connector';
 interface Platform {
   localFolders: boolean;
   settings: boolean;
   settingsMaxKb: number;
+  connectors: boolean;
   source: 'console' | 'app.yaml';
 }
 interface SkillCaps {
@@ -42,6 +43,7 @@ interface Resp {
 const KIND_LABEL: Record<Kind, string> = {
   'local-folder': 'Dossiers choisis par l’utilisateur',
   settings: 'Réglages conservés par la Forge',
+  connector: 'Connecteurs du catalogue',
 };
 
 /** Accès étendus des outils (ADR-001, niveau N1) : interrupteurs généraux, ouverture par skill, outils concernés. */
@@ -55,7 +57,7 @@ export function CapabilitiesTab() {
   const load = useCallback(() => {
     api<Resp>('/api/admin/capabilities').then((d) => {
       setData(d);
-      setForm({ localFolders: d.platform.localFolders, settings: d.platform.settings, settingsMaxKb: d.platform.settingsMaxKb });
+      setForm({ localFolders: d.platform.localFolders, settings: d.platform.settings, settingsMaxKb: d.platform.settingsMaxKb, connectors: d.platform.connectors });
     }, (e) => setError(e.message));
   }, []);
   useEffect(load, [load]);
@@ -96,7 +98,7 @@ export function CapabilitiesTab() {
 
   if (!data || !form) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
   const p = data.platform;
-  const dirty = form.localFolders !== p.localFolders || form.settings !== p.settings || form.settingsMaxKb !== p.settingsMaxKb;
+  const dirty = form.localFolders !== p.localFolders || form.settings !== p.settings || form.settingsMaxKb !== p.settingsMaxKb || form.connectors !== p.connectors;
 
   return (
     <div>
@@ -127,6 +129,10 @@ export function CapabilitiesTab() {
         <label className="interrupteur">
           <input type="checkbox" checked={form.settings} onChange={(e) => setForm({ ...form, settings: e.target.checked })} /> {KIND_LABEL.settings}
           <span className="aide"> — par utilisateur et par outil, sur tous ses postes</span>
+        </label>
+        <label className="interrupteur">
+          <input type="checkbox" checked={form.connectors} onChange={(e) => setForm({ ...form, connectors: e.target.checked })} /> {KIND_LABEL.connector}
+          <span className="aide"> — API interrogées par la Forge, en lecture (catalogue : onglet « Connecteurs »)</span>
         </label>
         <label className="champ" style={{ maxWidth: 260 }}>
           Taille maximale des réglages (Ko)

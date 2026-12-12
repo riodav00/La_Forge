@@ -17,7 +17,9 @@ export interface AppConfig {
   browser: { channel: string };
   sessionTtlHours: number;
   /** Capacités des outils (ADR-001) : interrupteurs généraux, au-dessus de ce que chaque skill autorise. */
-  capabilities?: { localFolders: boolean; settings: boolean; settingsMaxKb: number };
+  capabilities?: { localFolders: boolean; settings: boolean; settingsMaxKb: number; connectors?: boolean };
+  /** Secrets des connecteurs (core/secrets.ts) : variables d'environnement, ou Azure Key Vault (à venir). */
+  secrets?: { provider: 'env' | 'azure-keyvault'; keyVaultUrl?: string };
 }
 
 export interface LlmProviderConfig {

@@ -1,17 +1,19 @@
-/* La Forge : SDK des capacités, version 1. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
+/* La Forge : SDK des capacités, version 2. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
  * L'outil n'accède à rien lui-même : chaque demande est transmise à l'hôte (l'interface de la Forge), qui la
  * vérifie contre la déclaration de l'outil lue côté serveur. Sans hôte, repli sur le choix de fichiers et le
  * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire. */
 (function () {
   'use strict';
-  var caps = { slots: [], settings: false };
+  var caps = { slots: [], settings: false, connectors: [] };
   try {
     var el = document.querySelector('script[data-forge-capabilities]');
     if (el) caps = JSON.parse(el.textContent || '{}');
   } catch (e) {
-    caps = { slots: [], settings: false };
+    caps = { slots: [], settings: false, connectors: [] };
   }
   var slots = Array.isArray(caps.slots) ? caps.slots : [];
+  var operations = Array.isArray(caps.connectors) ? caps.connectors : [];
+  var MAX_INPUT = 16 * 1024;
   var MAX_SETTINGS = 64 * 1024;
   var hosted = window.parent !== window;
   var pending = new Map();
@@ -63,7 +65,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory' };
       readyPromise = hosted
-        ? send('hello', { sdk: 1 }, 4000).then(
+        ? send('hello', { sdk: 2 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -173,8 +175,24 @@
     }
   });
 
+  /** Interroge une opération du catalogue des connecteurs : c'est la Forge qui appelle l'API, jamais l'outil. */
+  function call(operation, input) {
+    if (operations.indexOf(operation) < 0) return fail('Opération « ' + operation + ' » non déclarée.');
+    var text;
+    try {
+      text = JSON.stringify(input === undefined ? {} : input);
+    } catch (e) {
+      return fail('Paramètres invalides : un objet simple (texte, nombres) est attendu.');
+    }
+    if (text.length > MAX_INPUT) return fail('Paramètres trop volumineux.');
+    return ready().then(function (mode) {
+      if (!mode.hosted) return fail('Cette fonction interroge un service par la Forge : ouvrez l\'outil dans la Forge pour l\'utiliser.');
+      return send('call', { operation: operation, input: JSON.parse(text) }, 60000);
+    });
+  }
+
   var forge = Object.freeze({
-    version: 1,
+    version: 2,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);
@@ -205,7 +223,8 @@
         return { name: fileName, where: 'download' };
       });
     },
-    settings: settings
+    settings: settings,
+    call: call
   });
 
   Object.defineProperty(window, 'forge', { value: forge, writable: false, configurable: false, enumerable: false });

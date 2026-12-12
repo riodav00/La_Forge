@@ -5,7 +5,7 @@
  */
 import { all, one, run } from './db.ts';
 
-export type ConfigKind = 'policy' | 'dependencies' | 'skill';
+export type ConfigKind = 'policy' | 'dependencies' | 'skill' | 'connectors';
 
 export interface ConfigVersion<T> {
   version: number;

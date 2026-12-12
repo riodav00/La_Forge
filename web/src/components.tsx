@@ -154,8 +154,8 @@ export function formatDate(s: string | null | undefined): string {
 export function ToolFrame({ url, title, host }: { url: string; title: string; host?: HostConfig }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [, setTick] = useState(0);
-  const hasCaps = Boolean(host && (host.capabilities.slots.length || host.capabilities.settings));
-  const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}` : '';
+  const hasCaps = Boolean(host && (host.capabilities.slots.length || host.capabilities.settings || host.capabilities.connectors?.length));
+  const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}|${host.sessionId ?? ''}` : '';
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
   useEffect(() => {
@@ -198,7 +198,7 @@ function AccessPanel({ host, config }: { host: ForgeHost; config: HostConfig }) 
     <div className="acces-outil" aria-label="Accès de cet outil">
       <div className="acces-titre">
         <strong>Accès de cet outil</strong>
-        <span className="aide">Vous choisissez vous-même les dossiers ; l'outil n'accède à rien d'autre.</span>
+        <span className="aide">L'outil n'accède qu'à ce qui est listé ici ; vous choisissez vous-même les dossiers.</span>
       </div>
       {config.capabilitiesChanged && <div className="message attention">Cette version de l'outil demande des accès différents : choisissez à nouveau les dossiers.</div>}
       {!supported && config.capabilities.slots.length > 0 && (
@@ -224,6 +224,19 @@ function AccessPanel({ host, config }: { host: ForgeHost; config: HostConfig }) 
                 {st.status !== 'none' && <button className="btn petit lien" onClick={act(() => host.forget(s.id))}>Oublier</button>}
               </span>
             )}
+          </div>
+        );
+      })}
+      {(config.capabilities.connectors ?? []).map((ref) => {
+        const op = host.operations.find((o) => o.ref === ref);
+        return (
+          <div className="acces-ligne" key={ref}>
+            <span className="badge info">Service</span>
+            <span className="acces-libelle">{op ? `${op.label} — ${op.connector}` : ref}</span>
+            <span className={`acces-etat ${op && !op.available ? 'prompt' : 'granted'}`}>
+              {op && !op.available ? `indisponible : ${op.reason}` : 'interrogé par la Forge, en lecture'}
+              {op?.provider && <span className="aide"> · source : {op.provider}</span>}
+            </span>
           </div>
         );
       })}

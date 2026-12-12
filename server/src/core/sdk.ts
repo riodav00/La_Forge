@@ -8,15 +8,30 @@ import { resolve } from 'node:path';
 import { assertEmbeddable, sha256 } from './dependencies.ts';
 
 export const SDK_ATTR = 'data-forge-sdk';
-export const SDK_VERSION = '1';
+export const SDK_VERSION = '2';
 
 let cached: { content: string; sha256: string } | undefined;
 
+function readSdk(file: string): { content: string; sha256: string } {
+  const content = readFileSync(resolve(import.meta.dirname, '..', 'sdk', file), 'utf8').replace(/\r\n?/g, '\n');
+  assertEmbeddable(content);
+  return { content, sha256: sha256(content) };
+}
+
+/** SDK actuel : celui que le packaging insère. */
 export function forgeSdk(): { content: string; sha256: string } {
-  if (!cached) {
-    const content = readFileSync(resolve(import.meta.dirname, '..', 'sdk', 'forge-sdk.js'), 'utf8').replace(/\r\n?/g, '\n');
-    assertEmbeddable(content);
-    cached = { content, sha256: sha256(content) };
-  }
+  cached ??= readSdk('forge-sdk.js');
   return cached;
+}
+
+let previous: Map<string, number> | undefined;
+
+/**
+ * Versions antérieures encore acceptées dans les outils publiés (empreinte → version) : un outil packagé avec le SDK 1
+ * (dossiers, réglages) reste conforme. Les connecteurs exigent le SDK actuel.
+ */
+export function acceptedSdkVersion(hash: string): number | null {
+  if (hash === forgeSdk().sha256) return Number(SDK_VERSION);
+  previous ??= new Map([[readSdk('forge-sdk-1.js').sha256, 1]]);
+  return previous.get(hash) ?? null;
 }

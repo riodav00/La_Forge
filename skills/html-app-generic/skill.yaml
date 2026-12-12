@@ -3,14 +3,15 @@ name: Petite application interactive
 module: web-app
 description: Petite application autonome sans accès externe (calculateur, formulaire, liste de contrôle, visualisation).
 contract: none
-# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
-capabilities: [local-folder, settings]
+# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
+# connecteurs du catalogue (docs/CONNECTEURS.md).
+capabilities: [local-folder, settings, connector]
 
 scope: |
   Peut : calculateurs, simulateurs, formulaires à remplir puis imprimer ou télécharger, listes de contrôle,
   petits graphiques à partir de valeurs saisies, convertisseurs, aide-mémoire interactifs.
-  Ne peut pas : accéder à Internet ou à un site, envoyer des e-mails ou des formulaires à un serveur, se connecter à une
-  application de l'entreprise, utiliser la caméra ou le micro.
+  Ne peut pas : accéder librement à Internet ou à un site (seuls les services référencés par la Forge, s'ils sont
+  ouverts, peuvent être interrogés), envoyer des e-mails ou des formulaires à un serveur, utiliser la caméra ou le micro.
 
 instructions: |
   - Interface simple et lisible, en français, utilisable au clavier, avec des libellés explicites.

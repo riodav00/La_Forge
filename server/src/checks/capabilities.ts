@@ -7,16 +7,17 @@
  * C'est une défense en profondeur : l'hôte refuse de toute façon ce qui n'est pas déclaré côté serveur.
  */
 import { extractCapabilities, forbiddenCapabilities, isEmpty, type CapabilityKind } from '../core/capabilities.ts';
+import { connectorProblems } from '../core/connectors.ts';
 import { sha256 } from '../core/dependencies.ts';
 import type { ResolvedRule, RuleSet } from '../core/policy.ts';
-import { forgeSdk } from '../core/sdk.ts';
+import { acceptedSdkVersion, SDK_VERSION } from '../core/sdk.ts';
 import type { HtmlFacts } from './static.ts';
 import type { CheckResult, Finding } from './types.ts';
 
 /** Règle par défaut, si la politique en base est antérieure à la règle (elle reste exécutée, bloquante). */
 export const CAPS_RULE: ResolvedRule = {
   id: 'caps.declared',
-  title: 'Accès déclarés et respectés (dossiers, réglages)',
+  title: 'Accès déclarés et respectés (dossiers, réglages, connecteurs)',
   description: 'Le code n\'utilise que les accès déclarés, par le SDK de la Forge, sans détour.',
   enabled: true,
   severity: 'blocking',
@@ -27,7 +28,13 @@ const SLOT_METHODS: Record<string, 'read' | 'write'> = { 'forge.files': 'read', 
 const OTHER_METHODS = new Set(['forge.ready', 'forge.slot']);
 const SETTINGS_METHODS = new Set(['forge.settings.get', 'forge.settings.set']);
 
-export function capabilityCheck(html: string, facts: HtmlFacts, rules: RuleSet, allowed: readonly CapabilityKind[] = []): CheckResult[] {
+export function capabilityCheck(
+  html: string,
+  facts: HtmlFacts,
+  rules: RuleSet,
+  allowed: readonly CapabilityKind[] = [],
+  allowedOps: readonly string[] = [],
+): CheckResult[] {
   const policyRule = rules.get('caps.declared');
   // La règle est obligatoire : désactivée dans une politique, elle reste exécutée (comme les contrôles obligatoires du module).
   const rule: ResolvedRule = policyRule ? { ...policyRule, enabled: true, severity: 'blocking' } : CAPS_RULE;
@@ -39,21 +46,28 @@ export function capabilityCheck(html: string, facts: HtmlFacts, rules: RuleSet, 
   if (embedded.error) findings.push({ message: embedded.error });
   const forbidden = forbiddenCapabilities(caps, allowed);
   if (forbidden) findings.push({ message: forbidden });
+  if (caps.connectors.length) for (const message of connectorProblems(caps, allowedOps)) findings.push({ message });
 
-  const official = forgeSdk().sha256;
   if (facts.sdkScripts.length > 1) findings.push({ message: 'SDK de la Forge présent plusieurs fois' });
   for (const s of facts.sdkScripts) {
-    if (sha256(s.content) !== official) findings.push({ message: 'SDK de la Forge modifié (empreinte différente)', location: s.line ? `ligne ${s.line}` : undefined });
+    const version = acceptedSdkVersion(sha256(s.content));
+    const location = s.line ? `ligne ${s.line}` : undefined;
+    if (version === null) findings.push({ message: 'SDK de la Forge modifié (empreinte différente)', location });
+    else if (caps.connectors.length && String(version) !== SDK_VERSION)
+      findings.push({ message: `SDK de la Forge version ${version} : les connecteurs demandent la version ${SDK_VERSION} (republier l'outil)`, location });
   }
   const declared = !isEmpty(caps);
   if (declared && !facts.sdkScripts.length) findings.push({ message: 'Capacités déclarées sans le SDK de la Forge' });
   if (!declared && facts.sdkScripts.length) findings.push({ message: 'SDK de la Forge présent sans capacité déclarée' });
 
   // Sans SDK, un objet « forge » appartient à l'outil lui-même : seuls les appels au nom des méthodes du SDK sont relevés.
-  const uses = declared || facts.sdkScripts.length ? facts.forgeUses : facts.forgeUses.filter((u) => u.kind === 'call' && (u.path in SLOT_METHODS || SETTINGS_METHODS.has(u.path)));
+  const uses =
+    declared || facts.sdkScripts.length
+      ? facts.forgeUses
+      : facts.forgeUses.filter((u) => u.kind === 'call' && (u.path in SLOT_METHODS || SETTINGS_METHODS.has(u.path) || u.path === 'forge.call'));
   for (const u of uses) {
     if (u.kind === 'indirect') {
-      findings.push({ message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …) ou forge.settings directement`, location: u.line });
+      findings.push({ message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …) ou forge.settings directement`, location: u.line });
       continue;
     }
     const access = SLOT_METHODS[u.path];
@@ -66,6 +80,9 @@ export function capabilityCheck(html: string, facts: HtmlFacts, rules: RuleSet, 
       if (!slot) findings.push({ message: `${u.path}('${u.slot}') : emplacement non déclaré dans le manifeste`, location: u.line });
       else if (slot.access !== access)
         findings.push({ message: `${u.path}('${u.slot}') : l'emplacement est déclaré en ${slot.access === 'read' ? 'lecture' : 'enregistrement'}`, location: u.line });
+    } else if (u.path === 'forge.call') {
+      if (typeof u.slot !== 'string') findings.push({ message: "forge.call() doit recevoir l'opération écrite en toutes lettres (ex. forge.call('connecteur.operation', {…}))", location: u.line });
+      else if (!caps.connectors.includes(u.slot)) findings.push({ message: `forge.call('${u.slot}') : opération non déclarée dans le manifeste ("connectors")`, location: u.line });
     } else if (SETTINGS_METHODS.has(u.path)) {
       if (!caps.settings) findings.push({ message: `${u.path}() : réglages non déclarés dans le manifeste ("settings": true)`, location: u.line });
     } else if (!OTHER_METHODS.has(u.path)) {

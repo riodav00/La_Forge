@@ -9,6 +9,7 @@ import { staticAnalysis } from '../../server/src/checks/static.ts';
 import { parseAssertions } from '../../server/src/checks/assertions.ts';
 import { findDependency, sha256 } from '../../server/src/core/dependencies.ts';
 import { allowedCapabilities, forbiddenCapabilities, isEmpty, parseCapabilities } from '../../server/src/core/capabilities.ts';
+import { allowedOperations, connectorProblems } from '../../server/src/core/connectors.ts';
 import { packageHtml } from '../../server/src/packaging/html.ts';
 import { PackagingError, type Draft, type GeneratorModule, type ModuleManifest } from '../../server/src/modules/types.ts';
 import { buildGenerationRequest, buildRepairRequest } from './prompt.ts';
@@ -168,6 +169,8 @@ const webApp: GeneratorModule = {
     if (capabilities && !isEmpty(capabilities)) {
       const forbidden = forbiddenCapabilities(capabilities, allowedCapabilities(env.skill));
       if (forbidden) throw new PackagingError('caps.declared', forbidden);
+      const problems = capabilities.connectors.length ? connectorProblems(capabilities, allowedOperations(env.skill)) : [];
+      if (problems.length) throw new PackagingError('caps.declared', problems.join(' ; '));
     }
     const content = packageHtml(
       draft.source,
@@ -180,7 +183,7 @@ const webApp: GeneratorModule = {
   },
 
   check(artifact, env) {
-    return runHtmlChecks(artifact.content, env, manifest.allowedDependencies, allowedCapabilities(env.skill));
+    return runHtmlChecks(artifact.content, env, manifest.allowedDependencies, allowedCapabilities(env.skill), allowedOperations(env.skill));
   },
 
   reviewSource(artifact) {

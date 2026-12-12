@@ -26,6 +26,7 @@ const CAPS: Capabilities = {
     { id: 'sortie', kind: 'local-folder', label: 'Dossier des résultats', access: 'write', accept: ['.csv'] },
   ],
   settings: true,
+  connectors: [],
 };
 const ALL: CapabilityKind[] = ['local-folder', 'settings'];
 
@@ -65,7 +66,7 @@ afterAll(() => closeBrowser());
 describe('déclaration des capacités', () => {
   it('normalise et valide la déclaration proposée par le LLM', () => {
     const c = parseCapabilities({ slots: [{ id: 'entree', kind: 'local-folder', label: ' Factures ', access: 'read', accept: ['.XLSX'] }] });
-    expect(c).toEqual({ slots: [{ id: 'entree', kind: 'local-folder', label: 'Factures', access: 'read', accept: ['.xlsx'] }], settings: false });
+    expect(c).toEqual({ slots: [{ id: 'entree', kind: 'local-folder', label: 'Factures', access: 'read', accept: ['.xlsx'] }], settings: false, connectors: [] });
     expect(() => parseCapabilities({ slots: [{ id: 'Entrée', kind: 'local-folder', label: 'x', access: 'read' }] })).toThrow(/identifiant/);
     expect(() => parseCapabilities({ slots: [{ id: 'a', kind: 'local-folder', label: 'x', access: 'write', accept: ['.exe'] }] })).toThrow(/\.exe/);
     expect(() => parseCapabilities({ slots: [{ id: 'a', kind: 'connector', label: 'x', access: 'read' }] })).toThrow();
@@ -243,7 +244,7 @@ describe('contexte utilisateur conservé par la Forge', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ version: 1, capabilities: CAPS, capHash: capabilitiesHash(CAPS), settings: null, meta: {}, capabilitiesChanged: false });
     const plain = (await call('GET', `/api/tools/${plainId}/context`)).json();
-    expect(plain.capabilities).toEqual({ slots: [], settings: false });
+    expect(plain.capabilities).toEqual({ slots: [], settings: false, connectors: [] });
   });
 
   it('les réglages suivent l\'utilisateur et restent propres à chacun', async () => {
@@ -304,7 +305,7 @@ describe('contexte utilisateur conservé par la Forge', () => {
     try {
       const { allowedCapabilities } = await import('../src/core/capabilities.ts');
       const allowed = allowedCapabilities(loadSkillFromDisk('html-app-generic'));
-      expect(allowed).toEqual(['settings']);
+      expect(allowed).toEqual(['settings', 'connector']);
       expect(caps(await check(pack(doc(GOOD), CAPS), allowed)).verdict).toBe('fail');
     } finally {
       setAppConfig({ capabilities: before });
@@ -427,15 +428,15 @@ describe('administration des accès', () => {
     const call = await adminCall();
     const before = (await call('GET', '/api/admin/capabilities')).json();
     expect(before.platform).toMatchObject({ localFolders: true, settings: true, source: 'app.yaml' });
-    expect(before.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['local-folder', 'settings'] });
+    expect(before.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['local-folder', 'settings', 'connector'] });
     expect(before.tools.find((t: { id: string }) => t.id === 'outil-capacites')).toMatchObject({ settings: true, users: expect.any(Number) });
 
     const off = await call('PUT', '/api/admin/capabilities', { localFolders: false, settings: true, settingsMaxKb: 16 });
     expect(off.json()).toMatchObject({ rescanAdvised: true, platform: { localFolders: false, settingsMaxKb: 16, source: 'console' } });
     const { allowedCapabilities } = await import('../src/core/capabilities.ts');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['settings']);
+    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['settings', 'connector']);
     await call('POST', '/api/admin/capabilities/reset');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['local-folder', 'settings']);
+    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['local-folder', 'settings', 'connector']);
 
     expect((await call('PUT', '/api/admin/skills/excel-processing/capabilities', { capabilities: ['settings'] })).statusCode).toBe(200);
     const after = (await call('GET', '/api/admin/capabilities')).json();

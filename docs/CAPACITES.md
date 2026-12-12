@@ -135,15 +135,13 @@ Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`.
   l'API aux seuls sites autorisés, par exemple `FileSystemReadAskForUrls`, `FileSystemWriteAskForUrls` ou `DefaultFileSystem…Setting`.
   Elles permettent d'autoriser la Forge et elle seule à demander un dossier. Elles ne sont pas nécessaires au fonctionnement.
 
-## Ce qui n'est pas encore fait (étapes suivantes de l'ADR)
+## Connecteurs (phase 2)
 
-Les fonctions suivantes ne sont **pas encore réalisées** :
+Les API interrogées par la Forge (`forge.call`) sont décrites dans [CONNECTEURS.md](CONNECTEURS.md).
 
-- connecteurs (OneDrive, Outlook, API internes) ;
-- authentification Entra ID ;
-- Azure Key Vault ;
-- traitement par lot.
+## Ce qui n'est pas encore fait
 
-L'architecture les prévoit. Le schéma accepte de nouveaux types de capacités, l'hôte achemine les messages et le contexte
-utilisateur est conservé côté serveur. Tant qu'aucun connecteur n'est configuré par la DSI, ces types restent refusés :
-le schéma ne connaît aujourd'hui que `local-folder` et `settings`.
+- Écriture et envoi par les connecteurs, avec confirmation de l'utilisateur.
+- Validation par un administrateur des outils qui utilisent un connecteur.
+- Authentification Entra ID (droits délégués) et Azure Key Vault.
+- Traitement par lot.

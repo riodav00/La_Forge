@@ -382,6 +382,13 @@ pre.extrait {
 .essai { border: 1px solid var(--bord); border-radius: var(--rayon); overflow: hidden; background: #fff; box-shadow: var(--ombre-sm); }
 .essai-entete { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--bord); font-size: .86rem; font-weight: 500; color: var(--encre); background: var(--fond); }
 .essai .cadre-outil { border: 0; border-radius: 0; height: 600px; display: block; }
+/* Avec le panneau « Accès de cet outil », l'iframe garde sa hauteur (sinon elle se réduit à 150 px). */
+.essai .cadre-avec-acces .cadre-outil { flex: none; height: 75vh; min-height: 600px; }
+.essai-agrandir { margin-left: auto; }
+/* Essai agrandi : tout l'écran, l'iframe occupe la place restante. */
+.essai-large { position: fixed; inset: 12px; z-index: 1000; display: flex; flex-direction: column; box-shadow: 0 0 0 100vmax rgb(15 23 42 / .45); }
+.essai-large .cadre-outil, .essai-large .cadre-avec-acces .cadre-outil { flex: 1; height: auto; min-height: 0; }
+.essai-large .cadre-avec-acces { flex: 1; min-height: 0; }
 .point-live { width: 8px; height: 8px; border-radius: 50%; background: var(--vert-vif); box-shadow: 0 0 0 3px #d1fae5; }
 .publication .actions .aide { display: inline-flex; align-items: center; gap: 4px; }
 

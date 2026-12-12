@@ -1,0 +1,288 @@
+/**
+ * Passerelle des connecteurs (ADR-001, phase 2) : le seul point par lequel un outil atteint une API.
+ *
+ * Pour chaque appel, dans l'ordre :
+ * 1. l'opération existe dans le catalogue et figure dans la déclaration de l'outil (lue côté serveur) ;
+ * 2. le connecteur est disponible (actif, interrupteur général ouvert, authentification prête) ;
+ * 3. les entrées respectent le schéma du catalogue (types, longueurs, motifs, valeurs permises, aucun paramètre en trop) ;
+ * 4. quotas par utilisateur (minute, jour) et débit maximal vers le fournisseur ;
+ * 5. appel avec l'URL figée du catalogue, sans redirection, avec délai et taille de réponse bornés ;
+ * 6. réponse transmise en entier (lecture), sauf si le catalogue la restreint à certains champs (output.pick) ;
+ * 7. trace (connector_calls) : qui, quel outil, quelle opération, résultat, durée, volume — jamais le contenu.
+ */
+import { all, one, run } from '../core/db.ts';
+import { connectorAvailability, currentConnectors, findOperation, type Connector, type InputField, type Operation } from '../core/connectors.ts';
+import { readSecret } from '../core/secrets.ts';
+
+export class ConnectorError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface CallContext {
+  userId: number | null;
+  toolId?: string | null;
+  sessionId?: string | null;
+  /** Opérations déclarées par l'outil (lues côté serveur). null : test depuis la console d'administration. */
+  declared: readonly string[] | null;
+}
+
+export interface CallResult {
+  value: unknown;
+  status: number;
+  durationMs: number;
+  bytes: number;
+}
+
+// ------------------------------------------------------------------ Entrées
+
+function checkField(name: string, f: InputField, v: unknown): string {
+  const bad = (why: string) => new ConnectorError(`Paramètre « ${name} » (${f.label}) : ${why}`, 400, 'input');
+  let text: string;
+  switch (f.type) {
+    case 'string':
+      if (typeof v !== 'string') throw bad('texte attendu');
+      if (f.minLength !== undefined && v.trim().length < f.minLength) throw bad(`${f.minLength} caractères au minimum`);
+      if (v.length > f.maxLength) throw bad(`${f.maxLength} caractères au maximum`);
+      if (f.pattern && !new RegExp(`^(?:${f.pattern})$`).test(v)) throw bad('format invalide');
+      text = v;
+      break;
+    case 'integer':
+    case 'number':
+      if (typeof v !== 'number' || !Number.isFinite(v) || (f.type === 'integer' && !Number.isInteger(v))) throw bad(f.type === 'integer' ? 'nombre entier attendu' : 'nombre attendu');
+      if (f.min !== undefined && v < f.min) throw bad(`minimum ${f.min}`);
+      if (f.max !== undefined && v > f.max) throw bad(`maximum ${f.max}`);
+      text = String(v);
+      break;
+    case 'boolean':
+      if (typeof v !== 'boolean') throw bad('vrai ou faux attendu');
+      text = String(v);
+      break;
+  }
+  if (f.enum && !f.enum.map(String).includes(text)) throw bad(`valeurs permises : ${f.enum.join(', ')}`);
+  return text;
+}
+
+/** Entrées validées, sous forme de texte, par nom d'entrée. Tout paramètre non décrit au catalogue est refusé. */
+export function validateInput(op: Operation, raw: unknown): Map<string, string> {
+  if (raw === undefined || raw === null) raw = {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new ConnectorError('Paramètres invalides : un objet est attendu.', 400, 'input');
+  const input = raw as Record<string, unknown>;
+  const unknown = Object.keys(input).filter((k) => !(k in op.input));
+  if (unknown.length) throw new ConnectorError(`Paramètre(s) inconnu(s) : ${unknown.join(', ')}`, 400, 'input');
+  const out = new Map<string, string>();
+  for (const [name, f] of Object.entries(op.input)) {
+    const v = input[name];
+    if (v === undefined || v === null || v === '') {
+      if (f.required) throw new ConnectorError(`Paramètre « ${name} » (${f.label}) obligatoire`, 400, 'input');
+      continue;
+    }
+    out.set(name, checkField(name, f, v));
+  }
+  return out;
+}
+
+/** URL figée du catalogue : chemin (entrées « {nom} » encodées) puis paramètres de requête. */
+export function buildUrl(c: Connector, op: Operation, values: Map<string, string>): URL {
+  const used = new Set<string>();
+  const path = op.path.replace(/\{([a-z][a-z0-9_]*)\}/g, (_m, name: string) => {
+    used.add(name);
+    return encodeURIComponent(values.get(name) ?? '');
+  });
+  const url = new URL(c.baseUrl + path);
+  if (url.origin !== new URL(c.baseUrl).origin) throw new ConnectorError('URL hors du connecteur', 500, 'url');
+  for (const [name, v] of values) if (!used.has(name)) url.searchParams.set(op.input[name].param ?? name, v);
+  return url;
+}
+
+// ------------------------------------------------------------------ Réponse
+
+interface PickNode {
+  array: boolean;
+  children: Map<string, PickNode>;
+}
+
+function pickTree(paths: readonly string[]): Map<string, PickNode> {
+  const root = new Map<string, PickNode>();
+  for (const p of paths) {
+    let level = root;
+    for (const seg of p.split('.')) {
+      const array = seg.endsWith('[]');
+      const key = array ? seg.slice(0, -2) : seg;
+      let node = level.get(key);
+      if (!node) {
+        node = { array, children: new Map() };
+        level.set(key, node);
+      }
+      node.array ||= array;
+      level = node.children;
+    }
+  }
+  return root;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isScalar = (v: unknown) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
+
+function leaf(v: unknown): unknown {
+  if (isScalar(v)) return v;
+  if (Array.isArray(v) && v.every(isScalar)) return v;
+  return null; // objet non décrit au catalogue : jamais transmis en bloc
+}
+
+function applyNode(node: PickNode, v: unknown): unknown {
+  const one = (item: unknown) => (node.children.size ? (isRecord(item) ? applyLevel(node.children, item) : null) : leaf(item));
+  if (node.array) return Array.isArray(v) ? v.slice(0, 1000).map(one) : null;
+  return v === undefined ? null : one(v);
+}
+
+function applyLevel(level: Map<string, PickNode>, obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, node] of level) out[key] = applyNode(node, obj[key]);
+  return out;
+}
+
+/** Restriction facultative (output.pick) : ne garde que les champs listés. Un champ absent vaut null. */
+export function pickFields(data: unknown, paths: readonly string[]): unknown {
+  return isRecord(data) ? applyLevel(pickTree(paths), data) : null;
+}
+
+// ------------------------------------------------------------------ Quotas et débit
+
+const nextSlot = new Map<string, number>();
+
+async function throttle(c: Connector): Promise<void> {
+  const now = Date.now();
+  const at = Math.max(now, nextSlot.get(c.id) ?? 0);
+  if (at - now > 5000) throw new ConnectorError(`Le service « ${c.name} » est très sollicité : réessayez dans quelques secondes.`, 429, 'throttle');
+  nextSlot.set(c.id, at + Math.ceil(1000 / c.limits.maxPerSecond));
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
+function checkQuota(c: Connector, userId: number | null) {
+  if (userId === null) return;
+  const count = (since: string) =>
+    one<{ n: number }>(`SELECT COUNT(*) AS n FROM connector_calls WHERE user_id = ? AND connector = ? AND at >= datetime('now', ?)`, [userId, c.id, since])!.n;
+  if (count('-1 minute') >= c.limits.perUserPerMinute)
+    throw new ConnectorError(`Limite atteinte : ${c.limits.perUserPerMinute} appels par minute au service « ${c.name} ». Patientez un instant.`, 429, 'quota');
+  if (count('-1 day') >= c.limits.perUserPerDay)
+    throw new ConnectorError(`Limite atteinte : ${c.limits.perUserPerDay} appels par jour au service « ${c.name} ».`, 429, 'quota');
+}
+
+function trace(ctx: CallContext, c: string, op: string, r: { ok: boolean; status?: number; ms?: number; bytes?: number; error?: string }) {
+  run(
+    `INSERT INTO connector_calls (user_id, tool_id, session_id, connector, operation, ok, http_status, duration_ms, bytes, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [ctx.userId, ctx.toolId ?? null, ctx.sessionId ?? null, c, op, r.ok ? 1 : 0, r.status ?? null, r.ms ?? null, r.bytes ?? null, r.error?.slice(0, 200) ?? null],
+  );
+}
+
+// ------------------------------------------------------------------ Appel
+
+async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length') ?? 0);
+  if (declared > maxBytes) throw new ConnectorError('Réponse du service trop volumineuse.', 502, 'size');
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new ConnectorError('Réponse du service trop volumineuse.', 502, 'size');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+function upstreamMessage(data: unknown): string | null {
+  if (!isRecord(data)) return null;
+  for (const k of ['erreur', 'message', 'error', 'detail']) if (typeof data[k] === 'string') return (data[k] as string).slice(0, 200);
+  return null;
+}
+
+export async function callOperation(ref: string, rawInput: unknown, ctx: CallContext): Promise<CallResult> {
+  const found = findOperation(ref, currentConnectors().content);
+  if (!found) throw new ConnectorError(`Opération « ${ref} » inconnue.`, 404, 'unknown');
+  const { connector: c, operation: op } = found;
+  if (ctx.declared && !ctx.declared.includes(ref)) throw new ConnectorError(`Opération « ${ref} » non déclarée par cet outil.`, 403, 'undeclared');
+  const availability = connectorAvailability(c);
+  if (!availability.available) throw new ConnectorError(availability.reason ?? 'Connecteur indisponible.', 503, 'unavailable');
+
+  const started = Date.now();
+  try {
+    const values = validateInput(op, rawInput);
+    checkQuota(c, ctx.userId);
+    const url = buildUrl(c, op, values);
+    const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'La-Forge/1.0' };
+    if (c.auth.type === 'api-key') {
+      const secret = readSecret(c.auth.secret);
+      if (c.auth.in === 'header') headers[c.auth.name] = secret;
+      else url.searchParams.set(c.auth.name, secret);
+    } else if (c.auth.type === 'bearer') {
+      headers.Authorization = `Bearer ${readSecret(c.auth.secret)}`;
+    }
+    await throttle(c);
+
+    let res: Response;
+    try {
+      res = await fetch(url, { method: op.method, headers, redirect: 'error', signal: AbortSignal.timeout(c.timeoutMs) });
+    } catch (e) {
+      const timeout = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
+      throw new ConnectorError(timeout ? `Le service « ${c.name} » n'a pas répondu à temps.` : `Service « ${c.name} » injoignable.`, 504, timeout ? 'timeout' : 'network');
+    }
+    const body = await readLimited(res, c.maxResponseKb * 1024);
+    let data: unknown = null;
+    try {
+      data = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : null;
+    } catch {
+      if (res.ok) throw new ConnectorError(`Réponse illisible du service « ${c.name} ».`, 502, 'format');
+    }
+    if (!res.ok) {
+      const detail = upstreamMessage(data);
+      const status = res.status === 429 ? 429 : res.status >= 500 ? 502 : 400;
+      throw Object.assign(
+        new ConnectorError(
+          res.status >= 500 ? `Le service « ${c.name} » est indisponible (erreur ${res.status}).` : `Le service « ${c.name} » a refusé la demande${detail ? ` : ${detail}` : ` (erreur ${res.status})`}.`,
+          status,
+          'upstream',
+        ),
+        { httpStatus: res.status },
+      );
+    }
+    const value = op.output.pick ? pickFields(data, op.output.pick) : data;
+    const result = { value, status: res.status, durationMs: Date.now() - started, bytes: body.byteLength };
+    trace(ctx, c.id, op.id, { ok: true, status: res.status, ms: result.durationMs, bytes: result.bytes });
+    return result;
+  } catch (e) {
+    const err = e instanceof ConnectorError ? e : new ConnectorError((e as Error).message, 500, 'internal');
+    // Les refus de quota ne sont pas comptés : ils ne doivent pas prolonger le blocage.
+    if (err.code !== 'quota' && err.code !== 'throttle')
+      trace(ctx, c.id, op.id, { ok: false, status: (e as { httpStatus?: number }).httpStatus, ms: Date.now() - started, error: `${err.code}: ${err.message}` });
+    throw err;
+  }
+}
+
+/** Statistiques des 30 derniers jours, par opération (console d'administration). */
+export function connectorStats(): { connector: string; operation: string; calls: number; errors: number; users: number; last: string | null }[] {
+  return all(
+    `SELECT connector, operation, COUNT(*) AS calls, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors,
+            COUNT(DISTINCT user_id) AS users, MAX(at) AS last
+       FROM connector_calls WHERE at >= datetime('now', '-30 days') GROUP BY connector, operation`,
+  );
+}

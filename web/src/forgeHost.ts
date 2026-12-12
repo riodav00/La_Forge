@@ -7,6 +7,7 @@
  *   le navigateur de CE poste (IndexedDB de l'interface, par utilisateur et par outil) ;
  * - lit les fichiers du premier niveau, enregistre sans jamais écraser, avec des extensions autorisées ;
  * - conserve les réglages de l'outil dans la Forge (ils suivent l'utilisateur sur tous ses postes) ;
+ * - relaie les appels aux connecteurs vers la passerelle du serveur, qui relit elle-même les opérations déclarées ;
  * - signale chaque opération au serveur (nombre et volume, jamais le contenu).
  * Navigateur sans accès aux dossiers (Firefox, Safari) : le SDK se replie sur le choix de fichiers et le téléchargement.
  */
@@ -23,6 +24,19 @@ export interface Slot {
 export interface Capabilities {
   slots: Slot[];
   settings: boolean;
+  /** Opérations du catalogue des connecteurs (« connecteur.operation »). */
+  connectors?: string[];
+}
+
+/** Description d'une opération (GET /api/connectors/describe). */
+export interface OperationInfo {
+  ref: string;
+  connector: string;
+  provider: string;
+  label: string;
+  description: string;
+  available: boolean;
+  reason: string | null;
 }
 
 export interface SlotMeta {
@@ -51,6 +65,8 @@ export interface HostConfig {
   userId: number;
   /** Outil publié : réglages conservés par la Forge, opérations tracées. Absent pendant l'essai. */
   toolId?: string;
+  /** Essai pendant la création : les appels aux connecteurs passent par la demande en cours. */
+  sessionId?: string;
   version?: number;
   settings?: unknown;
   meta?: Record<string, SlotMeta>;
@@ -161,6 +177,8 @@ function pickerId(scope: string, slot: string): string {
 
 export class ForgeHost {
   readonly states = new Map<string, SlotState>();
+  /** Services interrogés par l'outil, tels que décrits par le serveur (libellé, disponibilité). */
+  operations: OperationInfo[] = [];
   private handles = new Map<string, DirHandle>();
   private iframe: HTMLIFrameElement | null = null;
   private memory: unknown = null;
@@ -173,20 +191,43 @@ export class ForgeHost {
   ) {
     this.memory = cfg.settings ?? null;
     for (const s of cfg.capabilities.slots) this.states.set(s.id, { status: foldersSupported() ? 'none' : 'unsupported' });
-    window.addEventListener('message', this.onMessage);
     void this.restore();
+    void this.describeOperations();
+  }
+
+  private get declaredOperations(): string[] {
+    return this.cfg.capabilities.connectors ?? [];
+  }
+
+  private async describeOperations() {
+    const ops = this.declaredOperations;
+    if (!ops.length) return;
+    try {
+      this.operations = await api<OperationInfo[]>(`/api/connectors/describe?ops=${encodeURIComponent(ops.join(','))}`);
+      if (!this.disposed) this.onChange();
+    } catch {
+      // description indisponible : les appels restent contrôlés par le serveur
+    }
   }
 
   get persistentSettings(): boolean {
     return Boolean(this.cfg.toolId);
   }
 
+  /**
+   * Relie l'hôte à l'iframe de l'outil et ouvre l'écoute de ses messages. Appelable à nouveau après dispose()
+   * (React peut démonter puis remonter le même composant) : l'écoute est alors rétablie.
+   */
   attach(iframe: HTMLIFrameElement | null) {
     this.iframe = iframe;
+    this.disposed = false;
+    window.removeEventListener('message', this.onMessage);
+    window.addEventListener('message', this.onMessage);
   }
 
   dispose() {
     this.disposed = true;
+    this.iframe = null;
     window.removeEventListener('message', this.onMessage);
   }
 
@@ -347,8 +388,25 @@ export class ForgeHost {
     return null;
   }
 
+  /** Appel d'un connecteur : relayé à la passerelle, qui relit les opérations déclarées côté serveur. */
+  private async call(payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { operation?: unknown; input?: unknown };
+    const operation = String(p.operation ?? '');
+    if (!this.declaredOperations.includes(operation)) throw new HostError(`Opération « ${operation} » non déclarée par cet outil.`);
+    const url = this.cfg.toolId
+      ? `/api/tools/${this.cfg.toolId}/connectors/call`
+      : this.cfg.sessionId
+        ? `/api/sessions/${this.cfg.sessionId}/connectors/call`
+        : null;
+    if (!url) throw new HostError('Service indisponible dans ce contexte.');
+    const r = await api<{ value: unknown }>(url, { body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) } });
+    return r.value;
+  }
+
   private async handle(type: string, payload: unknown): Promise<unknown> {
     switch (type) {
+      case 'call':
+        return this.call(payload);
       case 'hello':
         return { folders: foldersSupported() ? 'native' : 'browser', settings: this.cfg.toolId ? 'server' : 'memory' };
       case 'files':

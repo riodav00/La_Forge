@@ -28,7 +28,7 @@ export interface SlotMeta {
   at?: string;
 }
 
-function usableTool(req: FastifyRequest, user: User): ToolRow {
+export function usableTool(req: FastifyRequest, user: User): ToolRow {
   const tool = getTool((req.params as { id: string }).id);
   if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
   if (!isUsable(tool)) throw new UserError('Cet outil est indisponible (quarantaine ou retrait).', 423);
@@ -36,7 +36,7 @@ function usableTool(req: FastifyRequest, user: User): ToolRow {
 }
 
 /** Capacités de la version demandée (par défaut la version courante), lues dans l'outil packagé. */
-function versionCapabilities(tool: ToolRow, version?: number): { version: number; capabilities: Capabilities; hash: string } {
+export function versionCapabilities(tool: ToolRow, version?: number): { version: number; capabilities: Capabilities; hash: string } {
   const v = version ?? tool.current_version;
   const row = one<{ content: string }>('SELECT content FROM tool_versions WHERE tool_id = ? AND version = ?', [tool.id, v]);
   if (!row) throw new UserError('Version introuvable', 404);

@@ -3,16 +3,17 @@ name: Traitement de fichiers Excel / CSV
 module: web-app
 description: Traitement 100 % local de fichiers Excel ou CSV avec SheetJS embarqué.
 contract: forge-run
-# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
-capabilities: [local-folder, settings]
+# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
+# connecteurs du catalogue (docs/CONNECTEURS.md).
+capabilities: [local-folder, settings, connector]
 
 # Cadre présenté au LLM lors de la clarification / reformulation
 scope: |
   Peut : lire un ou plusieurs fichiers Excel (.xlsx, .xls) ou CSV déposés par l'utilisateur ; fusionner, dédoublonner,
   filtrer, trier, réordonner, renommer, supprimer ou inverser des colonnes ; calculer de nouvelles colonnes, des totaux
   ou des regroupements ; afficher un aperçu du résultat et le télécharger au format Excel.
-  Ne peut pas : accéder à Internet ou à un site, lire une base de données, envoyer des e-mails, traiter autre chose
-  que des fichiers (déposés par l'utilisateur ou lus dans un dossier qu'il choisit, si cette possibilité est ouverte).
+  Ne peut pas : accéder librement à Internet ou à un site (seuls les services référencés par la Forge, s'ils sont
+  ouverts, peuvent être interrogés pour compléter les données), lire une base de données, envoyer des e-mails.
 
 instructions: |
   Structure attendue de l'outil :

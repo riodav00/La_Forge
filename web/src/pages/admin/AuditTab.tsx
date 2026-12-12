@@ -109,6 +109,7 @@ export function AuditTab() {
               <option value="tool">Outils</option>
               <option value="tool.folder">Accès aux dossiers</option>
               <option value="capabilities">Interrupteurs d'accès</option>
+              <option value="connectors">Catalogue des connecteurs</option>
               <option value="policy">Politique</option>
               <option value="dependencies">Liste blanche</option>
               <option value="skill">Skills</option>

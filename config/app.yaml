@@ -35,3 +35,11 @@ capabilities:
   localFolders: true      # lire / enregistrer dans un dossier choisi par l'utilisateur (poste ou lecteur réseau)
   settings: true          # réglages de l'utilisateur conservés par la Forge, retrouvés sur tous ses postes
   settingsMaxKb: 64       # taille maximale des réglages d'un utilisateur pour un outil
+  connectors: true        # interroger les API du catalogue des connecteurs (config/connectors.yaml), via la Forge
+
+# Secrets des connecteurs (clés d'API) : jamais dans le catalogue, jamais envoyés au navigateur.
+#   env            : variables d'environnement CONNECTOR_… (fichier .env sur le poste du développeur)
+#   azure-keyvault : coffre Azure Key Vault (prévu ; nécessite l'enregistrement de la Forge dans Entra ID)
+secrets:
+  provider: env
+  keyVaultUrl: null       # ex. https://forge-secrets.vault.azure.net

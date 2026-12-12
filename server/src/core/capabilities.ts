@@ -9,7 +9,7 @@
  *   et le téléchargement : l'outil fonctionne toujours, sans aucun accès supplémentaire.
  *
  * Types d'emplacements disponibles : « local-folder » (dossier du poste ou lecteur réseau monté).
- * Les connecteurs (Microsoft Graph, API internes) viendront s'ajouter ici, avec la passerelle côté serveur.
+ * Connecteurs : opérations du catalogue (core/connectors.ts), appelées par la passerelle côté serveur.
  */
 import { parse } from 'parse5';
 import { z } from 'zod';
@@ -19,12 +19,13 @@ import { sha256 } from './dependencies.ts';
 import type { Skill } from './skills.ts';
 
 /** Capacités qu'un skill (et la plateforme) peut autoriser. */
-export const CAPABILITY_KINDS = ['local-folder', 'settings'] as const;
+export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector'] as const;
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
 
 export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   'local-folder': 'dossiers choisis par l\'utilisateur',
   settings: 'réglages conservés par la Forge',
+  connector: 'connecteurs du catalogue (API interrogées par la Forge)',
 };
 
 /** Extensions que l'hôte accepte d'ÉCRIRE dans un dossier (jamais d'exécutable, de script ni de page web). */
@@ -47,8 +48,14 @@ export const CapabilitiesSchema = z
   .object({
     slots: z.array(SlotSchema).max(6).default([]),
     settings: z.boolean().default(false),
+    /** Opérations du catalogue des connecteurs, sous la forme « connecteur.operation ». */
+    connectors: z
+      .array(z.string().regex(/^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9_-]{1,31}$/, 'opération attendue sous la forme "connecteur.operation"'))
+      .max(10)
+      .default([]),
   })
   .superRefine((c, ctx) => {
+    if (new Set(c.connectors).size !== c.connectors.length) ctx.addIssue({ code: 'custom', message: 'opérations de connecteurs en double' });
     const ids = c.slots.map((s) => s.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: 'identifiants d\'emplacements en double' });
     for (const s of c.slots) {
@@ -61,10 +68,10 @@ export const CapabilitiesSchema = z
 export type Slot = z.infer<typeof SlotSchema>;
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
-export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false };
+export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false, connectors: [] };
 
 export function isEmpty(c: Capabilities | undefined | null): boolean {
-  return !c || (!c.slots.length && !c.settings);
+  return !c || (!c.slots.length && !c.settings && !c.connectors?.length);
 }
 
 /** Forme canonique (ordre des clés fixe) : sert à l'empreinte et à l'insertion dans l'outil. */
@@ -72,12 +79,17 @@ export function canonical(c: Capabilities): Capabilities {
   return {
     slots: c.slots.map((s) => ({ id: s.id, kind: s.kind, label: s.label, access: s.access, ...(s.accept?.length ? { accept: [...s.accept] } : {}) })),
     settings: c.settings,
+    connectors: [...(c.connectors ?? [])].sort(),
   };
 }
 
-/** Empreinte des capacités : un contexte utilisateur est lié à une empreinte (changement = revalidation). */
+/**
+ * Empreinte des capacités : un contexte utilisateur est lié à une empreinte (changement = revalidation).
+ * Sans connecteur, la liste est omise : l'empreinte des outils antérieurs aux connecteurs reste la même.
+ */
 export function capabilitiesHash(c: Capabilities): string {
-  return sha256(JSON.stringify(canonical(c))).slice(0, 16);
+  const { connectors, ...rest } = canonical(c);
+  return sha256(JSON.stringify(connectors.length ? { ...rest, connectors } : rest)).slice(0, 16);
 }
 
 /** Lecture tolérante de la déclaration proposée par le LLM. Erreur explicite si elle est mal formée. */
@@ -93,6 +105,7 @@ export function usedKinds(c: Capabilities): CapabilityKind[] {
   const out = new Set<CapabilityKind>();
   for (const s of c.slots) out.add(s.kind);
   if (c.settings) out.add('settings');
+  if (c.connectors?.length) out.add('connector');
   return [...out];
 }
 
@@ -102,11 +115,12 @@ export interface PlatformCapabilities {
   localFolders: boolean;
   settings: boolean;
   settingsMaxKb: number;
+  connectors: boolean;
 }
 
 /** Interrupteurs généraux : valeurs de config/app.yaml, remplacées par celles enregistrées dans la console d'administration. */
 export function platformCapabilities(): PlatformCapabilities & { source: 'console' | 'app.yaml' } {
-  const base: PlatformCapabilities = { localFolders: false, settings: false, settingsMaxKb: 64, ...getAppConfig().capabilities };
+  const base: PlatformCapabilities = { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...getAppConfig().capabilities };
   const row = one<{ value: string }>("SELECT value FROM app_settings WHERE key = 'capabilities'");
   if (!row) return { ...base, source: 'app.yaml' };
   return { ...base, ...json.parse<Partial<PlatformCapabilities>>(row.value, {}), source: 'console' };
@@ -135,7 +149,7 @@ export function skillCapabilities(skill: Pick<Skill, 'capabilities'> | undefined
 /** Capacités effectivement permises : celles du skill, si la plateforme ne les a pas coupées (interrupteur général). */
 export function allowedCapabilities(skill: Pick<Skill, 'capabilities'> | undefined): CapabilityKind[] {
   const platform = platformCapabilities();
-  return skillCapabilities(skill).filter((k) => (k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : false));
+  return skillCapabilities(skill).filter((k) => (k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors));
 }
 
 /** Capacités demandées mais non permises (message prêt à afficher, ou null). */

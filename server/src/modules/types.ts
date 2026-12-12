@@ -71,6 +71,8 @@ export interface GenerationContext {
   baseSource?: string;
   /** Capacités que l'outil peut déclarer (skill ∩ plateforme) ; vide = aucune. */
   allowedCapabilities?: CapabilityKind[];
+  /** Opérations du catalogue des connecteurs permises à ce skill (« connecteur.operation »). */
+  allowedOperations?: string[];
 }
 
 export interface DraftManifest {

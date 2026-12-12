@@ -1,0 +1,142 @@
+# Catalogue des connecteurs (ADR-001, phase 2 ; docs/CONNECTEURS.md).
+#
+# Les outils n'accèdent jamais au réseau : ils appellent forge.call('connecteur.operation', {…}) et c'est le serveur de
+# la Forge qui interroge l'API, avec l'URL figée ici, des entrées contrôlées et une réponse filtrée (output.pick).
+# Ce fichier est la valeur initiale ; la console d'administration (onglet « Connecteurs ») en crée des versions.
+#
+# Authentification (auth.type) :
+#   none             : API publique
+#   api-key          : clé lue dans le secret CONNECTOR_… (en-tête ou paramètre), jamais écrite ici
+#   bearer           : jeton applicatif lu dans le secret CONNECTOR_…
+#   entra-delegated  : droits délégués de l'utilisateur (Microsoft Graph…) ; indisponible tant que la Forge
+#                      n'est pas enregistrée dans Entra ID
+#
+# Réponse (output) : transmise EN ENTIER à l'outil, en lecture. Facultatif :
+#   pick   : restreindre la réponse à certains champs (décision de la DSI, ex. API interne sensible)
+#   fields : décrire les champs utiles pour l'IA qui écrit l'outil (documentation, ne filtre rien)
+#
+# withFolderData : l'opération peut être utilisée par un outil qui lit aussi un dossier de l'utilisateur
+# (les données lues peuvent alors partir vers l'API). À n'ouvrir que pour des services de confiance.
+
+connectors:
+  - id: entreprises
+    name: Annuaire des entreprises
+    provider: recherche-entreprises.api.gouv.fr (DINUM)
+    description: >-
+      Données publiques des entreprises françaises : identité (SIREN, raison sociale), siège et établissements,
+      activité, effectif, dirigeants, finances, labels et compléments.
+    baseUrl: https://recherche-entreprises.api.gouv.fr
+    status: active
+    auth:
+      type: none
+    timeoutMs: 10000
+    maxResponseKb: 2048
+    limits:
+      perUserPerMinute: 60
+      perUserPerDay: 2000
+      maxPerSecond: 5          # le fournisseur limite à 7 appels par seconde
+    operations:
+      - id: rechercher
+        label: Rechercher une entreprise
+        description: Recherche par nom, SIREN, SIRET ou adresse, avec filtres facultatifs.
+        method: GET
+        path: /search
+        withFolderData: true   # service public de confiance : un outil peut enrichir une liste lue dans un dossier
+        input:
+          q:
+            type: string
+            label: Nom, SIREN, SIRET ou adresse
+            required: true
+            minLength: 3
+            maxLength: 200
+          code_postal:
+            type: string
+            label: Code postal du siège ou d'un établissement
+            pattern: "[0-9]{5}"
+          departement:
+            type: string
+            label: Département (ex. 75, 2A, 971)
+            pattern: "[0-9]{2,3}|2[AB]"
+          activite_principale:
+            type: string
+            label: Code NAF (ex. 62.01Z)
+            pattern: "[0-9]{2}\\.[0-9]{2}[A-Z]"
+          etat_administratif:
+            type: string
+            label: "A : active, C : cessée"
+            enum: [A, C]
+          page:
+            type: integer
+            label: Page de résultats
+            min: 1
+            max: 100
+          per_page:
+            type: integer
+            label: Résultats par page
+            min: 1
+            max: 25
+        output:
+          fields:
+            - "total_results, page, per_page, total_pages : pagination"
+            - "results[] : entreprises trouvées"
+            - "results[].siren, nom_complet, nom_raison_sociale, sigle, nature_juridique, categorie_entreprise (PME, ETI, GE)"
+            - "results[].activite_principale (code NAF), section_activite_principale, tranche_effectif_salarie (code INSEE)"
+            - "results[].date_creation, date_fermeture, etat_administratif (A active, C cessée), nombre_etablissements, nombre_etablissements_ouverts"
+            - "results[].siege : siret, adresse, code_postal, libelle_commune, departement, region, latitude, longitude, activite_principale, tranche_effectif_salarie, liste_enseignes, nom_commercial, est_siege"
+            - "results[].matching_etablissements[] : établissements correspondant à la recherche (mêmes champs que le siège)"
+            - "results[].dirigeants[] : nom, prenoms, annee_de_naissance, qualite, type_dirigeant (personne physique ou morale), denomination, siren"
+            - "results[].finances : objet indexé par année (ex. finances['2025'].ca, .resultat_net)"
+            - "results[].complements : est_ess, est_association, est_entrepreneur_individuel, est_rge, est_qualiopi, est_bio, est_service_public, convention_collective_renseignee, liste_idcc…"
+            - "results[].tva : numéro de TVA intracommunautaire (si connu)"
+        example:
+          q: la poste
+          per_page: 5
+
+      - id: a_proximite
+        label: Entreprises autour d'un point
+        description: Établissements situés dans un rayon donné autour de coordonnées GPS.
+        method: GET
+        path: /near_point
+        withFolderData: true
+        input:
+          lat:
+            type: number
+            label: Latitude
+            required: true
+            min: -90
+            max: 90
+          long:
+            type: number
+            label: Longitude
+            required: true
+            min: -180
+            max: 180
+          radius:
+            type: number
+            label: Rayon en kilomètres
+            min: 0.05
+            max: 50
+          activite_principale:
+            type: string
+            label: Code NAF (ex. 56.10A)
+            pattern: "[0-9]{2}\\.[0-9]{2}[A-Z]"
+          page:
+            type: integer
+            label: Page de résultats
+            min: 1
+            max: 100
+          per_page:
+            type: integer
+            label: Résultats par page
+            min: 1
+            max: 25
+        output:
+          fields:
+            - "total_results, page, per_page, total_pages : pagination"
+            - "results[] : entreprises dont un établissement est dans le rayon (mêmes champs que la recherche)"
+            - "results[].matching_etablissements[] : établissements situés dans le rayon (siret, adresse, latitude, longitude, activite_principale)"
+        example:
+          lat: 48.8315
+          long: 2.278
+          radius: 0.5
+          per_page: 5

@@ -1,6 +1,7 @@
 /** Prompts du noyau : cadrage (clarification + reformulation), délimitation des données, relecture. */
 import { randomBytes } from 'node:crypto';
 import { allowedCapabilities } from '../core/capabilities.ts';
+import { allowedOperations, describeOperation } from '../core/connectors.ts';
 import type { Skill } from '../core/skills.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import type { QA } from '../modules/types.ts';
@@ -63,6 +64,10 @@ export function buildAnalyzeRequest(args: {
   const caps = allowedCapabilities(args.skill);
   const folders = caps.includes('local-folder');
   const settings = caps.includes('settings');
+  const services = allowedOperations(args.skill).map((ref) => {
+    const d = describeOperation(ref);
+    return d ? `${d.label} (${d.connector})` : ref;
+  });
   const possible = [
     ...(folders
       ? [
@@ -72,9 +77,12 @@ export function buildAnalyzeRequest(args: {
         ]
       : []),
     ...(settings ? ["mémoriser les réglages de l'utilisateur d'une utilisation à l'autre (préférences, dernières valeurs saisies)"] : []),
+    ...(services.length
+      ? [`interroger, par la Forge et en lecture seule, ces services de données référencés : ${services.join(' ; ')}`]
+      : []),
   ];
   const outOfScope = [
-    "accès à Internet ou à un site, envoi d'e-mails",
+    services.length ? "accès à un site ou à un service non référencé ci-dessus, envoi d'e-mails" : "accès à Internet ou à un site, envoi d'e-mails",
     folders ? "accès à un dossier précis imposé par l'outil (chemin écrit dans l'outil)" : 'dossiers partagés',
     'base de données',
     ...(settings ? [] : ['conservation de données entre deux utilisations']),

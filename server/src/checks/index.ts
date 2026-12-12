@@ -8,11 +8,17 @@ import { runtimeCheck } from './runtime.ts';
 import { skillChecks } from './skillChecks.ts';
 import { staticAnalysis } from './static.ts';
 
-export async function runHtmlChecks(html: string, env: CheckEnv, allowedDependencyNames?: string[], allowedCapabilities: readonly CapabilityKind[] = []): Promise<CheckOutcome> {
+export async function runHtmlChecks(
+  html: string,
+  env: CheckEnv,
+  allowedDependencyNames?: string[],
+  allowedCapabilities: readonly CapabilityKind[] = [],
+  allowedOperations: readonly string[] = [],
+): Promise<CheckOutcome> {
   const { results: staticResults, facts } = staticAnalysis(html, env.rules);
   const results = [
     ...staticResults,
-    ...capabilityCheck(html, facts, env.rules, allowedCapabilities),
+    ...capabilityCheck(html, facts, env.rules, allowedCapabilities, allowedOperations),
     ...dependencyCheck(facts, env.dependencies, env.rules, allowedDependencyNames),
     ...cspCheck(html, env.policy, env.rules),
     ...skillChecks(env.skill, facts),

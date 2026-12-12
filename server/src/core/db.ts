@@ -222,6 +222,24 @@ CREATE TABLE IF NOT EXISTS tool_contexts (
   PRIMARY KEY (user_id, tool_id)
 );
 
+-- Appels aux connecteurs par la passerelle (ADR-001, phase 2) : quotas, statistiques, traçabilité.
+-- Jamais le contenu des requêtes ni des réponses : opération, résultat, durée, volume.
+CREATE TABLE IF NOT EXISTS connector_calls (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  tool_id TEXT,                -- outil publié (NULL : essai pendant la création ou test de la console)
+  session_id TEXT,
+  connector TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  http_status INTEGER,
+  duration_ms INTEGER,
+  bytes INTEGER,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_connector_calls_user ON connector_calls(user_id, connector, at);
+
 CREATE INDEX IF NOT EXISTS idx_attempts_session ON gen_attempts(session_id);
 CREATE INDEX IF NOT EXISTS idx_versions_tool ON tool_versions(tool_id);
 CREATE INDEX IF NOT EXISTS idx_check_rule ON check_results(rule_id);

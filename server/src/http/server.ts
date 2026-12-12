@@ -17,6 +17,7 @@ import { adminRoutes } from './adminRoutes.ts';
 import { attachUser, sendError } from './common.ts';
 import { contextRoutes } from './contextRoutes.ts';
 import { capabilityAdminRoutes } from './capabilityAdminRoutes.ts';
+import { connectorRoutes } from './connectorRoutes.ts';
 import { userRoutes } from './userRoutes.ts';
 
 /** Application principale : API + interface (web/dist si construite). */
@@ -42,6 +43,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   contextRoutes(app);
   adminRoutes(app);
   capabilityAdminRoutes(app);
+  connectorRoutes(app);
 
   const dist = resolve(ROOT, 'web', 'dist');
   if (existsSync(dist)) {

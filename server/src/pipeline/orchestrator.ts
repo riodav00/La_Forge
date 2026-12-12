@@ -16,6 +16,7 @@ import { currentDependencies, findDependency, type DependenciesDoc } from '../co
 import { currentPolicy, resolveRules, type PolicyDoc, type RuleSet } from '../core/policy.ts';
 import { currentSkill, type Skill } from '../core/skills.ts';
 import { allowedCapabilities, extractCapabilities, isEmpty, type Capabilities } from '../core/capabilities.ts';
+import { allowedOperations, describeOperation } from '../core/connectors.ts';
 import { refusalMessage, userReport } from '../core/reportView.ts';
 import { InfraError } from '../checks/runtime.ts';
 import { summarize, type BeforeAfter, type CheckReport, type CheckResult } from '../checks/types.ts';
@@ -811,6 +812,10 @@ function describeCapabilities(c: Capabilities | undefined): string[] {
   return [
     ...c.slots.map((s) => `Accès déclaré : « ${s.label} » (${s.access === 'read' ? 'lecture' : 'enregistrement, sans écraser de fichier'}), dossier choisi par l'utilisateur.`),
     ...(c.settings ? ["Accès déclaré : réglages de l'utilisateur conservés par la Forge."] : []),
+    ...(c.connectors ?? []).map((ref) => {
+      const d = describeOperation(ref);
+      return `Accès déclaré : « ${d?.label ?? ref} » (${d?.connector ?? 'connecteur'}), interrogé par la Forge, en lecture.`;
+    }),
   ];
 }
 
@@ -873,6 +878,7 @@ async function generate(id: string): Promise<void> {
     allowedDependencies,
     baseSource,
     allowedCapabilities: allowedCapabilities(skill),
+    allowedOperations: allowedOperations(skill),
   };
 
   let provider: LlmProvider;

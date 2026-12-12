@@ -2,6 +2,7 @@
 import type { CheckResult } from '../../server/src/checks/types.ts';
 import type { LlmRequest } from '../../server/src/llm/types.ts';
 import type { Draft, GenerationContext } from '../../server/src/modules/types.ts';
+import { operationPromptDoc } from '../../server/src/core/connectors.ts';
 
 const ASSERTIONS_DOC = `"assertions" : vérifications de cohérence que la plateforme exécutera sur le résultat de window.__forge.run(fichiers d'exemple).
 Types disponibles (n'en utilise pas d'autres) :
@@ -19,12 +20,13 @@ function capabilitiesDoc(ctx: GenerationContext): string {
   if (!allowed.length) return '';
   const folders = allowed.includes('local-folder');
   const settings = allowed.includes('settings');
+  const operations = allowed.includes('connector') ? (ctx.allowedOperations ?? []) : [];
   return [
     '## Accès facultatifs fournis par la Forge (objet global « forge »)',
     "La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si",
     "la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas \"capabilities\" dans le manifeste).",
     "Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.",
-    'Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false}',
+    `Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false${operations.length ? ', "connectors": ["connecteur.operation", ...]' : ''}}`,
     ...(folders
       ? [
           "- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :",
@@ -44,8 +46,21 @@ function capabilitiesDoc(ctx: GenerationContext): string {
           "  Objet JSON simple (64 Ko maximum) : préférences, dernières valeurs saisies, listes de référence. Jamais de mot de passe ni de clé.",
         ]
       : []),
+    ...(operations.length
+      ? [
+          "- Services de données référencés par la Forge (lecture seule) : c'est la Forge qui les interroge pour l'outil.",
+          "  C'est la SEULE façon d'obtenir des données extérieures : fetch, XMLHttpRequest et toute URL restent interdits.",
+          '  Déclare chaque opération utilisée dans "connectors", puis appelle-la ainsi :',
+          ...operations.map((ref) => operationPromptDoc(ref)),
+          "  forge.call renvoie une promesse : en cas de refus (paramètre invalide, limite d'appels, service indisponible), elle",
+          "  échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil",
+          "  doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une",
+          '  liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.',
+        ]
+      : []),
     'Règles d\'usage (contrôlées automatiquement) :',
-    "- Appelle toujours forge.files('id'), forge.save('id', …), forge.settings.get()/set() DIRECTEMENT, avec l'identifiant écrit",
+    "- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set()",
+    "  DIRECTEMENT, avec l'identifiant écrit",
     '  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.',
     "- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.",
     "- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.",

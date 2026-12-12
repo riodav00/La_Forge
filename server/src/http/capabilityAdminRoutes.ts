@@ -82,7 +82,7 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
     const platform = platformCapabilities();
     return {
       platform,
-      defaults: { localFolders: false, settings: false, settingsMaxKb: 64, ...getAppConfig().capabilities },
+      defaults: { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...getAppConfig().capabilities },
       kinds: CAPABILITY_KINDS,
       skills: listSkillIds().map((id) => {
         const s = currentSkill(id);
@@ -92,7 +92,7 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
           name: s.content.name,
           version: s.version,
           kinds,
-          effective: kinds.filter((k) => (k === 'local-folder' ? platform.localFolders : platform.settings)),
+          effective: kinds.filter((k) => (k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors)),
         };
       }),
       tools: toolsWithCapabilities(),
@@ -101,13 +101,25 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
 
   app.put('/api/admin/capabilities', async (req) => {
     const admin = requireAdmin(req);
-    const body = z
-      .object({ localFolders: z.boolean(), settings: z.boolean(), settingsMaxKb: z.number().int().min(1).max(1024) })
+    // Champ absent : valeur actuelle conservée (un client plus ancien ne coupe pas un accès sans le savoir).
+    const patch = z
+      .object({
+        localFolders: z.boolean().optional(),
+        settings: z.boolean().optional(),
+        settingsMaxKb: z.number().int().min(1).max(1024).optional(),
+        connectors: z.boolean().optional(),
+      })
       .parse(req.body);
     const before = platformCapabilities();
+    const body = {
+      localFolders: patch.localFolders ?? before.localFolders,
+      settings: patch.settings ?? before.settings,
+      settingsMaxKb: patch.settingsMaxKb ?? before.settingsMaxKb,
+      connectors: patch.connectors ?? before.connectors,
+    };
     savePlatformCapabilities(body);
     audit(admin.id, 'capabilities.platform', 'settings', 'capabilities', { before: { ...before, source: undefined }, after: body });
-    const cut = (before.localFolders && !body.localFolders) || (before.settings && !body.settings);
+    const cut = (before.localFolders && !body.localFolders) || (before.settings && !body.settings) || (before.connectors && !body.connectors);
     return { platform: platformCapabilities(), rescanAdvised: cut };
   });
 

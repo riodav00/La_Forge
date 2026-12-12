@@ -40,6 +40,7 @@ function placeholderFor(s: SessionView): string {
 export function SessionPage() {
   const { id } = useParams();
   const { user, advanced, refreshDrafts } = useApp();
+  const navigate = useNavigate();
   const [s, setS] = useState<SessionView | null>(null);
   const [history, setHistory] = useState<ConversationSession[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +118,7 @@ export function SessionPage() {
           </div>
         </div>
         {!['published', 'abandoned'].includes(s.status) && !busy && (
-          <button className="btn secondaire petit" onClick={() => { if (confirm('Abandonner cette demande ?')) act('abandon'); }}>Abandonner</button>
+          <button className="btn secondaire petit" onClick={async () => { if (confirm('Abandonner cette demande ?') && (await act('abandon'))) navigate('/'); }}>Abandonner</button>
         )}
         {s.mode === 'version' && s.baseToolId && <Link className="btn secondaire petit" to={`/outils/${s.baseToolId}`}>Voir l'outil</Link>}
       </div>
@@ -268,6 +269,14 @@ function Questions({ s, onSubmit }: { s: SessionView; onSubmit: (a: Record<strin
 function ReadyStep({ s }: { s: SessionView }) {
   const navigate = useNavigate();
   const { user } = useApp();
+  const [wide, setWide] = useState(false);
+  // Essai agrandi : Échap le réduit (quand le focus est dans la page de la Forge, pas dans l'outil).
+  useEffect(() => {
+    if (!wide) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setWide(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [wide]);
   const [publishing, setPublishing] = useState(false);
   const [name, setName] = useState(s.plan?.toolName ?? '');
   const [description, setDescription] = useState(s.plan?.toolDescription ?? '');
@@ -321,16 +330,20 @@ function ReadyStep({ s }: { s: SessionView }) {
       )}
 
       {s.previewUrl && (
-        <div className="essai">
+        // Agrandir ne change que la classe : l'iframe reste montée, l'outil garde son état (fichiers chargés, saisie).
+        <div className={wide ? 'essai essai-large' : 'essai'}>
           <div className="essai-entete">
             <span className="point-live" /> Essai de l'outil <span className="aide">· fonctionne ici exactement comme après publication, sans connexion</span>
+            <button type="button" className="btn secondaire petit essai-agrandir" onClick={() => setWide((w) => !w)}>
+              {wide ? 'Réduire (Échap)' : 'Agrandir'}
+            </button>
           </div>
           <ToolFrame
             url={s.previewUrl}
             title="Essai de l'outil"
             host={
               s.manifest?.capabilities
-                ? { capabilities: s.manifest.capabilities, capHash: JSON.stringify(s.manifest.capabilities), scope: `session:${s.id}`, userId: user.id }
+                ? { capabilities: s.manifest.capabilities, capHash: JSON.stringify(s.manifest.capabilities), scope: `session:${s.id}`, userId: user.id, sessionId: s.id }
                 : undefined
             }
           />
