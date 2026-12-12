@@ -6,7 +6,8 @@
  * appelle forge.call('connecteur.operation', {…}) et c'est le serveur de la Forge (connectors/gateway.ts) qui
  * vérifie, appelle l'API, filtre la réponse et trace.
  *
- * Valeur initiale : config/connectors.yaml ; chaque modification par la console crée une version en base.
+ * Stockage : une fiche par connecteur (table connectors : état, retrait) et ses versions (table connector_versions).
+ * Valeur initiale : config/connectors.yaml, importé au premier démarrage. Création assistée par l'IA : connectors/assistant.ts.
  * Authentification par connecteur : aucune, clé d'API ou jeton (secret lu par core/secrets.ts), ou Entra ID délégué
  * (déclarable, mais indisponible tant que l'application n'est pas enregistrée dans Entra).
  */
@@ -16,7 +17,8 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { allowedCapabilities, platformCapabilities, type Capabilities } from './capabilities.ts';
 import { CONFIG_DIR } from './paths.ts';
-import { latestConfig, saveConfig, type ConfigVersion } from './configStore.ts';
+import { latestConfig } from './configStore.ts';
+import { all, one, run, tx as transaction } from './db.ts';
 import { secretStatus } from './secrets.ts';
 import type { Skill } from './skills.ts';
 
@@ -93,7 +95,12 @@ const ConnectorSchema = z
       .url()
       .refine((u) => new URL(u).protocol === 'https:', 'HTTPS obligatoire')
       .transform((u) => u.replace(/\/+$/, '')),
+    /** État : géré par la console (table connectors) ; ici seulement pour la valeur initiale du dépôt. */
     status: z.enum(['active', 'disabled']).default('active'),
+    /** Version de l'API décrite (ex. « 1.0.0 », « v2 ») : repère quand le fournisseur fait évoluer son service. */
+    apiVersion: z.string().max(40).optional(),
+    /** Documentation de référence (lien Swagger, page du fournisseur). */
+    docsUrl: z.string().url().max(500).optional(),
     auth: AuthSchema.default({ type: 'none' }),
     /** Skills autorisés à utiliser ce connecteur (absent : tous ceux qui ouvrent l'accès « connector »). */
     skills: z.array(z.string()).optional(),
@@ -132,6 +139,8 @@ const ConnectorSchema = z
     }
   });
 
+export { ConnectorSchema };
+
 export const ConnectorsDocSchema = z
   .object({ connectors: z.array(ConnectorSchema).max(50).default([]) })
   .strict()
@@ -145,7 +154,7 @@ export type Connector = ConnectorsDoc['connectors'][number];
 export type Operation = Connector['operations'][number];
 export type InputField = Operation['input'][string];
 
-// ------------------------------------------------------------------ Catalogue versionné
+// ------------------------------------------------------------------ Catalogue : fiches et versions
 
 export function loadConnectorsFromDisk(): ConnectorsDoc {
   try {
@@ -156,14 +165,214 @@ export function loadConnectorsFromDisk(): ConnectorsDoc {
   }
 }
 
-/** Catalogue en vigueur (dernière version enregistrée, sinon le fichier du dépôt), relu par le schéma (valeurs par défaut). */
-export function currentConnectors(): ConfigVersion<ConnectorsDoc> {
-  const v = latestConfig<unknown>('connectors', 'default', loadConnectorsFromDisk);
-  return { ...v, content: ConnectorsDocSchema.parse(v.content) };
+/** Définition enregistrée dans une version : tout sauf l'état (géré à part). */
+function stored(c: Connector): Omit<Connector, 'status'> {
+  const { status: _status, ...rest } = c;
+  return rest;
 }
 
-export function saveConnectors(doc: unknown, authorId: number, comment?: string): number {
-  return saveConfig('connectors', 'default', ConnectorsDocSchema.parse(doc), authorId, comment);
+/**
+ * Premier accès : la base est remplie depuis l'ancien catalogue unique s'il a été modifié en console
+ * (config_versions), sinon depuis config/connectors.yaml. Une seule fois : ensuite, la base fait foi.
+ */
+function ensureSeeded(): void {
+  if (one<{ n: number }>('SELECT count(*) AS n FROM connectors')!.n > 0) return;
+  if (one<{ v: string }>("SELECT value AS v FROM app_settings WHERE key = 'connectors.seeded'")) return;
+  const legacy = latestConfig<unknown>('connectors', 'default', loadConnectorsFromDisk);
+  const doc = ConnectorsDocSchema.parse(legacy.content);
+  transaction(() => {
+    for (const c of doc.connectors) {
+      run('INSERT INTO connectors (id, status, current_version) VALUES (?, ?, 1)', [c.id, c.status]);
+      run(
+        `INSERT INTO connector_versions (connector_id, version, content, api_version, comment, source) VALUES (?, 1, ?, ?, ?, 'seed')`,
+        [c.id, JSON.stringify(stored(c)), c.apiVersion ?? null, legacy.version ? `Repris du catalogue v${legacy.version}` : 'Valeur initiale (config/connectors.yaml)'],
+      );
+    }
+    run("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('connectors.seeded', ?)", [new Date().toISOString()]);
+  });
+}
+
+interface Row {
+  id: string;
+  status: 'active' | 'disabled';
+  current_version: number;
+  archived_at: string | null;
+  updated_at: string;
+  content: string;
+  api_version: string | null;
+}
+
+function parseRow(r: Row): Connector {
+  return ConnectorSchema.parse({ ...JSON.parse(r.content), status: r.status });
+}
+
+export interface ConnectorRecord {
+  connector: Connector;
+  version: number;
+  archived: boolean;
+  updatedAt: string;
+}
+
+/** Fiches du catalogue (version en vigueur de chacune), retirées comprises si demandé. */
+export function connectorRecords(opts: { archived?: boolean } = {}): ConnectorRecord[] {
+  ensureSeeded();
+  return all<Row>(
+    `SELECT c.id, c.status, c.current_version, c.archived_at, c.updated_at, v.content, v.api_version
+       FROM connectors c JOIN connector_versions v ON v.connector_id = c.id AND v.version = c.current_version
+      ${opts.archived ? '' : 'WHERE c.archived_at IS NULL'} ORDER BY c.id`,
+  ).map((r) => ({ connector: parseRow(r), version: r.current_version, archived: Boolean(r.archived_at), updatedAt: r.updated_at }));
+}
+
+export function connectorRecord(id: string): ConnectorRecord | null {
+  return connectorRecords({ archived: true }).find((r) => r.connector.id === id) ?? null;
+}
+
+/** Catalogue en vigueur : connecteurs non retirés, état compris. */
+export function currentConnectors(): { content: ConnectorsDoc } {
+  return { content: { connectors: connectorRecords().map((r) => r.connector) } };
+}
+
+export type VersionSource = 'manual' | 'assistant' | 'expert' | 'restore' | 'seed';
+
+/**
+ * Enregistre une version d'un connecteur (création si l'identifiant est nouveau : connecteur coupé jusqu'à son activation).
+ * baseVersion : version sur laquelle l'administrateur a travaillé (refus si quelqu'un a enregistré entre-temps).
+ */
+export function saveConnector(
+  input: unknown,
+  authorId: number,
+  opts: { comment?: string; source?: VersionSource; baseVersion?: number; create?: boolean } = {},
+): { id: string; version: number; created: boolean } {
+  ensureSeeded();
+  const c = ConnectorSchema.parse(input);
+  const existing = one<{ current_version: number }>('SELECT current_version FROM connectors WHERE id = ?', [c.id]);
+  if (opts.create && existing) throw new ConnectorConflict(`Un connecteur « ${c.id} » existe déjà (éventuellement retiré du catalogue) : choisissez un autre identifiant.`);
+  if (!opts.create && !existing) throw new ConnectorConflict(`Connecteur « ${c.id} » introuvable.`);
+  if (existing && opts.baseVersion !== undefined && opts.baseVersion !== existing.current_version)
+    throw new ConnectorConflict(`Le connecteur a été modifié entre-temps (version ${existing.current_version}) : rechargez la page.`);
+  const version = (existing?.current_version ?? 0) + 1;
+  transaction(() => {
+    if (!existing) run("INSERT INTO connectors (id, status, current_version, created_by) VALUES (?, 'disabled', ?, ?)", [c.id, version, authorId]);
+    run(
+      `INSERT INTO connector_versions (connector_id, version, content, api_version, comment, source, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [c.id, version, JSON.stringify(stored(c)), c.apiVersion ?? null, opts.comment ?? null, opts.source ?? 'manual', authorId],
+    );
+    if (existing) run("UPDATE connectors SET current_version = ?, updated_at = datetime('now') WHERE id = ?", [version, c.id]);
+  });
+  return { id: c.id, version, created: !existing };
+}
+
+export class ConnectorConflict extends Error {}
+
+export function setConnectorStatus(id: string, status: 'active' | 'disabled'): boolean {
+  ensureSeeded();
+  return run("UPDATE connectors SET status = ?, updated_at = datetime('now') WHERE id = ?", [status, id]).changes > 0;
+}
+
+/** Retrait du catalogue (restaurable) : les appels sont refusés, les outils qui l'utilisent tombent au rescan. */
+export function setConnectorArchived(id: string, archived: boolean): boolean {
+  ensureSeeded();
+  return (
+    run(
+      `UPDATE connectors SET archived_at = ${archived ? "datetime('now')" : 'NULL'}, status = CASE WHEN ? THEN 'disabled' ELSE status END, updated_at = datetime('now') WHERE id = ?`,
+      [archived ? 1 : 0, id],
+    ).changes > 0
+  );
+}
+
+export interface ConnectorVersionInfo {
+  version: number;
+  apiVersion: string | null;
+  comment: string | null;
+  source: VersionSource;
+  author: string | null;
+  createdAt: string;
+  operations: number;
+}
+
+export function connectorVersions(id: string): ConnectorVersionInfo[] {
+  return all<{ version: number; api_version: string | null; comment: string | null; source: VersionSource; author: string | null; created_at: string; content: string }>(
+    `SELECT v.version, v.api_version, v.comment, v.source, u.display_name AS author, v.created_at, v.content
+       FROM connector_versions v LEFT JOIN users u ON u.id = v.created_by WHERE v.connector_id = ? ORDER BY v.version DESC`,
+    [id],
+  ).map((r) => ({
+    version: r.version,
+    apiVersion: r.api_version,
+    comment: r.comment,
+    source: r.source,
+    author: r.author,
+    createdAt: r.created_at,
+    operations: (JSON.parse(r.content) as { operations?: unknown[] }).operations?.length ?? 0,
+  }));
+}
+
+export function connectorVersion(id: string, version: number): Connector | null {
+  const r = one<{ content: string; status: 'active' | 'disabled' }>(
+    'SELECT v.content, c.status FROM connector_versions v JOIN connectors c ON c.id = v.connector_id WHERE v.connector_id = ? AND v.version = ?',
+    [id, version],
+  );
+  return r ? ConnectorSchema.parse({ ...JSON.parse(r.content), status: r.status }) : null;
+}
+
+// ------------------------------------------------------------------ Évolution : ce qui change d'une version à l'autre
+
+export interface OperationChange {
+  id: string;
+  kind: 'added' | 'removed' | 'changed';
+  /** Changements qui peuvent casser un outil existant (chemin, entrée retirée ou devenue obligatoire, réponse restreinte…). */
+  breaking: string[];
+  /** Autres changements (libellés, description, nouvelle entrée facultative…). */
+  details: string[];
+}
+
+/** Différences entre deux définitions d'un connecteur, opération par opération. */
+export function compareConnectors(before: Connector | null, after: Connector): { connector: string[]; operations: OperationChange[] } {
+  const connector: string[] = [];
+  if (before) {
+    if (before.baseUrl !== after.baseUrl) connector.push(`Adresse : ${before.baseUrl} → ${after.baseUrl}`);
+    if ((before.apiVersion ?? '') !== (after.apiVersion ?? '')) connector.push(`Version de l'API : ${before.apiVersion ?? '—'} → ${after.apiVersion ?? '—'}`);
+    if (JSON.stringify(before.auth) !== JSON.stringify(after.auth)) connector.push(`Authentification : ${before.auth.type} → ${after.auth.type}`);
+    if (JSON.stringify(before.limits) !== JSON.stringify(after.limits)) connector.push('Limites modifiées');
+    if (JSON.stringify(before.skills ?? null) !== JSON.stringify(after.skills ?? null)) connector.push('Skills autorisés modifiés');
+    if (before.name !== after.name || before.description !== after.description || before.provider !== after.provider) connector.push('Présentation modifiée');
+  }
+  const operations: OperationChange[] = [];
+  const old = new Map((before?.operations ?? []).map((o) => [o.id, o]));
+  for (const o of after.operations) {
+    const p = old.get(o.id);
+    old.delete(o.id);
+    if (!p) {
+      if (before) operations.push({ id: o.id, kind: 'added', breaking: [], details: [o.label] });
+      continue;
+    }
+    const breaking: string[] = [];
+    const details: string[] = [];
+    if (p.path !== o.path) breaking.push(`chemin ${p.path} → ${o.path}`);
+    for (const [name, f] of Object.entries(p.input)) {
+      const n = o.input[name];
+      if (!n) breaking.push(`entrée « ${name} » retirée`);
+      else {
+        if (n.type !== f.type) breaking.push(`entrée « ${name} » : type ${f.type} → ${n.type}`);
+        if (n.required && !f.required) breaking.push(`entrée « ${name} » devenue obligatoire`);
+        if ((n.param ?? name) !== (f.param ?? name)) details.push(`entrée « ${name} » : paramètre envoyé ${f.param ?? name} → ${n.param ?? name}`);
+        if (JSON.stringify([n.enum, n.pattern, n.min, n.max, n.minLength, n.maxLength]) !== JSON.stringify([f.enum, f.pattern, f.min, f.max, f.minLength, f.maxLength]))
+          details.push(`entrée « ${name} » : contraintes modifiées`);
+      }
+    }
+    for (const [name, n] of Object.entries(o.input)) {
+      if (!p.input[name]) (n.required ? breaking : details).push(`entrée « ${name} » ajoutée${n.required ? ' (obligatoire)' : ''}`);
+    }
+    if (JSON.stringify(p.output.pick ?? null) !== JSON.stringify(o.output.pick ?? null))
+      (o.output.pick ? breaking : details).push(o.output.pick ? 'réponse restreinte à certains champs' : 'réponse complète (restriction retirée)');
+    if (JSON.stringify(p.output.fields ?? []) !== JSON.stringify(o.output.fields ?? [])) details.push('description des champs de la réponse');
+    if (p.withFolderData && !o.withFolderData) breaking.push("n'est plus utilisable avec un dossier lu");
+    if (!p.withFolderData && o.withFolderData) details.push('utilisable avec un dossier lu');
+    if (p.label !== o.label || p.description !== o.description) details.push('libellé ou description');
+    if (JSON.stringify(p.example ?? null) !== JSON.stringify(o.example ?? null)) details.push('exemple');
+    if (breaking.length || details.length) operations.push({ id: o.id, kind: 'changed', breaking, details });
+  }
+  for (const o of old.values()) operations.push({ id: o.id, kind: 'removed', breaking: ['opération retirée'], details: [o.label] });
+  return { connector, operations };
 }
 
 export function findOperation(ref: string, doc: ConnectorsDoc = currentConnectors().content): { connector: Connector; operation: Operation } | null {
@@ -176,9 +385,11 @@ export function findOperation(ref: string, doc: ConnectorsDoc = currentConnector
 // ------------------------------------------------------------------ Disponibilité et gouvernance
 
 /** Un connecteur est utilisable s'il est actif, si l'accès « connecteurs » est ouvert et si son authentification est prête. */
-export function connectorAvailability(c: Connector): { available: boolean; reason: string | null } {
-  if (!platformCapabilities().connectors) return { available: false, reason: "Accès aux connecteurs coupé par l'administration (interrupteur général)." };
-  if (c.status !== 'active') return { available: false, reason: "Connecteur coupé par l'administration." };
+export function connectorAvailability(c: Connector, opts: { test?: boolean } = {}): { available: boolean; reason: string | null } {
+  if (!opts.test) {
+    if (!platformCapabilities().connectors) return { available: false, reason: "Accès aux connecteurs coupé par l'administration (interrupteur général)." };
+    if (c.status !== 'active') return { available: false, reason: "Connecteur coupé par l'administration." };
+  }
   if (c.auth.type === 'entra-delegated') return { available: false, reason: "Connexion Entra ID non configurée : l'application de la Forge n'est pas encore enregistrée." };
   if (c.auth.type === 'api-key' || c.auth.type === 'bearer') {
     const s = secretStatus(c.auth.secret);

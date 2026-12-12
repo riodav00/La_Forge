@@ -1,6 +1,7 @@
 /** Interface abstraite de la passerelle LLM : le reste de l'application ne connaît que ce contrat. */
 
-export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'review' | 'answer';
+/** connector : assistant de création des connecteurs (console de la DSI). */
+export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'review' | 'answer' | 'connector';
 
 export interface LlmMessage {
   role: 'user' | 'assistant';

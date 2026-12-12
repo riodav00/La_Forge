@@ -240,6 +240,44 @@ CREATE TABLE IF NOT EXISTS connector_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_connector_calls_user ON connector_calls(user_id, connector, at);
 
+-- Catalogue des connecteurs : une fiche par connecteur, chacune avec ses versions (docs/CONNECTEURS.md).
+-- L'état (actif, coupé) et le retrait du catalogue ne créent pas de version : ce sont des décisions d'exploitation.
+CREATE TABLE IF NOT EXISTS connectors (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'disabled',  -- active | disabled
+  current_version INTEGER NOT NULL,
+  archived_at TEXT,                         -- retiré du catalogue (restaurable)
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS connector_versions (
+  connector_id TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  content TEXT NOT NULL,                    -- définition JSON (sans l'état)
+  api_version TEXT,                         -- version de l'API décrite (ex. 1.0.0, v2)
+  comment TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',    -- manual | assistant | expert | restore | seed
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (connector_id, version)
+);
+-- Assistant de création : documentation analysée et propositions de l'IA, le temps de la relecture.
+CREATE TABLE IF NOT EXISTS connector_drafts (
+  id TEXT PRIMARY KEY,
+  connector_id TEXT,                        -- mise à jour d'un connecteur existant (sinon création)
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  source_label TEXT NOT NULL,
+  source_kind TEXT NOT NULL,                -- openapi | document
+  source_text TEXT NOT NULL,                -- documentation condensée envoyée à l'IA
+  spec TEXT,                                -- opérations extraites de la spécification OpenAPI (JSON), si c'en est une
+  attachment TEXT,                          -- PDF illisible localement, transmis tel quel au modèle s'il sait le lire (JSON)
+  inventory TEXT,                           -- 1re étape : fonctions repérées, recommandations, questions
+  proposal TEXT                             -- 2e étape : connecteur proposé
+);
+
 CREATE INDEX IF NOT EXISTS idx_attempts_session ON gen_attempts(session_id);
 CREATE INDEX IF NOT EXISTS idx_versions_tool ON tool_versions(tool_id);
 CREATE INDEX IF NOT EXISTS idx_check_rule ON check_results(rule_id);
@@ -262,6 +300,7 @@ export function getDb(): DatabaseSync {
 /** Colonnes ajoutées après coup (bases existantes). */
 function migrate(d: DatabaseSync): void {
   const columns = (table: string) => (d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+  if (columns('connector_drafts').length && !columns('connector_drafts').includes('attachment')) d.exec('ALTER TABLE connector_drafts ADD COLUMN attachment TEXT');
   // Ce qui a été transmis au modèle : full | profile | profile-fallback
   if (!columns('gen_sessions').includes('files_shared')) d.exec('ALTER TABLE gen_sessions ADD COLUMN files_shared TEXT');
   // Essai servant de base à une modification demandée dans la conversation (itération sur le code en cours).

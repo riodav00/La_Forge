@@ -116,7 +116,7 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 `users`, `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connector_calls` (trace des appels aux connecteurs) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Consommation de l'IA et économies (`usage/usage.ts`)

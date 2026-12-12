@@ -8,18 +8,27 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
 import { extractCapabilities } from '../core/capabilities.ts';
-import { configVersion, listConfigVersions } from '../core/configStore.ts';
 import {
+  compareConnectors,
   connectorAvailability,
-  ConnectorsDocSchema,
+  ConnectorConflict,
+  connectorRecord,
+  connectorRecords,
+  ConnectorSchema,
+  connectorVersion,
+  connectorVersions,
   currentConnectors,
   describeOperation,
-  loadConnectorsFromDisk,
   OPERATION_REF,
-  saveConnectors,
+  saveConnector,
+  setConnectorArchived,
+  setConnectorStatus,
+  type Connector,
+  type VersionSource,
 } from '../core/connectors.ts';
 import { all, one } from '../core/db.ts';
 import { secretsProviderInfo } from '../core/secrets.ts';
+import { analyzeDocumentation, buildConnector, deleteDraft, getDraft, listDrafts } from '../connectors/assistant.ts';
 import { callOperation, ConnectorError, connectorStats, type CallContext } from '../connectors/gateway.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { requireAdmin, requireUser } from './common.ts';
@@ -30,6 +39,58 @@ const CallBody = z.object({
   input: z.unknown().optional(),
   version: z.number().int().positive().optional(),
 });
+
+/** Identifiants réservés aux routes de la console. */
+const RESERVED_IDS = new Set(['assistant', 'test', 'validate', 'nouveau']);
+
+/** Outils publiés (ou en quarantaine) qui déclarent des opérations de connecteurs. */
+function toolsUsingConnectors(): { id: string; name: string; operations: string[] }[] {
+  return all<{ id: string; name: string; content: string }>(
+    `SELECT t.id, t.name, v.content FROM tools t JOIN tool_versions v ON v.tool_id = t.id AND v.version = t.current_version
+      WHERE t.status IN ('published', 'quarantined') AND v.content LIKE '%"connectors":["%'`,
+  ).map((t) => ({ id: t.id, name: t.name, operations: extractCapabilities(t.content).capabilities.connectors }));
+}
+
+/** Définition envoyée par la console : objet (formulaire) ou YAML (mode expert). */
+function definitionOf(body: { connector?: unknown; yaml?: string }): unknown {
+  if (body.yaml !== undefined) {
+    try {
+      return parseYaml(body.yaml) ?? {};
+    } catch (e) {
+      throw new UserError(`YAML invalide : ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
+  return body.connector;
+}
+
+function issues(e: unknown): string[] {
+  if (e instanceof z.ZodError) return e.issues.map((i) => `${i.path.join('.') || 'connecteur'} : ${i.message}`);
+  return [(e as Error).message];
+}
+
+function parseDefinition(def: unknown): Connector {
+  const r = ConnectorSchema.safeParse(def);
+  if (!r.success) throw new UserError(`Connecteur refusé : ${issues(r.error).join(' ; ')}`);
+  return r.data;
+}
+
+/** Ce qu'une nouvelle définition change, et les outils publiés touchés par un changement qui peut les casser. */
+function impactOf(before: Connector | null, after: Connector) {
+  const diff = compareConnectors(before, after);
+  const tools = toolsUsingConnectors();
+  return {
+    ...diff,
+    operations: diff.operations.map((o) => ({
+      ...o,
+      tools: o.breaking.length ? tools.filter((t) => t.operations.includes(`${after.id}.${o.id}`)).map((t) => ({ id: t.id, name: t.name })) : [],
+    })),
+  };
+}
+
+function stripStatus(c: Connector): Omit<Connector, 'status'> {
+  const { status: _s, ...rest } = c;
+  return rest;
+}
 
 async function gatewayCall(ref: string, input: unknown, ctx: CallContext) {
   try {
@@ -79,105 +140,245 @@ export function connectorRoutes(app: FastifyInstance) {
     return { value: r.value };
   });
 
-  // ---------------------------------------------------------------- Console de la DSI
+  // ---------------------------------------------------------------- Console de la DSI : catalogue
 
+  /** Liste compacte du catalogue (recherche et filtres côté interface). */
   app.get('/api/admin/connectors', async (req) => {
     requireAdmin(req);
-    const current = currentConnectors();
     const stats = connectorStats();
-    const tools = all<{ id: string; name: string; content: string }>(
-      `SELECT t.id, t.name, v.content FROM tools t JOIN tool_versions v ON v.tool_id = t.id AND v.version = t.current_version
-        WHERE t.status IN ('published', 'quarantined') AND v.content LIKE '%"connectors":["%'`,
-    ).map((t) => ({ id: t.id, name: t.name, operations: extractCapabilities(t.content).capabilities.connectors }));
+    const tools = toolsUsingConnectors();
     return {
-      version: current.version,
-      yaml: stringifyYaml(current.content, { lineWidth: 0 }),
-      versions: listConfigVersions('connectors', 'default'),
       secrets: secretsProviderInfo(),
-      connectors: current.content.connectors.map((c) => ({
-        id: c.id,
-        name: c.name,
-        provider: c.provider,
-        description: c.description,
-        baseUrl: c.baseUrl,
-        status: c.status,
-        auth: c.auth.type,
-        skills: c.skills ?? null,
-        limits: c.limits,
-        ...connectorAvailability(c),
-        operations: c.operations.map((o) => {
-          const ref = `${c.id}.${o.id}`;
-          const s = stats.find((x) => x.connector === c.id && x.operation === o.id);
-          return {
-            ref,
-            label: o.label,
-            description: o.description,
-            path: o.path,
-            input: Object.entries(o.input).map(([name, f]) => ({ name, label: f.label, type: f.type, required: f.required })),
-            pick: o.output.pick ?? null,
-            fields: o.output.fields ?? [],
-            withFolderData: o.withFolderData,
-            example: o.example ?? {},
-            calls30d: s?.calls ?? 0,
-            errors30d: s?.errors ?? 0,
-            users30d: s?.users ?? 0,
-            lastCall: s?.last ?? null,
-            tools: tools.filter((t) => t.operations.includes(ref)).map((t) => ({ id: t.id, name: t.name })),
-          };
-        }),
-      })),
+      connectors: connectorRecords({ archived: true }).map(({ connector: c, version, archived, updatedAt }) => {
+        const s = stats.filter((x) => x.connector === c.id);
+        return {
+          id: c.id,
+          name: c.name,
+          provider: c.provider,
+          description: c.description,
+          apiVersion: c.apiVersion ?? null,
+          version,
+          status: c.status,
+          archived,
+          updatedAt,
+          auth: c.auth.type,
+          operations: c.operations.length,
+          ...connectorAvailability(c),
+          calls30d: s.reduce((n, x) => n + x.calls, 0),
+          errors30d: s.reduce((n, x) => n + x.errors, 0),
+          tools: tools.filter((t) => t.operations.some((o) => o.startsWith(`${c.id}.`))).length,
+        };
+      }),
     };
   });
 
-  app.get('/api/admin/connectors/versions/:v', async (req) => {
+  /** Fiche d'un connecteur : définition en vigueur, état, historique, usage par opération. */
+  app.get('/api/admin/connectors/:id', async (req) => {
     requireAdmin(req);
-    const v = Number((req.params as { v: string }).v);
-    const content = v === 0 ? loadConnectorsFromDisk() : configVersion('connectors', 'default', v);
-    if (!content) throw new UserError('Version introuvable', 404);
-    return { version: v, yaml: stringifyYaml(content, { lineWidth: 0 }) };
+    const id = (req.params as { id: string }).id;
+    const rec = connectorRecord(id);
+    if (!rec) throw new UserError('Connecteur introuvable', 404);
+    const c = rec.connector;
+    const stats = connectorStats();
+    const tools = toolsUsingConnectors();
+    return {
+      connector: stripStatus(c),
+      yaml: stringifyYaml(stripStatus(c), { lineWidth: 0 }),
+      status: c.status,
+      archived: rec.archived,
+      version: rec.version,
+      updatedAt: rec.updatedAt,
+      ...connectorAvailability(c),
+      testable: connectorAvailability(c, { test: true }),
+      secrets: secretsProviderInfo(),
+      versions: connectorVersions(id),
+      usage: c.operations.map((o) => {
+        const ref = `${c.id}.${o.id}`;
+        const s = stats.find((x) => x.connector === c.id && x.operation === o.id);
+        return {
+          id: o.id,
+          calls30d: s?.calls ?? 0,
+          errors30d: s?.errors ?? 0,
+          users30d: s?.users ?? 0,
+          lastCall: s?.last ?? null,
+          tools: tools.filter((t) => t.operations.includes(ref)).map((t) => ({ id: t.id, name: t.name })),
+        };
+      }),
+    };
   });
 
-  app.put('/api/admin/connectors', async (req) => {
+  app.get('/api/admin/connectors/:id/versions/:v', async (req) => {
+    requireAdmin(req);
+    const { id, v } = req.params as { id: string; v: string };
+    const c = connectorVersion(id, Number(v));
+    if (!c) throw new UserError('Version introuvable', 404);
+    return { version: Number(v), connector: stripStatus(c), yaml: stringifyYaml(stripStatus(c), { lineWidth: 0 }) };
+  });
+
+  const SaveBody = z.object({
+    connector: z.unknown().optional(),
+    yaml: z.string().max(200_000).optional(),
+    comment: z.string().max(300).optional(),
+    source: z.enum(['manual', 'assistant', 'expert']).default('manual'),
+    baseVersion: z.number().int().positive().optional(),
+    draftId: z.string().max(40).optional(),
+  });
+
+  /** Vérifie une définition sans l'enregistrer : problèmes, YAML équivalent, impact sur la version en vigueur. */
+  app.post('/api/admin/connectors/validate', async (req) => {
+    requireAdmin(req);
+    const body = SaveBody.parse(req.body);
+    const def = definitionOf(body);
+    const r = ConnectorSchema.safeParse(def);
+    if (!r.success) return { ok: false, problems: issues(r.error) };
+    const current = connectorRecord(r.data.id);
+    return {
+      ok: true,
+      problems: [],
+      connector: stripStatus(r.data),
+      yaml: stringifyYaml(stripStatus(r.data), { lineWidth: 0 }),
+      exists: Boolean(current),
+      impact: current ? impactOf(current.connector, r.data) : null,
+    };
+  });
+
+  /** Création (formulaire, assistant, YAML) : le connecteur est enregistré COUPÉ, à activer après essai. */
+  app.post('/api/admin/connectors', async (req) => {
     const admin = requireAdmin(req);
-    const body = z.object({ yaml: z.string().max(500_000), comment: z.string().max(300).optional() }).parse(req.body);
-    let version: number;
+    const body = SaveBody.parse(req.body);
+    const c = parseDefinition(definitionOf(body));
+    if (RESERVED_IDS.has(c.id)) throw new UserError(`Identifiant « ${c.id} » réservé : choisissez-en un autre.`);
     try {
-      version = saveConnectors(parseYaml(body.yaml) ?? {}, admin.id, body.comment);
+      const r = saveConnector(c, admin.id, { comment: body.comment ?? 'Création', source: body.source, create: true });
+      if (body.draftId) deleteDraft(body.draftId, admin.id);
+      audit(admin.id, 'connectors.create', 'connector', c.id, { version: r.version, source: body.source, apiVersion: c.apiVersion });
+      return r;
     } catch (e) {
-      const issues = e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join('.')} : ${i.message}`).join(' ; ') : (e as Error).message;
-      throw new UserError(`Catalogue refusé : ${issues}`);
+      if (e instanceof ConnectorConflict) throw new UserError(e.message, 409);
+      throw e;
     }
-    audit(admin.id, 'connectors.update', 'connectors', version, { comment: body.comment });
-    return { version };
   });
 
-  app.post('/api/admin/connectors/reset', async (req) => {
+  /** Nouvelle version d'un connecteur existant. */
+  app.put('/api/admin/connectors/:id', async (req) => {
     const admin = requireAdmin(req);
-    const version = saveConnectors(loadConnectorsFromDisk(), admin.id, 'Réinitialisation depuis le dépôt');
-    audit(admin.id, 'connectors.reset', 'connectors', version);
-    return { version };
+    const id = (req.params as { id: string }).id;
+    const body = SaveBody.parse(req.body);
+    const c = parseDefinition(definitionOf(body));
+    if (c.id !== id) throw new UserError("L'identifiant d'un connecteur ne change pas (les outils l'utilisent) : créez plutôt un nouveau connecteur.");
+    const before = connectorRecord(id);
+    if (!before) throw new UserError('Connecteur introuvable', 404);
+    try {
+      const r = saveConnector(c, admin.id, { comment: body.comment, source: body.source, baseVersion: body.baseVersion });
+      if (body.draftId) deleteDraft(body.draftId, admin.id);
+      const impact = impactOf(before.connector, c);
+      audit(admin.id, 'connectors.update', 'connector', id, { version: r.version, source: body.source, comment: body.comment, apiVersion: c.apiVersion });
+      return { ...r, impact, rescanAdvised: impact.operations.some((o) => o.tools.length > 0) };
+    } catch (e) {
+      if (e instanceof ConnectorConflict) throw new UserError(e.message, 409);
+      throw e;
+    }
   });
 
-  /** Interrupteur d'urgence d'un connecteur : coupé pour tous les outils d'un coup (nouvelle version du catalogue). */
+  /** Retour à une version antérieure : nouvelle version identique à l'ancienne. */
+  app.post('/api/admin/connectors/:id/restore', async (req) => {
+    const admin = requireAdmin(req);
+    const id = (req.params as { id: string }).id;
+    const { version } = z.object({ version: z.number().int().positive() }).parse(req.body);
+    const old = connectorVersion(id, version);
+    const before = connectorRecord(id);
+    if (!old || !before) throw new UserError('Version introuvable', 404);
+    const r = saveConnector(old, admin.id, { comment: `Retour à la version ${version}`, source: 'restore' });
+    const impact = impactOf(before.connector, old);
+    audit(admin.id, 'connectors.restore', 'connector', id, { version: r.version, from: version });
+    return { ...r, impact, rescanAdvised: impact.operations.some((o) => o.tools.length > 0) };
+  });
+
+  /** Interrupteur d'urgence : coupé pour tous les outils d'un coup (sans nouvelle version de la définition). */
   app.put('/api/admin/connectors/:id/status', async (req) => {
     const admin = requireAdmin(req);
     const id = (req.params as { id: string }).id;
     const { status } = z.object({ status: z.enum(['active', 'disabled']) }).parse(req.body);
-    const doc = ConnectorsDocSchema.parse(structuredClone(currentConnectors().content));
-    const c = doc.connectors.find((x) => x.id === id);
-    if (!c) throw new UserError('Connecteur introuvable', 404);
-    c.status = status;
-    const version = saveConnectors(doc, admin.id, `${c.name} : ${status === 'active' ? 'réactivé' : 'coupé'}`);
-    audit(admin.id, status === 'active' ? 'connectors.enable' : 'connectors.disable', 'connector', id, { version });
-    return { version, rescanAdvised: status === 'disabled' };
+    const rec = connectorRecord(id);
+    if (!rec) throw new UserError('Connecteur introuvable', 404);
+    if (rec.archived && status === 'active') throw new UserError("Connecteur retiré du catalogue : remettez-le d'abord au catalogue.");
+    setConnectorStatus(id, status);
+    audit(admin.id, status === 'active' ? 'connectors.enable' : 'connectors.disable', 'connector', id);
+    return { status, rescanAdvised: status === 'disabled' };
   });
 
-  /** Essai d'une opération par l'administrateur (bouton « Tester ») : mêmes contrôles, sans outil. */
+  /** Retrait du catalogue (restaurable) ou remise au catalogue (coupé, à réactiver). */
+  app.put('/api/admin/connectors/:id/archived', async (req) => {
+    const admin = requireAdmin(req);
+    const id = (req.params as { id: string }).id;
+    const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
+    if (!setConnectorArchived(id, archived)) throw new UserError('Connecteur introuvable', 404);
+    audit(admin.id, archived ? 'connectors.archive' : 'connectors.unarchive', 'connector', id);
+    return { archived, rescanAdvised: archived };
+  });
+
+  /**
+   * Essai d'une opération par l'administrateur (bouton « Tester ») : mêmes contrôles qu'un outil, sans outil.
+   * Avec « connector » : essai d'une définition pas encore enregistrée (assistant, formulaire en cours de modification).
+   */
   app.post('/api/admin/connectors/test', async (req) => {
     const admin = requireAdmin(req);
-    const body = z.object({ operation: z.string().regex(OPERATION_REF), input: z.unknown().optional() }).parse(req.body);
-    const r = await gatewayCall(body.operation, body.input, { userId: admin.id, declared: null });
-    audit(admin.id, 'connectors.test', 'connector', body.operation, { status: r.status, ms: r.durationMs });
+    const body = z.object({ operation: z.string().regex(OPERATION_REF), input: z.unknown().optional(), connector: z.unknown().optional() }).parse(req.body);
+    const draft = body.connector !== undefined ? parseDefinition(body.connector) : undefined;
+    if (draft && body.operation.split('.')[0] !== draft.id) throw new UserError('Opération étrangère à la définition essayée.');
+    const r = await gatewayCall(body.operation, body.input, { userId: admin.id, declared: null, test: { connector: draft } });
+    audit(admin.id, 'connectors.test', 'connector', body.operation, { status: r.status, ms: r.durationMs, draft: Boolean(draft) });
     return { value: r.value, status: r.status, durationMs: r.durationMs, bytes: r.bytes };
+  });
+
+  // ---------------------------------------------------------------- Console de la DSI : assistant IA
+
+  app.get('/api/admin/connector-assistant', async (req) => listDrafts(requireAdmin(req).id));
+
+  /** Analyse d'une documentation (lien, fichier ou texte) ; « connectorId » : mise à jour d'un connecteur existant. */
+  app.post('/api/admin/connector-assistant', async (req) => {
+    const admin = requireAdmin(req);
+    const fields: Record<string, string> = {};
+    let file: { name: string; data: Buffer } | undefined;
+    if (req.isMultipart()) {
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          const data = await part.toBuffer();
+          if (part.filename && !file) file = { name: part.filename, data };
+        } else fields[part.fieldname] = String(part.value);
+      }
+    } else Object.assign(fields, z.record(z.string(), z.string()).parse(req.body ?? {}));
+    const url = fields.url?.trim() || undefined;
+    const text = fields.text?.trim() || undefined;
+    if ([url, file, text].filter(Boolean).length !== 1) throw new UserError('Fournissez un seul élément : un lien, un fichier ou un texte.');
+    const draft = await analyzeDocumentation({ url, file, text }, admin.id, fields.connectorId || undefined);
+    audit(admin.id, 'connectors.assistant.analyze', 'connector', fields.connectorId || draft.inventory.connector.id, {
+      source: draft.sourceLabel,
+      kind: draft.sourceKind,
+      operations: draft.inventory.operations.length,
+    });
+    return draft;
+  });
+
+  app.get('/api/admin/connector-assistant/:id', async (req) => getDraft((req.params as { id: string }).id, requireAdmin(req).id));
+
+  app.post('/api/admin/connector-assistant/:id/build', async (req) => {
+    const admin = requireAdmin(req);
+    const id = (req.params as { id: string }).id;
+    const body = z
+      .object({
+        operations: z.array(z.string().max(300)).max(200),
+        answers: z.record(z.string(), z.string().max(2000)).optional(),
+        instructions: z.string().max(4000).optional(),
+      })
+      .parse(req.body);
+    const draft = await buildConnector(id, admin.id, body);
+    audit(admin.id, 'connectors.assistant.build', 'connector', draft.inventory.connector.id, { operations: body.operations.length, problems: draft.proposal?.problems.length ?? 0 });
+    return draft;
+  });
+
+  app.delete('/api/admin/connector-assistant/:id', async (req) => {
+    deleteDraft((req.params as { id: string }).id, requireAdmin(req).id);
+    return { ok: true };
   });
 }

@@ -1,8 +1,11 @@
 # Catalogue des connecteurs (ADR-001, phase 2 ; docs/CONNECTEURS.md).
 #
 # Les outils n'accèdent jamais au réseau : ils appellent forge.call('connecteur.operation', {…}) et c'est le serveur de
-# la Forge qui interroge l'API, avec l'URL figée ici, des entrées contrôlées et une réponse filtrée (output.pick).
-# Ce fichier est la valeur initiale ; la console d'administration (onglet « Connecteurs ») en crée des versions.
+# la Forge qui interroge l'API, avec l'URL figée ici et des entrées contrôlées.
+#
+# VALEUR INITIALE SEULEMENT : importé au premier démarrage, puis chaque connecteur vit dans la console
+# (Administration › Connecteurs : formulaire, assistant IA, historique des versions). Modifier ce fichier ensuite
+# n'a plus d'effet sur une base existante.
 #
 # Authentification (auth.type) :
 #   none             : API publique

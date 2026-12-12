@@ -11,7 +11,7 @@
  * 7. trace (connector_calls) : qui, quel outil, quelle opération, résultat, durée, volume — jamais le contenu.
  */
 import { all, one, run } from '../core/db.ts';
-import { connectorAvailability, currentConnectors, findOperation, type Connector, type InputField, type Operation } from '../core/connectors.ts';
+import { connectorAvailability, connectorRecords, currentConnectors, findOperation, type Connector, type InputField, type Operation } from '../core/connectors.ts';
 import { readSecret } from '../core/secrets.ts';
 
 export class ConnectorError extends Error {
@@ -30,6 +30,11 @@ export interface CallContext {
   sessionId?: string | null;
   /** Opérations déclarées par l'outil (lues côté serveur). null : test depuis la console d'administration. */
   declared: readonly string[] | null;
+  /**
+   * Essai par l'administrateur (declared null seulement) : définition pas encore enregistrée (assistant, formulaire),
+   * ou connecteur coupé avant son activation. L'état et l'interrupteur général sont alors ignorés ; l'authentification non.
+   */
+  test?: { connector?: Connector };
 }
 
 export interface CallResult {
@@ -217,11 +222,14 @@ function upstreamMessage(data: unknown): string | null {
 }
 
 export async function callOperation(ref: string, rawInput: unknown, ctx: CallContext): Promise<CallResult> {
-  const found = findOperation(ref, currentConnectors().content);
+  if (ctx.test && ctx.declared !== null) throw new ConnectorError('Essai réservé à la console.', 403, 'undeclared');
+  const found = ctx.test
+    ? findOperation(ref, { connectors: ctx.test.connector ? [ctx.test.connector] : connectorRecords({ archived: true }).map((r) => r.connector) })
+    : findOperation(ref, currentConnectors().content);
   if (!found) throw new ConnectorError(`Opération « ${ref} » inconnue.`, 404, 'unknown');
   const { connector: c, operation: op } = found;
   if (ctx.declared && !ctx.declared.includes(ref)) throw new ConnectorError(`Opération « ${ref} » non déclarée par cet outil.`, 403, 'undeclared');
-  const availability = connectorAvailability(c);
+  const availability = connectorAvailability(c, { test: Boolean(ctx.test) });
   if (!availability.available) throw new ConnectorError(availability.reason ?? 'Connecteur indisponible.', 503, 'unavailable');
 
   const started = Date.now();

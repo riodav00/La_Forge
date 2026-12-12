@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api } from '../../../api.ts';
+import { ErrorMsg, formatDate, Spinner } from '../../../components.tsx';
+import { ConnectorEditor, ImpactView, TestPanel } from './ConnectorEditor.tsx';
+import { AUTH_LABEL, SOURCE_LABEL, type ConnectorDef, type Impact } from './types.ts';
+
+interface Detail {
+  connector: ConnectorDef;
+  yaml: string;
+  status: 'active' | 'disabled';
+  archived: boolean;
+  version: number;
+  updatedAt: string;
+  available: boolean;
+  reason: string | null;
+  testable: { available: boolean; reason: string | null };
+  secrets: { provider: string; ready: boolean; detail: string };
+  versions: { version: number; apiVersion: string | null; comment: string | null; source: string; author: string | null; createdAt: string; operations: number }[];
+  usage: { id: string; calls30d: number; errors30d: number; users30d: number; lastCall: string | null; tools: { id: string; name: string }[] }[];
+}
+
+type Tab = 'operations' | 'parametres' | 'historique';
+
+/** Fiche d'un connecteur : opérations (usage, essai), paramètres (formulaire ou YAML), historique des versions. */
+export function ConnectorDetail() {
+  const { id = '' } = useParams();
+  const navigate = useNavigate();
+  const [d, setD] = useState<Detail | null>(null);
+  const [tab, setTab] = useState<Tab>('operations');
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [rescan, setRescan] = useState(false);
+  const [impact, setImpact] = useState<Impact | null>(null);
+
+  const load = useCallback(() => {
+    api<Detail>(`/api/admin/connectors/${id}`).then(setD, (e) => setError(e.message));
+  }, [id]);
+  useEffect(load, [load]);
+
+  const act = async (fn: () => Promise<string>) => {
+    setError(null);
+    setInfo(null);
+    try {
+      setInfo(await fn());
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  if (!d) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
+  const c = d.connector;
+  const badge = d.archived ? ['archived', 'retiré du catalogue'] : d.available ? ['published', 'actif'] : d.status === 'disabled' ? ['revoked', 'coupé'] : ['warning', 'indisponible'];
+
+  return (
+    <div>
+      <p className="aide"><Link to="/admin/connecteurs">← Catalogue des connecteurs</Link></p>
+      <div className="titre-section">
+        <div>
+          <h2 style={{ margin: 0 }}>
+            {c.name} <span className={`badge ${badge[0]}`}>{badge[1]}</span>
+          </h2>
+          <p className="aide" style={{ margin: '4px 0 0' }}>
+            <span className="mono">{c.id}</span> · version {d.version}
+            {c.apiVersion && <> · API {c.apiVersion}</>}
+            {c.provider && <> · {c.provider}</>} · modifié le {formatDate(d.updatedAt)}
+          </p>
+        </div>
+        <div className="actions" style={{ marginTop: 0 }}>
+          {!d.archived &&
+            (d.status === 'active' ? (
+              <button className="btn secondaire petit" onClick={() => act(async () => {
+                const r = await api<{ rescanAdvised: boolean }>(`/api/admin/connectors/${id}/status`, { method: 'PUT', body: { status: 'disabled' } });
+                setRescan(r.rescanAdvised);
+                return 'Connecteur coupé pour tous les outils : les appels sont refusés dès maintenant.';
+              })}>Couper pour tous les outils</button>
+            ) : (
+              <button className="btn petit" onClick={() => act(async () => {
+                await api(`/api/admin/connectors/${id}/status`, { method: 'PUT', body: { status: 'active' } });
+                return 'Connecteur actif : les outils peuvent l’utiliser, et l’IA le propose aux skills autorisés.';
+              })}>{d.versions.length === 1 && d.versions[0].source !== 'seed' ? 'Activer' : 'Réactiver'}</button>
+            ))}
+          {!d.archived && <Link className="btn secondaire petit" to={`/admin/connecteurs/${id}/mise-a-jour`}>Mettre à jour depuis la documentation</Link>}
+          <button className="btn lien" onClick={() => act(async () => {
+            const r = await api<{ rescanAdvised: boolean }>(`/api/admin/connectors/${id}/archived`, { method: 'PUT', body: { archived: !d.archived } });
+            setRescan(r.rescanAdvised);
+            return d.archived ? 'Connecteur remis au catalogue, coupé : réactivez-le quand vous le souhaitez.' : 'Connecteur retiré du catalogue (restaurable).';
+          })}>{d.archived ? 'Remettre au catalogue' : 'Retirer du catalogue'}</button>
+        </div>
+      </div>
+
+      {c.description && <p>{c.description}</p>}
+      {!d.available && d.reason && !d.archived && <div className="message attention">{d.reason}</div>}
+      <ErrorMsg error={error} />
+      {info && <div className="message ok">{info}</div>}
+      {impact && <ImpactView impact={impact} />}
+      {rescan && (
+        <div className="message attention">
+          Les outils publiés ne sont recontrôlés qu’au rescan : <Link to="/admin/regles">lancer le rescan</Link> pour mettre en quarantaine ceux qui utilisent une
+          opération coupée, retirée ou modifiée. Les appels, eux, suivent immédiatement le catalogue.
+        </div>
+      )}
+
+      <nav className="onglets sous-onglets">
+        {([['operations', `Opérations (${c.operations.length})`], ['parametres', 'Paramètres'], ['historique', `Historique (${d.versions.length})`]] as [Tab, string][]).map(([t, label]) => (
+          <button key={t} className={tab === t ? 'actif' : ''} onClick={() => setTab(t)}>{label}</button>
+        ))}
+      </nav>
+
+      {tab === 'operations' && (
+        <>
+          <p className="aide">
+            Adresse : <span className="mono">{c.baseUrl}</span> · Authentification : {AUTH_LABEL[c.auth.type]}
+            {'secret' in c.auth && <> ({c.auth.secret})</>} · Limites : {c.limits?.perUserPerMinute}/min et {c.limits?.perUserPerDay}/jour par utilisateur,{' '}
+            {c.limits?.maxPerSecond}/s vers le service{c.skills && <> · Skills : {c.skills.join(', ')}</>}
+            {c.docsUrl && <> · <a href={c.docsUrl} target="_blank" rel="noreferrer">documentation</a></>}
+          </p>
+          {c.operations.map((o) => {
+            const u = d.usage.find((x) => x.id === o.id);
+            return (
+              <details className="carte op-carte" key={o.id}>
+                <summary>
+                  <span>
+                    <strong>{o.label}</strong> <span className="mono aide">{c.id}.{o.id}</span>{' '}
+                    {o.withFolderData && <span className="badge warning">utilisable avec un dossier lu</span>}
+                    <span className="aide" style={{ display: 'block', fontWeight: 400 }}>
+                      {u?.calls30d ?? 0} appel(s) en 30 jours, {u?.errors30d ?? 0} erreur(s), {u?.users30d ?? 0} utilisateur(s)
+                      {u?.lastCall && <> · dernier : {formatDate(u.lastCall)}</>} · {u?.tools.length ?? 0} outil(s)
+                    </span>
+                  </span>
+                </summary>
+                {o.description && <p>{o.description}</p>}
+                <p className="aide">
+                  <span className="mono">GET {o.path}</span> · Entrées :{' '}
+                  {Object.entries(o.input).map(([n, f]) => `${n}${f.required ? '*' : ''} (${f.type}) ${f.label}`).join(' ; ') || 'aucune'}
+                </p>
+                <p className="aide">
+                  Réponse transmise : {o.output.pick ? <>restreinte à <span className="mono">{o.output.pick.join(', ')}</span></> : 'complète'}
+                  {o.output.fields?.length ? <> · champs décrits pour l’IA : {o.output.fields.length}</> : null}
+                </p>
+                {u && u.tools.length > 0 && (
+                  <p className="aide">Outils : {u.tools.map((t, i) => <span key={t.id}>{i ? ', ' : ''}<Link to={`/outils/${t.id}`}>{t.name}</Link></span>)}</p>
+                )}
+                <TestPanel operation={`${c.id}.${o.id}`} example={o.example} disabledReason={d.testable.available ? null : d.testable.reason} />
+              </details>
+            );
+          })}
+        </>
+      )}
+
+      {tab === 'parametres' && (
+        <ConnectorEditor
+          key={d.version}
+          initial={c}
+          mode="update"
+          baseVersion={d.version}
+          onSaved={(r) => {
+            setRescan(Boolean(r.rescanAdvised));
+            setInfo(`Version ${r.version} enregistrée : elle s’applique immédiatement aux appels.`);
+            setTab('operations');
+            load();
+          }}
+        />
+      )}
+
+      {tab === 'historique' && (
+        <Versions
+          id={id}
+          detail={d}
+          onRestored={(r) => {
+            setImpact(r.impact);
+            setRescan(r.rescanAdvised);
+            setInfo(`Version ${r.version} enregistrée (retour arrière).`);
+            load();
+          }}
+          onError={setError}
+          onOpenNew={() => navigate(`/admin/connecteurs/${id}/mise-a-jour`)}
+        />
+      )}
+    </div>
+  );
+}
+
+function Versions(props: {
+  id: string;
+  detail: Detail;
+  onRestored: (r: { version: number; impact: Impact; rescanAdvised: boolean }) => void;
+  onError: (e: string) => void;
+  onOpenNew: () => void;
+}) {
+  const [shown, setShown] = useState<{ version: number; yaml: string } | null>(null);
+  const view = async (v: number) => {
+    try {
+      setShown(await api<{ version: number; yaml: string }>(`/api/admin/connectors/${props.id}/versions/${v}`));
+    } catch (e) {
+      props.onError((e as Error).message);
+    }
+  };
+  const restore = async (v: number) => {
+    try {
+      props.onRestored(await api(`/api/admin/connectors/${props.id}/restore`, { body: { version: v } }));
+      setShown(null);
+    } catch (e) {
+      props.onError((e as Error).message);
+    }
+  };
+  return (
+    <div className="carte">
+      <p className="aide">
+        Chaque enregistrement crée une version ; l’état (actif, coupé) n’en crée pas. Quand le fournisseur publie une nouvelle version de son API,{' '}
+        <button className="btn lien" onClick={props.onOpenNew}>mettez à jour depuis sa documentation</button> : l’assistant compare avec la version en vigueur.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Version</th><th>API</th><th>Date</th><th>Auteur</th><th>Origine</th><th>Opérations</th><th>Commentaire</th><th /></tr>
+        </thead>
+        <tbody>
+          {props.detail.versions.map((v) => (
+            <tr key={v.version}>
+              <td className="court">v{v.version}{v.version === props.detail.version && <> <span className="badge published">en vigueur</span></>}</td>
+              <td className="court">{v.apiVersion ?? '—'}</td>
+              <td className="court">{formatDate(v.createdAt)}</td>
+              <td>{v.author ?? '—'}</td>
+              <td>{SOURCE_LABEL[v.source] ?? v.source}</td>
+              <td>{v.operations}</td>
+              <td>{v.comment}</td>
+              <td className="court">
+                <button className="btn lien" onClick={() => view(v.version)}>consulter</button>
+                {v.version !== props.detail.version && <> · <button className="btn lien" onClick={() => restore(v.version)}>revenir à cette version</button></>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {shown && (
+        <>
+          <h4>Version {shown.version}</h4>
+          <pre className="code">{shown.yaml}</pre>
+        </>
+      )}
+    </div>
+  );
+}

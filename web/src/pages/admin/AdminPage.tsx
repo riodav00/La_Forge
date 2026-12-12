@@ -38,7 +38,7 @@ export function AdminPage() {
         <Route path="dependances" element={<DependenciesTab />} />
         <Route path="skills" element={<SkillsTab />} />
         <Route path="acces" element={<CapabilitiesTab />} />
-        <Route path="connecteurs" element={<ConnectorsTab />} />
+        <Route path="connecteurs/*" element={<ConnectorsTab />} />
         <Route path="service-ia" element={<LlmTab />} />
         <Route path="utilisateurs" element={<UsersTab />} />
         <Route path="journal" element={<AuditTab />} />

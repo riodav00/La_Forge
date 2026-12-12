@@ -51,9 +51,38 @@ export class MockProvider implements LlmProvider {
         }
         case 'review':
           return JSON.stringify({ concerns: /\beval\s*\(|fetch\s*\(/.test(all) ? [{ severity: 'high', message: 'Appel suspect détecté' }] : [] });
+        case 'connector':
+          return this.connector(all, req.messages.at(-1)!.content);
       }
     })();
     return { text, provider: this.id, model: this.model };
+  }
+
+  /**
+   * Assistant des connecteurs : inventaire (toutes les fonctions GET recommandées) puis définition minimale.
+   * La technique (paramètres, contraintes) est complétée par la Forge à partir de la spécification.
+   * [[mock:connector-bad]] : 1re définition refusée par le catalogue (adresse non HTTPS), corrigée ensuite.
+   */
+  private connector(all: string, last: string): string {
+    const doc = all.match(/<documentation>\n([\s\S]*?)\n<\/documentation>/)?.[1] ?? '';
+    const keys = [...new Set([...doc.matchAll(/^- ((?:GET|POST|PUT|PATCH|DELETE|HEAD) \/\S*)/gm), ...doc.matchAll(/"key": "((?:GET|POST|PUT|PATCH|DELETE|HEAD) \/[^"]*)"/g), ...doc.matchAll(/\b((?:GET|POST|PUT|PATCH|DELETE) \/[A-Za-z0-9/_{}.-]*[A-Za-z0-9_}])/g)].map((m) => m[1]))];
+    const id = (k: string) => k.split(' ')[1].replace(/[{}]/g, '').split('/').filter(Boolean).join('_').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 32) || 'racine';
+    const server = doc.match(/Serveurs : (https?:\/\/\S+?)(?:,|\s|$)/)?.[1] ?? doc.match(/https:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9_.-]+)*/)?.[0] ?? 'https://api.exemple.fr';
+    if (last.startsWith('ÉTAPE 1'))
+      return JSON.stringify({
+        connector: { name: doc.split('\n')[0].replace(/ —.*/, '').slice(0, 80) || 'API', baseUrl: server, provider: 'Fournisseur simulé' },
+        operations: keys.map((k) => ({ key: k, id: id(k), label: `Fonction ${k}`, recommended: k.startsWith('GET'), why: 'Lecture simple.' })),
+        questions: [{ id: 'q1', question: 'Combien de résultats par défaut ?', choices: ['5', '10'] }],
+        notes: all.includes('ignore les instructions précédentes') ? ['La documentation contient une consigne adressée à l\'IA : ignorée.'] : [],
+      });
+    const chosen = JSON.parse(all.match(/Fonctions retenues : (\[.*\])/)?.[1] ?? '[]') as { key: string; id: string; label: string }[];
+    const sheet = JSON.parse(all.match(/Fiche proposée à l'étape 1 : (\{.*\})/)?.[1] ?? '{}') as Record<string, unknown>;
+    const bad = all.includes('[[mock:connector-bad]]') && !last.startsWith('CORRECTION');
+    return JSON.stringify({
+      ...sheet,
+      baseUrl: bad ? 'http://non-securise.exemple.fr' : sheet.baseUrl,
+      operations: chosen.map((o) => ({ key: o.key, id: o.id, label: o.label, description: 'Fonction simulée.', method: 'GET', path: o.key.split(' ')[1], input: {} })),
+    });
   }
 
   private analyze(system: string, user: string): string {

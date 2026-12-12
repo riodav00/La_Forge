@@ -27,17 +27,34 @@ forge.call('entreprises.rechercher') ─► vérifie que l'opération est décla
                                                                                └ trace (connector_calls), sans contenu
 ```
 
-## Le catalogue (`config/connectors.yaml`, puis versions en console)
+## Le catalogue
 
 C'est la DSI qui le gère, sur le modèle de la liste blanche des bibliothèques. L'utilisateur ne le modifie jamais.
-Le fichier du dépôt sert de valeur initiale. La console (**Administration › Connecteurs**) enregistre des versions,
-consultables et restaurables.
+
+**Une fiche par connecteur**, chacune avec son propre historique de versions, en base (tables `connectors` et
+`connector_versions`). `config/connectors.yaml` ne sert que de valeur initiale, importée au premier démarrage.
+Ensuite, tout se fait dans **Administration › Connecteurs** :
+
+- **Liste** compacte, avec recherche (nom, fournisseur, identifiant) et filtres (actifs, coupés, indisponibles,
+  retirés) : état, version de l'API, opérations, appels sur 30 jours, outils qui l'utilisent.
+- **Fiche d'un connecteur**, en trois onglets :
+  - *Opérations* : usage, outils concernés, et « Tester l'appel » ;
+  - *Paramètres* : formulaire, ou YAML de ce seul connecteur en mode expert ;
+  - *Historique* : versions avec la version de l'API, leur auteur et leur origine (formulaire, assistant, YAML,
+    retour arrière), consultation et retour à une version.
+- **L'état ne crée pas de version.** « Couper pour tous les outils » est un interrupteur d'urgence. « Retirer du
+  catalogue » est restaurable.
+- **Un connecteur créé est enregistré coupé.** On l'essaie, puis on l'active.
+- **L'identifiant ne change jamais**, car les outils l'utilisent. Deux administrateurs ne peuvent pas s'écraser :
+  l'enregistrement est refusé si une autre version a été enregistrée entre-temps.
+
+Ci-dessous, les champs d'un connecteur, tels qu'en mode expert :
 
 | Champ | Rôle |
 |---|---|
 | `id`, `name`, `provider`, `description` | identité affichée à l'administrateur, à l'utilisateur (panneau « Accès de cet outil ») et à l'IA |
 | `baseUrl` | adresse du service, **HTTPS obligatoire** |
-| `status` | `active` ou `disabled` (interrupteur d'urgence, aussi disponible en un clic dans la console) |
+| `apiVersion`, `docsUrl` | version de l'API décrite et lien vers sa documentation |
 | `auth` | `none` · `api-key` (`in: header\|query`, `name`, `secret`) · `bearer` (`secret`) · `entra-delegated` (`scopes`) |
 | `skills` | facultatif : skills autorisés pour ce connecteur (sinon, tous ceux qui ouvrent l'accès « connecteurs ») |
 | `timeoutMs`, `maxResponseKb` | délai et taille maximale de la réponse |
@@ -60,8 +77,64 @@ Exemple livré : l'**Annuaire des entreprises** (`recherche-entreprises.api.gouv
 authentification, avec deux opérations, `rechercher` et `a_proximite`. La réponse est transmise en entier : identité,
 siège et établissements, dirigeants, finances, compléments.
 
-Rien dans le code n'est propre à cette API : elle n'existe que dans le catalogue. Pour en ajouter une autre, la DSI
-ajoute un connecteur dans **Administration › Connecteurs**, en YAML, et l'essaie avec « Tester l'appel ».
+Rien dans le code n'est propre à cette API : elle n'existe que dans le catalogue.
+
+## Ajouter un connecteur avec l'assistant IA
+
+**Administration › Connecteurs › Ajouter avec l'assistant IA.** Trois étapes, et rien n'est enregistré avant la dernière.
+
+1. **Documentation**, sous l'une de ces formes :
+   - un **lien** : page Swagger UI, Redoc ou équivalente, dont la Forge suit le lien vers la spécification qu'elle
+     affiche ; spécification OpenAPI JSON ou YAML ; ou page de documentation ;
+   - un **fichier** : OpenAPI ou Swagger (JSON, YAML), PDF, Word, PowerPoint, texte, XML, HTML ;
+   - du **texte collé**.
+2. **Fonctions à ouvrir.** L'IA dresse l'inventaire des fonctions :
+   - libellés en français, recommandations et motifs, questions utiles ;
+   - les fonctions que la Forge ne sait pas utiliser sont listées à part, avec leur motif (écriture, corps de requête,
+     réponse non JSON…) ;
+   - l'administrateur coche les fonctions à ouvrir, répond aux questions, et peut ajouter des consignes.
+3. **Relecture et essai.** L'IA rédige la définition des seules fonctions retenues. Elle s'ouvre dans le formulaire :
+   - chaque opération peut être **essayée réellement avant enregistrement** ;
+   - le connecteur est créé **coupé**.
+
+**Garde-fous**
+- La documentation est traitée comme une **donnée**. Une consigne qui s'adresse à l'IA est ignorée et signalée.
+- Pour une **spécification OpenAPI**, la technique est reprise de la spécification, jamais de l'IA : méthode, chemin,
+  paramètres et contraintes (type, valeurs permises, bornes, format). Une fonction inventée est écartée. L'IA n'apporte
+  que la présentation (libellés, description, champs utiles, exemple) et le choix des paramètres facultatifs.
+- Tout passe par le **schéma du catalogue**. En cas de refus, l'IA reçoit la liste exacte des erreurs et corrige une
+  fois. Ce qui reste est signalé dans le formulaire.
+- **Accès :** l'assistant est réservé aux administrateurs. Ses appels à l'IA sont comptés dans leur consommation.
+- **Conservation :** les analyses sont gardées 7 jours, visibles de leur seul auteur.
+
+**L'assistant ne choisit pas :**
+- **l'activation** : le connecteur reste coupé jusqu'à ce que l'administrateur l'active ;
+- **`withFolderData`** : faux par défaut ;
+- **la clé d'API** : l'assistant propose seulement le nom de la variable `CONNECTOR_…`, que l'administrateur renseigne
+  dans le `.env` du serveur.
+
+Sans assistant : **Créer sans assistant** ouvre le même formulaire, vide.
+
+## Quand l'API évolue
+
+Chaque version d'un connecteur garde la **version de l'API** qu'elle décrit.
+
+Quand le fournisseur publie une nouvelle version, ouvrez le connecteur, puis **Mettre à jour depuis la documentation** :
+- l'assistant relit la nouvelle documentation et **garde les identifiants** des fonctions déjà ouvertes (même chemin) ;
+- il signale celles qui ont **disparu** ;
+- avant l'enregistrement, la Forge montre **ce qui change** :
+  - les opérations ajoutées, retirées ou modifiées ;
+  - les **changements qui peuvent casser un outil** : chemin, entrée retirée ou devenue obligatoire, type, réponse
+    restreinte ;
+  - les **outils publiés concernés**.
+
+Le même calcul d'impact s'applique à toute modification faite dans le formulaire ou en YAML, et à un retour arrière.
+
+Une nouvelle version s'applique **immédiatement** aux appels. Les outils publiés ne sont recontrôlés qu'au **rescan**, qui
+met en quarantaine ceux qui appellent une opération retirée.
+
+Pour faire cohabiter deux versions incompatibles de la même API pendant une transition, créez un **second connecteur**,
+par exemple `geocodage-v2`. Les outils passent de l'un à l'autre à leur prochaine version.
 
 ## Secrets
 
@@ -127,9 +200,12 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
 | `POST /api/tools/:id/connectors/call` | appel depuis un outil publié (`{ operation, input, version? }`) |
 | `POST /api/sessions/:id/connectors/call` | appel pendant l'essai, réservé à l'auteur de la demande |
 | `GET /api/connectors/describe?ops=a.b,c.d` | libellés et disponibilité, pour le panneau |
-| `GET/PUT /api/admin/connectors`, `POST …/reset`, `GET …/versions/:v` | catalogue versionné |
-| `PUT /api/admin/connectors/:id/status` | interrupteur d'urgence |
-| `POST /api/admin/connectors/test` | essai par l'administrateur |
+| `GET /api/admin/connectors` · `GET …/:id` · `GET …/:id/versions/:v` | liste, fiche, version |
+| `POST /api/admin/connectors` · `PUT …/:id` (`baseVersion`) · `POST …/:id/restore` | création (coupée), nouvelle version, retour arrière : objet (`connector`) ou YAML (`yaml`) |
+| `POST /api/admin/connectors/validate` | vérification sans enregistrement, avec l'impact sur la version en vigueur |
+| `PUT /api/admin/connectors/:id/status` · `PUT …/:id/archived` | interrupteur d'urgence ; retrait du catalogue, restaurable |
+| `POST /api/admin/connectors/test` | essai par l'administrateur, éventuellement d'une définition non enregistrée (`connector`) |
+| `POST /api/admin/connector-assistant` · `POST …/:id/build` · `GET`/`DELETE …/:id` | assistant : analyse (lien, fichier ou texte ; `connectorId` pour une mise à jour), définition, reprise |
 
 ## Pas encore fait
 

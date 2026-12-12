@@ -1,0 +1,535 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../../../api.ts';
+import { ErrorMsg } from '../../../components.tsx';
+import {
+  emptyOperation,
+  type AuthDef,
+  type ConnectorDef,
+  type Impact,
+  type InputDef,
+  type InputType,
+  type OperationDef,
+  type TestResult,
+  type Validation,
+} from './types.ts';
+
+interface SkillInfo {
+  id: string;
+  name: string;
+}
+
+/**
+ * Formulaire d'un connecteur : création, modification, relecture d'une proposition de l'assistant.
+ * La définition est vérifiée en continu par le serveur (mêmes règles que l'enregistrement) ; chaque opération
+ * peut être essayée telle qu'elle est à l'écran, avant enregistrement. Mode expert : YAML de ce seul connecteur.
+ */
+export function ConnectorEditor(props: {
+  initial: ConnectorDef;
+  mode: 'create' | 'update';
+  baseVersion?: number;
+  source?: 'manual' | 'assistant';
+  draftId?: string;
+  onSaved: (r: { id: string; version: number; rescanAdvised?: boolean }) => void;
+  onCancel?: () => void;
+}) {
+  const [value, setValue] = useState<ConnectorDef>(props.initial);
+  const [validation, setValidation] = useState<Validation | null>(null);
+  const [expert, setExpert] = useState(false);
+  const [yaml, setYaml] = useState('');
+  const [comment, setComment] = useState(props.source === 'assistant' ? 'Proposé par l’assistant IA, relu' : '');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    api<{ skills: SkillInfo[] }>('/api/admin/capabilities').then((d) => setSkills(d.skills), () => undefined);
+  }, []);
+
+  // Vérification continue (même schéma que l'enregistrement), et impact sur la version en vigueur.
+  useEffect(() => {
+    if (expert) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      api<Validation>('/api/admin/connectors/validate', { body: { connector: value } }).then(setValidation, (e) => setValidation({ ok: false, problems: [(e as Error).message] }));
+    }, 500);
+    return () => window.clearTimeout(timer.current);
+  }, [value, expert]);
+
+  const set = (patch: Partial<ConnectorDef>) => setValue((v) => ({ ...v, ...patch }));
+  const setOp = (i: number, op: OperationDef) => setValue((v) => ({ ...v, operations: v.operations.map((o, j) => (j === i ? op : o)) }));
+
+  const openExpert = async () => {
+    setError(null);
+    const r = await api<Validation>('/api/admin/connectors/validate', { body: { connector: value } });
+    setYaml(r.yaml ?? JSON.stringify(value, null, 2));
+    setExpert(true);
+  };
+  const applyYaml = async () => {
+    setError(null);
+    const r = await api<Validation>('/api/admin/connectors/validate', { body: { yaml } });
+    if (!r.ok || !r.connector) {
+      setValidation(r);
+      return;
+    }
+    setValue(r.connector);
+    setExpert(false);
+  };
+
+  const save = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      const source = expert ? 'expert' : (props.source ?? 'manual');
+      const body = expert ? { yaml, comment, source, draftId: props.draftId } : { connector: value, comment, source, draftId: props.draftId };
+      const r =
+        props.mode === 'create'
+          ? await api<{ id: string; version: number }>('/api/admin/connectors', { body })
+          : await api<{ id: string; version: number; rescanAdvised: boolean }>(`/api/admin/connectors/${value.id}`, { method: 'PUT', body: { ...body, baseVersion: props.baseVersion } });
+      props.onSaved(r);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const problems = validation?.problems ?? [];
+  return (
+    <div className="editeur-connecteur">
+      <div className="actions" style={{ justifyContent: 'flex-end', marginTop: 0 }}>
+        {expert ? (
+          <>
+            <span className="aide">Mode expert : YAML de ce seul connecteur (même contenu que le formulaire).</span>
+            <button className="btn secondaire petit" onClick={applyYaml}>Revenir au formulaire</button>
+          </>
+        ) : (
+          <button className="btn lien" onClick={openExpert}>Modifier en YAML (expert)</button>
+        )}
+      </div>
+
+      {expert ? (
+        <textarea className="code" value={yaml} onChange={(e) => setYaml(e.target.value)} spellCheck={false} />
+      ) : (
+        <>
+          <section className="carte">
+            <h3>Identité</h3>
+            <div className="grille-champs">
+              <Field label="Identifiant" hint={props.mode === 'update' ? 'Ne change plus : les outils l’utilisent.' : 'minuscules et tirets, ex. « geocodage »'}>
+                <input type="text" value={value.id} disabled={props.mode === 'update'} onChange={(e) => set({ id: e.target.value.trim() })} />
+              </Field>
+              <Field label="Nom affiché">
+                <input type="text" value={value.name} onChange={(e) => set({ name: e.target.value })} />
+              </Field>
+              <Field label="Fournisseur" hint="éditeur du service, affiché aux utilisateurs">
+                <input type="text" value={value.provider ?? ''} onChange={(e) => set({ provider: e.target.value })} />
+              </Field>
+              <Field label="Version de l’API" hint="ex. 1.0.0, v2 : repère quand le fournisseur fait évoluer son service">
+                <input type="text" value={value.apiVersion ?? ''} onChange={(e) => set({ apiVersion: e.target.value || undefined })} />
+              </Field>
+            </div>
+            <Field label="Description">
+              <textarea style={{ minHeight: 60 }} value={value.description ?? ''} onChange={(e) => set({ description: e.target.value })} />
+            </Field>
+            <Field label="Documentation de référence" hint="lien Swagger ou page du fournisseur">
+              <input type="text" value={value.docsUrl ?? ''} onChange={(e) => set({ docsUrl: e.target.value || undefined })} />
+            </Field>
+          </section>
+
+          <section className="carte">
+            <h3>Accès au service</h3>
+            <Field label="Adresse de base (HTTPS)">
+              <input type="text" value={value.baseUrl} onChange={(e) => set({ baseUrl: e.target.value.trim() })} />
+            </Field>
+            <AuthEditor auth={value.auth} connectorId={value.id} onChange={(auth) => set({ auth })} />
+            <div className="grille-champs">
+              <Field label="Délai maximal (ms)">
+                <NumberInput value={value.timeoutMs} onChange={(timeoutMs) => set({ timeoutMs })} />
+              </Field>
+              <Field label="Taille maximale de réponse (Ko)">
+                <NumberInput value={value.maxResponseKb} onChange={(maxResponseKb) => set({ maxResponseKb })} />
+              </Field>
+              <Field label="Appels par minute et par utilisateur">
+                <NumberInput value={value.limits?.perUserPerMinute} onChange={(n) => set({ limits: { ...value.limits, perUserPerMinute: n } })} />
+              </Field>
+              <Field label="Appels par jour et par utilisateur">
+                <NumberInput value={value.limits?.perUserPerDay} onChange={(n) => set({ limits: { ...value.limits, perUserPerDay: n } })} />
+              </Field>
+              <Field label="Appels par seconde vers le service" hint="tous utilisateurs confondus : respectez la limite du fournisseur">
+                <NumberInput value={value.limits?.maxPerSecond} onChange={(n) => set({ limits: { ...value.limits, maxPerSecond: n } })} />
+              </Field>
+            </div>
+            <div className="champ">
+              Skills autorisés
+              <label className="case">
+                <input type="checkbox" checked={!value.skills} onChange={(e) => set({ skills: e.target.checked ? undefined : skills.map((s) => s.id) })} />
+                Tous les skills qui ouvrent l’accès « Connecteurs du catalogue » (<Link to="/admin/acces">Accès des outils</Link>)
+              </label>
+              {value.skills && (
+                <div className="cases">
+                  {skills.map((s) => (
+                    <label className="case" key={s.id}>
+                      <input
+                        type="checkbox"
+                        checked={value.skills!.includes(s.id)}
+                        onChange={(e) => set({ skills: e.target.checked ? [...value.skills!, s.id] : value.skills!.filter((x) => x !== s.id) })}
+                      />
+                      {s.name}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="carte">
+            <div className="titre-section">
+              <h3>Opérations ({value.operations.length})</h3>
+              <button className="btn secondaire petit" onClick={() => set({ operations: [...value.operations, emptyOperation(value.operations.length + 1)] })}>
+                Ajouter une opération
+              </button>
+            </div>
+            <p className="aide">
+              Lecture seule (GET). Chaque opération devient « {value.id || 'connecteur'}.identifiant » dans le code des outils. Sans restriction, l’outil reçoit la
+              réponse complète du service.
+            </p>
+            {value.operations.map((op, i) => (
+              <OperationEditor
+                key={i}
+                op={op}
+                connector={value}
+                valid={Boolean(validation?.ok)}
+                onChange={(o) => setOp(i, o)}
+                onRemove={value.operations.length > 1 ? () => set({ operations: value.operations.filter((_, j) => j !== i) }) : undefined}
+              />
+            ))}
+          </section>
+        </>
+      )}
+
+      <section className="carte barre-enregistrement">
+        {problems.length > 0 ? (
+          <div className="message attention">
+            <strong>À corriger avant d’enregistrer :</strong>
+            <ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul>
+          </div>
+        ) : validation?.ok ? (
+          <div className="message ok">Définition valide.</div>
+        ) : null}
+        {validation?.impact && <ImpactView impact={validation.impact} />}
+        <Field label="Commentaire de version">
+          <input type="text" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="ex. passage à la version 2 de l’API" />
+        </Field>
+        <ErrorMsg error={error} />
+        <div className="actions">
+          <button className="btn" disabled={saving || (!expert && !validation?.ok)} onClick={save}>
+            {saving ? 'Enregistrement…' : props.mode === 'create' ? 'Créer le connecteur (coupé)' : 'Enregistrer une nouvelle version'}
+          </button>
+          {props.onCancel && <button className="btn secondaire" onClick={props.onCancel}>Annuler</button>}
+          {props.mode === 'create' && <span className="aide">Il restera coupé jusqu’à ce que vous l’activiez, après l’avoir essayé.</span>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function ImpactView({ impact }: { impact: Impact }) {
+  const changes = impact.operations;
+  if (!impact.connector.length && !changes.length) return <div className="message info">Aucun changement par rapport à la version en vigueur.</div>;
+  const breaking = changes.filter((c) => c.breaking.length);
+  const tools = new Map(breaking.flatMap((c) => c.tools ?? []).map((t) => [t.id, t]));
+  return (
+    <div className={`message ${breaking.length ? 'attention' : 'info'}`}>
+      <strong>Changements par rapport à la version en vigueur</strong>
+      <ul>
+        {impact.connector.map((c) => <li key={c}>{c}</li>)}
+        {changes.map((c) => (
+          <li key={`${c.kind}-${c.id}`}>
+            <span className="mono">{c.id}</span>{' '}
+            {c.kind === 'added' ? <span className="badge published">ajoutée</span> : c.kind === 'removed' ? <span className="badge revoked">retirée</span> : <span className="badge info">modifiée</span>}
+            {c.breaking.length > 0 && <> — <strong>peut casser les outils :</strong> {c.breaking.join(' ; ')}</>}
+            {c.details.length > 0 && <span className="aide"> — {c.details.join(' ; ')}</span>}
+          </li>
+        ))}
+      </ul>
+      {tools.size > 0 && (
+        <p style={{ margin: '6px 0 0' }}>
+          Outils publiés concernés : {[...tools.values()].map((t, i) => <span key={t.id}>{i ? ', ' : ''}<Link to={`/outils/${t.id}`}>{t.name}</Link></span>)}. Après
+          enregistrement, relancez le <Link to="/admin/regles">rescan</Link> : ils seront recontrôlés et, si besoin, mis en quarantaine.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label className="champ">
+      <span>{label}</span>
+      {children}
+      {hint && <span className="aide indication">{hint}</span>}
+    </label>
+  );
+}
+
+function NumberInput({ value, onChange, placeholder }: { value: number | undefined; onChange: (n: number | undefined) => void; placeholder?: string }) {
+  return (
+    <input
+      type="number"
+      value={value ?? ''}
+      placeholder={placeholder}
+      onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+    />
+  );
+}
+
+function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorId: string; onChange: (a: AuthDef) => void }) {
+  const secret = `CONNECTOR_${(connectorId || 'API').toUpperCase().replace(/-/g, '_')}_KEY`;
+  const change = (type: AuthDef['type']) =>
+    onChange(
+      type === 'api-key'
+        ? { type, in: 'header', name: 'X-Api-Key', secret }
+        : type === 'bearer'
+          ? { type, secret }
+          : type === 'entra-delegated'
+            ? { type, scopes: ['User.Read'] }
+            : { type: 'none' },
+    );
+  return (
+    <div className="grille-champs">
+      <Field label="Authentification">
+        <select value={auth.type} onChange={(e) => change(e.target.value as AuthDef['type'])}>
+          <option value="none">Aucune (API publique)</option>
+          <option value="api-key">Clé d’API</option>
+          <option value="bearer">Jeton applicatif (Bearer)</option>
+          <option value="entra-delegated">Entra ID, droits délégués (pas encore opérationnel)</option>
+        </select>
+      </Field>
+      {auth.type === 'api-key' && (
+        <>
+          <Field label="Transmise dans">
+            <select value={auth.in} onChange={(e) => onChange({ ...auth, in: e.target.value as 'header' | 'query' })}>
+              <option value="header">un en-tête</option>
+              <option value="query">un paramètre de l’adresse</option>
+            </select>
+          </Field>
+          <Field label={auth.in === 'header' ? 'Nom de l’en-tête' : 'Nom du paramètre'}>
+            <input type="text" value={auth.name} onChange={(e) => onChange({ ...auth, name: e.target.value })} />
+          </Field>
+        </>
+      )}
+      {(auth.type === 'api-key' || auth.type === 'bearer') && (
+        <Field label="Variable d’environnement du secret" hint="la clé elle-même va dans le .env du serveur, jamais ici">
+          <input type="text" value={auth.secret} onChange={(e) => onChange({ ...auth, secret: e.target.value.trim().toUpperCase() })} />
+        </Field>
+      )}
+      {auth.type === 'entra-delegated' && (
+        <Field label="Étendues (scopes)" hint="séparées par des virgules">
+          <input type="text" value={auth.scopes.join(', ')} onChange={(e) => onChange({ ...auth, scopes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+        </Field>
+      )}
+    </div>
+  );
+}
+
+const TYPES: { value: InputType; label: string }[] = [
+  { value: 'string', label: 'texte' },
+  { value: 'integer', label: 'entier' },
+  { value: 'number', label: 'nombre' },
+  { value: 'boolean', label: 'oui/non' },
+];
+
+function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; valid: boolean; onChange: (o: OperationDef) => void; onRemove?: () => void }) {
+  const { op, onChange } = props;
+  const [open, setOpen] = useState(false);
+  const set = (patch: Partial<OperationDef>) => onChange({ ...op, ...patch });
+  const inputs = Object.entries(op.input);
+  const setInputs = (rows: [string, InputDef][]) => set({ input: Object.fromEntries(rows) });
+  const setInput = (i: number, name: string, def: InputDef) => setInputs(inputs.map((r, j) => (j === i ? [name, def] : r)));
+  const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+  const [example, setExample] = useState(JSON.stringify(op.example ?? {}, null, 2));
+  const [exampleError, setExampleError] = useState(false);
+
+  return (
+    <div className="op-editeur">
+      <div className="titre-section" onClick={() => setOpen(!open)} style={{ cursor: 'pointer' }}>
+        <div>
+          <strong>{op.label || 'Nouvelle opération'}</strong> <span className="mono aide">{props.connector.id}.{op.id}</span>{' '}
+          <span className="mono aide">GET {op.path}</span>
+          {op.withFolderData && <> <span className="badge warning">utilisable avec un dossier lu</span></>}
+        </div>
+        <span className="aide">{inputs.length} entrée(s) · {open ? 'replier' : 'modifier'}</span>
+      </div>
+      {open && (
+        <>
+          <div className="grille-champs">
+            <Field label="Identifiant" hint="minuscules, chiffres, « _ »">
+              <input type="text" value={op.id} onChange={(e) => set({ id: e.target.value.trim() })} />
+            </Field>
+            <Field label="Libellé">
+              <input type="text" value={op.label} onChange={(e) => set({ label: e.target.value })} />
+            </Field>
+            <Field label="Chemin" hint="relatif à l’adresse de base ; « {nom} » = entrée obligatoire">
+              <input type="text" value={op.path} onChange={(e) => set({ path: e.target.value.trim() })} />
+            </Field>
+          </div>
+          <Field label="Description" hint="ce que fait la fonction et ce qu’elle renvoie (lue par l’IA qui écrit les outils)">
+            <textarea style={{ minHeight: 60 }} value={op.description ?? ''} onChange={(e) => set({ description: e.target.value })} />
+          </Field>
+          <label className="case">
+            <input type="checkbox" checked={Boolean(op.withFolderData)} onChange={(e) => set({ withFolderData: e.target.checked })} />
+            Utilisable par un outil qui lit aussi un dossier de l’utilisateur (des données lues pourront partir vers ce service)
+          </label>
+
+          <h4>Entrées acceptées</h4>
+          <p className="aide">Tout autre paramètre sera refusé. « Paramètre envoyé » : nom attendu par l’API, s’il diffère.</p>
+          <div className="tableau" style={{ maxHeight: 'none' }}>
+            <table className="table-entrees">
+              <thead>
+                <tr>
+                  <th>Nom</th><th>Type</th><th>Libellé</th><th>Oblig.</th><th>Paramètre envoyé</th><th>Contraintes</th><th />
+                </tr>
+              </thead>
+              <tbody>
+                {inputs.map(([name, def], i) => (
+                  <InputRow key={i} name={name} def={def} onChange={(n, d) => setInput(i, n, d)} onRemove={() => setInputs(inputs.filter((_, j) => j !== i))} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button className="btn lien" onClick={() => setInputs([...inputs, [`entree_${inputs.length + 1}`, { type: 'string', label: '', required: false }]])}>
+            + Ajouter une entrée
+          </button>
+
+          <div className="deux-colonnes">
+            <Field label="Champs utiles de la réponse" hint="un par ligne, avec leur signification ; documentation pour l’IA, ne filtre rien">
+              <textarea style={{ minHeight: 120 }} value={(op.output.fields ?? []).join('\n')} onChange={(e) => set({ output: { ...op.output, fields: lines(e.target.value).length ? lines(e.target.value) : undefined } })} />
+            </Field>
+            <Field label="Restreindre la réponse (facultatif)" hint="un chemin par ligne, ex. results[].siren ; vide = réponse complète">
+              <textarea style={{ minHeight: 120 }} className="mono" value={(op.output.pick ?? []).join('\n')} onChange={(e) => set({ output: { ...op.output, pick: lines(e.target.value).length ? lines(e.target.value) : undefined } })} />
+            </Field>
+          </div>
+          <Field label="Exemple d’appel (JSON)" hint="documentation pour l’IA et valeur du bouton « Tester »">
+            <textarea
+              className="mono"
+              style={{ minHeight: 70 }}
+              value={example}
+              onChange={(e) => {
+                setExample(e.target.value);
+                try {
+                  const v = JSON.parse(e.target.value || '{}') as Record<string, unknown>;
+                  setExampleError(false);
+                  set({ example: Object.keys(v).length ? v : undefined });
+                } catch {
+                  setExampleError(true);
+                }
+              }}
+            />
+          </Field>
+          {exampleError && <div className="message attention">Exemple : JSON invalide.</div>}
+          <TestPanel operation={`${props.connector.id}.${op.id}`} example={op.example} connector={props.valid ? props.connector : undefined} disabledReason={props.valid ? null : 'Corrigez d’abord la définition.'} />
+          {props.onRemove && (
+            <div className="actions">
+              <button className="btn secondaire petit" onClick={props.onRemove}>Retirer cette opération</button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function InputRow({ name, def, onChange, onRemove }: { name: string; def: InputDef; onChange: (n: string, d: InputDef) => void; onRemove: () => void }) {
+  const set = (patch: Partial<InputDef>) => onChange(name, { ...def, ...patch });
+  const num = (v: string) => (v === '' ? undefined : Number(v));
+  const isText = def.type === 'string';
+  const isNum = def.type === 'integer' || def.type === 'number';
+  return (
+    <tr>
+      <td><input type="text" className="mono" value={name} onChange={(e) => onChange(e.target.value.trim(), def)} /></td>
+      <td>
+        <select value={def.type} onChange={(e) => set({ type: e.target.value as InputType })}>
+          {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+      </td>
+      <td><input type="text" value={def.label} onChange={(e) => set({ label: e.target.value })} /></td>
+      <td><input type="checkbox" checked={Boolean(def.required)} onChange={(e) => set({ required: e.target.checked })} /></td>
+      <td><input type="text" className="mono" value={def.param ?? ''} placeholder={name} onChange={(e) => set({ param: e.target.value.trim() || undefined })} /></td>
+      <td className="contraintes">
+        {isText && (
+          <>
+            <input type="number" title="longueur minimale" placeholder="min." value={def.minLength ?? ''} onChange={(e) => set({ minLength: num(e.target.value) })} />
+            <input type="number" title="longueur maximale" placeholder="max. (200)" value={def.maxLength ?? ''} onChange={(e) => set({ maxLength: num(e.target.value) })} />
+            <input type="text" className="mono" title="format (expression régulière)" placeholder="format" value={def.pattern ?? ''} onChange={(e) => set({ pattern: e.target.value || undefined })} />
+          </>
+        )}
+        {isNum && (
+          <>
+            <input type="number" title="minimum" placeholder="min." value={def.min ?? ''} onChange={(e) => set({ min: num(e.target.value) })} />
+            <input type="number" title="maximum" placeholder="max." value={def.max ?? ''} onChange={(e) => set({ max: num(e.target.value) })} />
+          </>
+        )}
+        {def.type !== 'boolean' && (
+          <input
+            type="text"
+            title="valeurs permises, séparées par des virgules"
+            placeholder="valeurs permises"
+            value={(def.enum ?? []).join(', ')}
+            onChange={(e) => {
+              const vals = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+              set({ enum: vals.length ? vals.map((v) => (isNum && !Number.isNaN(Number(v)) ? Number(v) : v)) : undefined });
+            }}
+          />
+        )}
+      </td>
+      <td><button className="btn lien" title="Retirer cette entrée" onClick={onRemove}>✕</button></td>
+    </tr>
+  );
+}
+
+/** Essai réel d'une opération ; avec « connector » : définition telle qu'à l'écran, pas encore enregistrée. */
+export function TestPanel(props: { operation: string; example?: Record<string, unknown>; connector?: ConnectorDef; disabledReason?: string | null }) {
+  const [input, setInput] = useState(JSON.stringify(props.example ?? {}, null, 2));
+  const [result, setResult] = useState<TestResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const exampleKey = JSON.stringify(props.example ?? {});
+  useEffect(() => setInput(JSON.stringify(props.example ?? {}, null, 2)), [exampleKey]);
+
+  const test = async () => {
+    setError(null);
+    setResult(null);
+    setBusy(true);
+    try {
+      setResult(await api('/api/admin/connectors/test', { body: { operation: props.operation, input: JSON.parse(input || '{}'), ...(props.connector ? { connector: props.connector } : {}) } }));
+    } catch (e) {
+      setError(e instanceof SyntaxError ? 'Paramètres : JSON invalide.' : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="essai-operation">
+      <label className="champ">
+        Paramètres d’essai (JSON)
+        <textarea className="code" style={{ minHeight: 80 }} value={input} onChange={(e) => setInput(e.target.value)} spellCheck={false} />
+      </label>
+      <div className="actions">
+        <button className="btn petit" disabled={busy || Boolean(props.disabledReason)} onClick={test}>{busy ? 'Appel en cours…' : 'Tester l’appel'}</button>
+        {props.disabledReason && <span className="aide">{props.disabledReason}</span>}
+        {props.connector && !props.disabledReason && <span className="aide">Essai de la définition affichée, avant enregistrement.</span>}
+      </div>
+      <ErrorMsg error={error} />
+      {result && (
+        <>
+          <div className="message ok">
+            Réponse HTTP {result.status} en {result.durationMs} ms ({Math.round(result.bytes / 1024)} Ko reçus) ; voici exactement ce que l’outil reçoit :
+          </div>
+          <pre className="code" style={{ maxHeight: 320 }}>{JSON.stringify(result.value, null, 2)}</pre>
+        </>
+      )}
+    </div>
+  );
+}

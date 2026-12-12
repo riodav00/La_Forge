@@ -627,3 +627,49 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 .acces-etat.prompt { color: var(--orange); }
 .acces-actions { display: inline-flex; gap: 6px; margin-left: auto; }
 .badge.info { background: var(--survol); color: var(--encre); }
+
+/* Connecteurs : catalogue, fiche, formulaire, assistant */
+.titre-section { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.titre-section h3 { margin: 0; }
+.barre-filtres { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0 12px; }
+.barre-filtres input[type=search] { flex: 1; min-width: 260px; }
+.filtres { display: flex; gap: 4px; flex-wrap: wrap; }
+.filtre { border: 1px solid var(--bord); background: #fff; border-radius: 999px; padding: 4px 12px; font-size: .84rem; cursor: pointer; color: var(--texte); }
+.filtre:hover { border-color: var(--bord-fort); }
+.filtre.actif { background: var(--encre); color: #fff; border-color: var(--encre); }
+.filtre .compte { opacity: .7; margin-left: 2px; }
+.liste-connecteurs tr.cliquable { cursor: pointer; }
+.liste-connecteurs td a { color: var(--encre); text-decoration: none; }
+.liste-connecteurs td a:hover { text-decoration: underline; }
+.sous-onglets { margin-top: 18px; }
+.op-carte summary { align-items: flex-start; }
+.grille-champs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 16px; }
+.grille-champs label.champ { margin: 10px 0; }
+label.case { display: flex; gap: 8px; align-items: center; font-weight: 400; font-size: .9rem; color: var(--texte); margin: 6px 0; cursor: pointer; }
+.cases { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.op-editeur { border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 12px 14px; margin: 10px 0; background: var(--fond); }
+.op-editeur h4 { margin: 16px 0 4px; }
+.table-entrees td { padding: 4px 6px; vertical-align: middle; }
+.table-entrees input[type=text], .table-entrees input[type=number], .table-entrees select { padding: 5px 7px; font-size: .84rem; min-width: 0; width: 100%; }
+.table-entrees td.contraintes { display: flex; gap: 4px; flex-wrap: wrap; min-width: 260px; }
+.table-entrees td.contraintes input { width: 92px; flex: 1; }
+.barre-enregistrement { border-color: var(--bord-fort); }
+.barre-enregistrement ul, .message ul { margin: 6px 0 0; padding-left: 20px; }
+.essai-operation { border-top: 1px dashed var(--bord); margin-top: 12px; padding-top: 4px; }
+.etapes-assistant { display: flex; gap: 8px; list-style: none; padding: 0; margin: 12px 0 18px; flex-wrap: wrap; }
+.etapes-assistant li { display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 6px; border-radius: 999px; border: 1px solid var(--bord); color: var(--texte-doux); font-size: .88rem; background: #fff; }
+.etapes-assistant .numero { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--bord-leger); font-weight: 600; font-size: .78rem; }
+.etapes-assistant li.actif { color: var(--encre); border-color: var(--encre); font-weight: 500; }
+.etapes-assistant li.actif .numero { background: var(--encre); color: #fff; }
+.etapes-assistant li.fait .numero { background: var(--vert-fond); color: var(--vert); }
+.choix-source { display: flex; gap: 8px; flex-wrap: wrap; }
+.choix-source label.case { border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 6px 12px; margin: 0; }
+.choix-source label.case.choisi { border-color: var(--encre); box-shadow: var(--anneau); }
+.groupe-fonctions { margin: 16px 0 4px; color: var(--texte-doux); font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+label.fonction { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); margin: 6px 0; cursor: pointer; font-weight: 400; }
+label.fonction:hover { border-color: var(--bord-fort); }
+label.fonction.choisie { border-color: var(--encre); background: var(--fond); }
+label.fonction input { margin-top: 3px; flex: none; }
+label.fonction .desc { display: block; font-size: .86rem; margin-top: 2px; }
+.champ .indication { font-weight: 400; font-size: .8rem; margin-top: -2px; }
+.grille-champs { align-items: start; }
