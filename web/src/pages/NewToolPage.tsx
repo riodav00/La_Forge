@@ -1,0 +1,161 @@
+import { useEffect, useState, type DragEvent } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { api, type Card, type ConversationSession } from '../api.ts';
+import { ErrorMsg, Spinner } from '../components.tsx';
+import { Composer, History, useScrollToBottom } from '../chat.tsx';
+import { CardIcon, IconLock, Logo } from '../icons.tsx';
+
+export function NewToolPage() {
+  const [params] = useSearchParams();
+  const baseToolId = params.get('base') ?? undefined;
+  const mode = (params.get('mode') as 'version' | 'duplicate' | null) ?? 'new';
+  const [cards, setCards] = useState<Card[] | null>(null);
+  const [card, setCard] = useState<Card | null>(null);
+  const [history, setHistory] = useState<ConversationSession[]>([]);
+  const [description, setDescription] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [hover, setHover] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    api<Card[]>('/api/cards').then((cs) => {
+      setCards(cs);
+      const preset = params.get('carte');
+      if (preset) setCard(cs.find((c) => c.id === preset) ?? null);
+    }, (e) => setError(e.message));
+  }, [params]);
+
+  // Adapter ou dupliquer : la conversation qui a produit l'outil sert de contexte visible.
+  useEffect(() => {
+    if (!baseToolId) return;
+    api<{ sessions: ConversationSession[] }>(`/api/tools/${baseToolId}/conversation`).then((r) => setHistory(r.sessions), () => setHistory([]));
+  }, [baseToolId]);
+
+  useScrollToBottom(`${card?.id}-${history.length}`);
+
+  const addFiles = (list: FileList | null) => {
+    if (!list || !card) return;
+    const accepted = Array.from(list).filter((f) => card.acceptedFiles.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    if (accepted.length < list.length) setError(`Seuls les fichiers ${card.acceptedFiles.join(', ')} sont acceptés.`);
+    else setError(null);
+    setFiles((prev) => [...prev, ...accepted].slice(0, 5));
+  };
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setHover(false);
+    addFiles(e.dataTransfer.files);
+  };
+
+  const submit = async () => {
+    if (!card) return;
+    if (card.filesRequired && !files.length) {
+      setError("Joignez au moins un fichier d'exemple.");
+      return;
+    }
+    setSending(true);
+    setError(null);
+    const form = new FormData();
+    form.append('cardId', card.id);
+    form.append('description', description);
+    form.append('mode', mode);
+    if (baseToolId) form.append('baseToolId', baseToolId);
+    for (const f of files) form.append('files', f, f.name);
+    try {
+      const r = await api<{ id: string }>('/api/sessions', { form });
+      navigate(`/demande/${r.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setSending(false);
+    }
+  };
+
+  if (!cards) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
+
+  if (!card)
+    return (
+      <div>
+        <h1>{mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter un outil' : 'Créer un outil'}</h1>
+        <p className="sous-titre">Choisissez le type d'outil, puis décrivez votre besoin comme à un collègue : la Forge fabrique l'outil, le contrôle et vous le fait essayer.</p>
+        <div className="grille">
+          {cards.filter((c) => !c.hidden).map((c) => (
+            <button key={c.id} className="carte carte-choix" onClick={() => setCard(c)}>
+              <div className="icone"><CardIcon id={c.id} icon={c.icon} /></div>
+              <h3>{c.title}</h3>
+              <div className="aide">{c.description}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+
+  const greeting =
+    mode === 'version'
+      ? 'Que souhaitez-vous changer dans cet outil ? Je repars de la version actuelle et je garde tout le reste. Vous pouvez aussi me poser une question sur son fonctionnement (un calcul, une règle…) : je vous réponds sans rien modifier.'
+      : mode === 'duplicate'
+        ? 'Je pars d\'une copie de cet outil. Que faut-il adapter ?'
+        : 'Bonjour ! Que doit faire votre outil ? Expliquez-le avec vos mots, et joignez si possible un fichier d\'exemple (données fictives uniquement).';
+
+  return (
+    <div
+      className={`chat${hover ? ' survol-depot' : ''}`}
+      onDragOver={(e) => { e.preventDefault(); setHover(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setHover(false); }}
+      onDrop={onDrop}
+    >
+      <div className="chat-entete">
+        <CardIcon id={card.id} icon={card.icon} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h1>{mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter' : 'Nouvel outil'}</h1>
+          <div className="aide">{card.title}</div>
+        </div>
+        {!baseToolId && <button className="btn secondaire petit" onClick={() => setCard(null)}>Changer de type</button>}
+      </div>
+
+      <div className="fil">
+        <History sessions={history} />
+        {history.length > 0 && <div className="separateur-session courant"><span>Nouvelle demande</span></div>}
+        <div className="msg assistant">
+          <span className="avatar"><Logo /></span>
+          <div className="contenu">
+            <div className="bulle">{greeting}</div>
+            {!baseToolId && card.examples.length > 0 && (
+              <div className="suggestions">
+                <span className="aide">Par exemple :</span>
+                <div className="puces">
+                  {card.examples.map((ex) => (
+                    <button key={ex} type="button" className="puce" onClick={() => setDescription(ex)}>{ex}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {card.acceptedFiles.length > 0 && (
+              <p className="aide note-bulle">
+                <IconLock /> Selon le modèle choisi dans vos préférences, vos fichiers sont transmis à l'IA ou seulement résumés (structure et quelques
+                lignes). Tableaux, documents, données ou images · 5 fichiers de 10 Mo maximum.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {hover && <div className="voile-depot">Déposez vos fichiers d'exemple</div>}
+      <ErrorMsg error={error} />
+      <Composer
+        value={description}
+        onChange={setDescription}
+        onSend={submit}
+        sending={sending}
+        minLength={5}
+        placeholder={mode === 'version' ? 'Décrivez la modification souhaitée…' : 'Par exemple : fusionne les fichiers en dédoublonnant les factures…'}
+        files={card.acceptedFiles.length ? files : undefined}
+        onFiles={card.acceptedFiles.length ? addFiles : undefined}
+        onRemoveFile={(i) => setFiles(files.filter((_, j) => j !== i))}
+        accept={card.acceptedFiles.join(',')}
+        hint={card.acceptedFiles.length ? 'Glissez vos fichiers ici ou cliquez sur le trombone · Entrée pour envoyer' : undefined}
+      />
+    </div>
+  );
+}

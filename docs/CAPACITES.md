@@ -1,0 +1,149 @@
+# Capacités des outils : dossiers choisis et réglages conservés
+
+Mise en œuvre du niveau **N1** de l'ADR-001 (« Capacités étendues des outils de la forge »).
+
+Un outil fabriqué par la Forge reste par défaut **sans aucun accès** : pas de réseau, pas de disque, pas de stockage.
+Il ne fonctionne qu'avec les fichiers que l'utilisateur dépose. Certains outils peuvent maintenant **déclarer**, dans leur
+manifeste, deux capacités facultatives :
+
+| Capacité | Ce que l'outil obtient | Où c'est conservé |
+|---|---|---|
+| `local-folder` (emplacement en lecture) | les fichiers du premier niveau d'un dossier **choisi par l'utilisateur** (poste ou lecteur réseau), filtrés par extension | le lien vers le dossier est mémorisé **dans le navigateur de ce poste** (IndexedDB de l'interface), par utilisateur et par outil |
+| `local-folder` (emplacement en enregistrement) | l'enregistrement de fichiers dans un dossier choisi par l'utilisateur, **sans jamais écraser** (`nom (2).xlsx`) | idem |
+| `settings` | un objet JSON (64 Ko au plus) relu à chaque ouverture | **dans la Forge** (table `tool_contexts`) : il suit l'utilisateur sur tous ses postes |
+
+La plupart des outils n'en ont pas besoin. Dans ce cas, rien ne change : ni déclaration, ni SDK, ni panneau.
+
+## Parcours de l'utilisateur
+
+1. Il ouvre un outil qui déclare un dossier. Au-dessus de l'outil, le panneau **« Accès de cet outil »** liste chaque emplacement
+   avec son libellé (« Dossier des factures à traiter », lecture).
+2. Il clique sur **Choisir le dossier** (ou directement sur le bouton de l'outil). Le sélecteur de Chrome ou d'Edge s'ouvre.
+   Chrome affiche sa propre demande d'autorisation.
+3. À l'ouverture suivante sur **ce poste**, le dossier est retrouvé. Chrome peut redemander l'autorisation : un clic sur **Autoriser** suffit.
+4. Sur **un autre poste**, aucun dossier n'est relié : il n'existe pas de chemin à reprendre. Le panneau rappelle le nom du dossier
+   choisi ailleurs (« sur un autre poste : Factures 2026 ») pour aider l'utilisateur à le retrouver.
+5. Les **réglages**, eux, sont retrouvés sur tous les postes. **Effacer mes réglages** supprime ce que la Forge conserve pour cet outil.
+
+## Fonctionnement
+
+```
+LLM ──► manifeste { capabilities } ──► packaging : déclaration JSON + SDK (empreinte dans la CSP)
+                                                         │
+                           contrôles : caps.declared (bloquant, non désactivable) + CSP + exécution
+                                                         │
+Interface (origine de la Forge)                 iframe sandbox (origine opaque, connect-src 'none')
+┌───────────────────────────────┐   postMessage  ┌──────────────────────────────┐
+│ ForgeHost (web/src/forgeHost) │◄──────────────►│ SDK « forge » (embarqué)      │
+│ - capacités lues sur le       │                │ forge.files('entree')         │
+│   SERVEUR, jamais dans l'outil│                │ forge.save('sortie', nom, …)  │
+│ - sélecteur de dossier        │                │ forge.settings.get()/set()    │
+│ - IndexedDB : dossiers reliés │                └──────────────────────────────┘
+│ - API : réglages, traces      │
+└───────────────────────────────┘
+```
+
+- **Déclaration** : `server/src/core/capabilities.ts` (schéma, empreinte, extraction). Bloc
+  `<script type="application/json" data-forge-capabilities>` inséré par le packaging. Toute déclaration ou tout SDK écrit par le LLM est retiré.
+- **SDK** : `server/src/sdk/forge-sdk.js`, inséré tel quel. Son empreinte est vérifiée à chaque contrôle et au rescan.
+  L'objet global `forge` est figé et non remplaçable.
+- **Contrôle `caps.declared`** : `server/src/checks/capabilities.ts`. Ce contrôle est obligatoire et bloquant. Il reste exécuté
+  même si une politique enregistrée en base ne le contient pas. Il vérifie que :
+  - chaque appel désigne un emplacement **déclaré**, nommé **en toutes lettres** (`forge.files('entree')`) ;
+  - le mode d'accès est respecté (`files` sur un emplacement en lecture, `save` sur un emplacement en enregistrement) ;
+  - l'outil ne fait aucun accès indirect (`const f = forge`, `forge['files']`, `window.forge`, affectation) ;
+  - les réglages ne sont utilisés que s'ils sont déclarés ;
+  - le SDK n'a pas été modifié et la déclaration est unique.
+- **Hôte** : `web/src/forgeHost.ts`. Il n'écoute que **son** iframe (`e.source`, origine `null`). Il applique les limites suivantes :
+  - lecture du **premier niveau** uniquement (les fichiers `.` et `~$` sont ignorés), 1 000 fichiers au plus ;
+  - enregistrement sans écrasement, avec un nom nettoyé (pas de chemin, pas de nom réservé Windows) ;
+  - extensions autorisées : `.xlsx .xls .ods .csv .tsv .txt .md .json .xml .pdf .docx .pptx .png .jpg .jpeg` ;
+  - 100 Mo par fichier et 500 enregistrements par ouverture.
+- **Contexte serveur** : `server/src/http/contextRoutes.ts`. Les capacités sont relues dans la version servie de l'outil.
+
+  | Route | Rôle |
+  |---|---|
+  | `GET /api/tools/:id/context` | renvoie les capacités, les réglages, les noms des derniers dossiers et un indicateur « accès modifiés » |
+  | `PUT …/context/settings` | enregistre les réglages : taille limitée ; refus si les capacités ne les déclarent pas ou si un secret est détecté (motifs `data.secrets`) |
+  | `POST …/context/events` | trace les opérations dans le journal d'audit `tool.folder.*` : nombre de fichiers et volume, jamais le contenu ni les noms de fichiers |
+  | `DELETE …/context` | supprime le contexte (« Effacer mes réglages ») |
+
+- **Nouvelle version d'un outil** : l'empreinte des capacités fait partie de la clé des dossiers mémorisés. Si une version demande
+  des accès différents, les dossiers reliés sont oubliés et l'utilisateur les choisit à nouveau.
+
+## API du SDK (pour le prompt et les relecteurs)
+
+```js
+await forge.ready();                    // { hosted, folders: 'native'|'browser', settings: 'server'|'memory' }
+forge.slot('entree');                   // { id, label, access, accept } ou null
+const fichiers = await forge.files('entree');               // File[], premier niveau, filtré par accept
+const r = await forge.save('sortie', 'resultat.xlsx', data); // Blob | ArrayBuffer | Uint8Array | string → { name, where }
+const reglages = (await forge.settings.get()) || {};
+await forge.settings.set({ ...reglages, remise: 10 });
+```
+
+**Sans hôte**, le SDK se replie sur des mécanismes du navigateur. Cela couvre l'outil téléchargé, Firefox, Safari et l'exécution de test :
+
+| Fonction | Repli |
+|---|---|
+| `files` | sélecteur de dossier du navigateur (`webkitdirectory`) |
+| `save` | téléchargement |
+| `settings` | réglages en mémoire |
+
+L'outil fonctionne donc partout.
+
+## Activer ou couper
+
+| Niveau | Où | Effet |
+|---|---|---|
+| Plateforme | console « Accès des outils », sinon `config/app.yaml` → `capabilities.localFolders`, `capabilities.settings`, `settingsMaxKb` | Interrupteur général. Couper une capacité fait échouer `caps.declared` pour les outils qui l'utilisent : un **rescan** les met en quarantaine. |
+| Skill | console « Accès des outils », ou `capabilities: [local-folder, settings]` dans `skill.yaml` | Le LLM n'est informé du SDK que si le skill le permet. La clarification n'écarte plus « dossier » ou « mémoriser » pour ces skills. |
+| Outil | `"capabilities"` dans le manifeste produit par le LLM | Uniquement si la demande validée le justifie. |
+
+Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`.
+
+> Seules les capacités écrites dans la version courante du skill s'appliquent. Une version enregistrée en console avant
+> cette évolution n'a pas le champ `capabilities` : elle n'ouvre aucun accès. Il faut alors les ajouter en console, ou
+> réinitialiser le skill depuis le dépôt.
+
+## Console d'administration : onglet « Accès des outils »
+
+- **Interrupteurs généraux** : dossiers, réglages, taille maximale des réglages. Ils sont enregistrés en base et remplacent
+  `config/app.yaml`, auquel on peut revenir. Fermer un accès signale qu'il faut relancer le rescan pour mettre en
+  quarantaine les outils publiés qui l'utilisent.
+- **Accès ouverts par skill** : une case par accès. Chaque changement crée une nouvelle version du skill.
+- **Outils qui déclarent des accès** : emplacements et extensions, nombre d'utilisateurs ayant un contexte, lectures et
+  enregistrements des 30 derniers jours, et « Effacer les contextes » pour tous les utilisateurs d'un outil.
+- **Journal d'audit** : filtres « Accès aux dossiers » (`tool.folder.*`) et « Interrupteurs d'accès » (`capabilities.*`).
+
+| Route | Rôle |
+|---|---|
+| `GET /api/admin/capabilities` | état complet de l'onglet |
+| `PUT /api/admin/capabilities` | enregistre les interrupteurs généraux |
+| `POST /api/admin/capabilities/reset` | revient aux valeurs de `app.yaml` |
+| `PUT /api/admin/skills/:id/capabilities` | règle les accès d'un skill (nouvelle version) |
+| `DELETE /api/admin/tools/:id/contexts` | efface les contextes de tous les utilisateurs d'un outil |
+
+## Navigateurs et déploiement
+
+- **Chrome et Edge** (Chromium) : accès natif aux dossiers (API *File System Access*), mémorisation des dossiers et lecteurs réseau mappés.
+- **Firefox et Safari** : mode de repli (choix des fichiers et téléchargement à chaque fois).
+- L'API n'est disponible qu'en **contexte sécurisé**. Sur le poste du développeur, `http://localhost` suffit. Le **serveur central**
+  devra être servi en **HTTPS**, sinon le mode de repli s'applique partout.
+- Chrome refuse d'office les dossiers système sensibles : racine du disque, `C:\Windows`, `Program Files`, etc.
+- **Plus tard, facultatif : stratégies de groupe (GPO)**. Chrome et Edge disposent de stratégies d'entreprise qui restreignent
+  l'API aux seuls sites autorisés, par exemple `FileSystemReadAskForUrls`, `FileSystemWriteAskForUrls` ou `DefaultFileSystem…Setting`.
+  Elles permettent d'autoriser la Forge et elle seule à demander un dossier. Elles ne sont pas nécessaires au fonctionnement.
+
+## Ce qui n'est pas encore fait (étapes suivantes de l'ADR)
+
+Les fonctions suivantes ne sont **pas encore réalisées** :
+
+- connecteurs (OneDrive, Outlook, API internes) ;
+- authentification Entra ID ;
+- Azure Key Vault ;
+- traitement par lot.
+
+L'architecture les prévoit. Le schéma accepte de nouveaux types de capacités, l'hôte achemine les messages et le contexte
+utilisateur est conservé côté serveur. Tant qu'aucun connecteur n'est configuré par la DSI, ces types restent refusés :
+le schéma ne connaît aujourd'hui que `local-folder` et `settings`.

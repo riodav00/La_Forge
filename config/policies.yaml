@@ -1,0 +1,269 @@
+# Politique de contrôle par défaut (valeurs strictes).
+# Chaque règle : enabled, severity (blocking | warning), paramètres (listes de motifs), message utilisateur.
+# Les modifications faites dans la console d'administration sont versionnées en base ;
+# ce fichier sert de valeur initiale et de valeur de "réinitialisation".
+#
+# Rappel : un module peut imposer une sévérité minimale sur certaines règles (voir son manifeste).
+# Sévérité effective = la plus stricte entre la politique et le module.
+
+csp:
+  # Les empreintes sha256 des scripts embarqués sont ajoutées automatiquement à script-src.
+  directives:
+    default-src: "'none'"
+    script-src: "'self'"            # remplacé par les empreintes des scripts embarqués
+    style-src: "'unsafe-inline'"
+    img-src: "data: blob:"
+    font-src: "data:"
+    media-src: "data: blob:"
+    connect-src: "'none'"
+    form-action: "'none'"
+    base-uri: "'none'"
+    frame-src: "'none'"
+    child-src: "'none'"
+    worker-src: "'none'"
+    object-src: "'none'"
+    manifest-src: "'none'"
+  # Ajouté uniquement dans l'en-tête HTTP du catalogue (non supporté en balise meta)
+  headerOnly:
+    sandbox: "allow-scripts allow-downloads"
+
+rules:
+  # ---------------------------------------------------------------- JavaScript (AST)
+  js.parse:
+    title: Code analysable
+    description: Le code doit pouvoir être analysé ; un code illisible par l'analyseur est refusé.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil produit contenait une erreur technique. Nous allons réessayer."
+
+  js.eval:
+    title: Exécution de code dynamique
+    description: eval, new Function, constructeurs de fonctions, minuteurs avec chaîne de caractères.
+    enabled: true
+    severity: blocking
+    identifiers: [eval, Function, execScript]
+    members: [constructor]
+    stringTimers: [setTimeout, setInterval, setImmediate]
+    userMessage: "L'outil essayait d'exécuter du code fabriqué à la volée, ce qui n'est pas autorisé."
+
+  js.network:
+    title: Accès réseau
+    description: fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, import dynamique ou statique.
+    enabled: true
+    severity: blocking
+    identifiers: [fetch, XMLHttpRequest, WebSocket, EventSource, RTCPeerConnection, webkitRTCPeerConnection, WebTransport, importScripts, Request, Image, Audio, FontFace]
+    members: [sendBeacon, fetch, fetchLater]
+    dynamicImport: true
+    staticImport: true
+    userMessage: "Votre demande nécessite un accès à Internet, ce qui n'est pas autorisé. Voulez-vous la reformuler ?"
+
+  js.workers:
+    title: Tâches en arrière-plan
+    description: Worker, SharedWorker, service workers, worklets.
+    enabled: true
+    severity: blocking
+    identifiers: [Worker, SharedWorker]
+    members: [serviceWorker, audioWorklet, paintWorklet, layoutWorklet]
+    userMessage: "L'outil utilisait des tâches en arrière-plan, ce qui n'est pas autorisé."
+
+  js.unsafe-html:
+    title: Insertion de HTML non assaini
+    description: innerHTML, outerHTML, insertAdjacentHTML, document.write... sans DOMPurify.sanitize().
+    enabled: true
+    severity: blocking
+    properties: [innerHTML, outerHTML, srcdoc]
+    methods: [insertAdjacentHTML, write, writeln, createContextualFragment, setHTMLUnsafe, parseHTMLUnsafe]
+    sanitizers: [DOMPurify.sanitize]
+    userMessage: "L'outil affichait le contenu des fichiers d'une manière qui pourrait être dangereuse. Nous allons corriger."
+
+  js.cookies:
+    title: Accès aux cookies
+    enabled: true
+    severity: blocking
+    identifiers: [cookieStore]
+    members: [cookie]
+    userMessage: "L'outil essayait de lire des informations de connexion du navigateur, ce qui n'est pas autorisé."
+
+  js.storage:
+    title: Stockage dans le navigateur
+    description: localStorage, sessionStorage, IndexedDB, Cache API. Peut être assoupli en avertissement.
+    enabled: true
+    severity: blocking
+    identifiers: [localStorage, sessionStorage, indexedDB, caches]
+    members: [localStorage, sessionStorage, indexedDB, caches]
+    userMessage: "L'outil voulait conserver des données dans le navigateur, ce qui n'est pas autorisé."
+
+  js.window-open:
+    title: Ouverture de fenêtres
+    enabled: true
+    severity: blocking
+    globalMembers: [open, showModalDialog]
+    identifiers: [open]
+    userMessage: "L'outil essayait d'ouvrir d'autres fenêtres, ce qui n'est pas autorisé."
+
+  js.postmessage:
+    title: Communication avec d'autres pages
+    enabled: true
+    severity: blocking
+    identifiers: [BroadcastChannel, MessageChannel]
+    members: [postMessage]
+    userMessage: "L'outil essayait de communiquer avec d'autres pages, ce qui n'est pas autorisé."
+
+  js.navigation:
+    title: Redirection de la page
+    description: Affectation de location, location.assign/replace.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil essayait de rediriger vers une autre page, ce qui n'est pas autorisé."
+
+  js.dynamic-access:
+    title: Accès détourné aux fonctions du navigateur
+    description: window[x], globalThis[x]... avec un nom calculé (technique de contournement).
+    enabled: true
+    severity: blocking
+    globals: [window, self, globalThis, top, parent, frames, document, navigator, Reflect]
+    userMessage: "L'outil utilisait une technique de contournement des contrôles, ce qui n'est pas autorisé."
+
+  js.external-url:
+    title: Adresse Internet dans le code
+    enabled: true
+    severity: blocking
+    allow: ["^https?://www\\.w3\\.org/"]
+    userMessage: "Votre demande nécessite un accès à Internet, ce qui n'est pas autorisé. Voulez-vous la reformuler ?"
+
+  js.size:
+    title: Taille du code
+    enabled: true
+    severity: warning
+    maxKb: 300
+    userMessage: "L'outil est plus volumineux que d'habitude."
+
+  # ---------------------------------------------------------------- HTML / CSS
+  html.external-url:
+    title: Ressource externe (src, href, action...)
+    enabled: true
+    severity: blocking
+    attributes: [src, href, action, formaction, poster, data, background, srcset, xlink:href, ping, manifest, cite, longdesc, archive, codebase, icon, lowsrc, dynsrc]
+    userMessage: "Votre demande nécessite un accès à Internet, ce qui n'est pas autorisé. Voulez-vous la reformuler ?"
+
+  html.dangerous-url:
+    title: Adresse exécutable (javascript:, data:text/html)
+    enabled: true
+    severity: blocking
+    schemes: ["javascript:", "vbscript:", "data:text/html", "data:image/svg+xml", "data:application"]
+    userMessage: "L'outil contenait des liens dangereux, ce qui n'est pas autorisé."
+
+  html.forbidden-elements:
+    title: Éléments interdits
+    description: iframe, object, embed, base, link, meta refresh...
+    enabled: true
+    severity: blocking
+    elements: [iframe, frame, frameset, object, embed, applet, base, portal, link, fencedframe]
+    userMessage: "L'outil essayait d'intégrer du contenu extérieur, ce qui n'est pas autorisé."
+
+  html.external-script:
+    title: Script chargé depuis une source
+    description: Toute balise script avec un attribut src (les bibliothèques sont embarquées par la plateforme).
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil essayait de charger un programme depuis Internet, ce qui n'est pas autorisé."
+
+  html.inline-handlers:
+    title: Gestionnaires d'événements dans le HTML
+    description: Attributs onclick, onload... (bloqués par la CSP à empreintes ; utiliser addEventListener).
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil n'aurait pas fonctionné correctement. Nous allons corriger."
+
+  css.external:
+    title: Ressource externe dans le CSS
+    description: url() externe et toute règle @import.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil essayait de charger une présentation depuis Internet, ce qui n'est pas autorisé."
+
+  # ---------------------------------------------------------------- Données en dur
+  data.secrets:
+    title: Secrets ou clés en dur
+    enabled: true
+    severity: blocking
+    patterns:
+      - "AIza[0-9A-Za-z_-]{35}"
+      - "sk-[A-Za-z0-9_-]{20,}"
+      - "AKIA[0-9A-Z]{16}"
+      - "gh[pousr]_[A-Za-z0-9]{36}"
+      - "xox[baprs]-[A-Za-z0-9-]{10,}"
+      - "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"
+      - "-----BEGIN [A-Z ]*PRIVATE KEY-----"
+      - "(?i)(password|passwd|mot_?de_?passe|secret|api[_-]?key|access[_-]?token)\\s*[:=]\\s*['\"][^'\"\\s]{6,}['\"]"
+    userMessage: "L'outil contenait un mot de passe ou une clé secrète, ce qui n'est pas autorisé."
+
+  data.personal:
+    title: Données personnelles en dur
+    enabled: true
+    severity: warning
+    patterns:
+      - "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+      - "FR\\d{2}[ ]?(\\d{4}[ ]?){5}\\d{3}"
+      - "(?<![\\d])0[1-9]([ .]?\\d{2}){4}(?![\\d])"
+      - "(?<![\\d])[12]\\d{2}(0[1-9]|1[0-2])\\d{8}(?![\\d])"
+    userMessage: "L'outil contient des informations qui ressemblent à des données personnelles."
+
+  data.large-literal:
+    title: Gros volume de données en dur
+    enabled: true
+    severity: warning
+    maxArrayElements: 200
+    userMessage: "L'outil contient beaucoup de données intégrées."
+
+  # ---------------------------------------------------------------- Dépendances / CSP
+  deps.whitelist:
+    title: Bibliothèques autorisées uniquement
+    description: Toute bibliothèque embarquée doit figurer dans la liste blanche (nom, version, empreinte).
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil avait besoin d'un composant qui n'est pas autorisé."
+
+  caps.declared:
+    title: Accès déclarés et respectés (dossiers, réglages)
+    description: >-
+      Déclaration de capacités valide et permise (skill + plateforme), SDK de la Forge intact, et code qui n'appelle
+      le SDK que directement, sur des emplacements déclarés. Règle obligatoire : toujours exécutée, toujours bloquante.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil utilisait un accès qu'il n'avait pas déclaré. Nous allons corriger."
+
+  csp.injected:
+    title: Politique de sécurité du contenu présente
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil ne respectait pas le cadre de sécurité. Nous allons corriger."
+
+  # ---------------------------------------------------------------- Exécution (navigateur headless)
+  runtime.load:
+    title: Chargement sans erreur
+    description: Chargement dans un navigateur sans réseau ; aucune erreur dans la console.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil ne se lançait pas correctement. Nous allons corriger."
+
+  runtime.network:
+    title: Aucune tentative de connexion
+    enabled: true
+    severity: blocking
+    userMessage: "Votre demande nécessite un accès à Internet, ce qui n'est pas autorisé. Voulez-vous la reformuler ?"
+
+  runtime.coherence:
+    title: Résultat cohérent sur les fichiers d'exemple
+    description: Exécution du traitement sur les fichiers d'exemple et vérifications de cohérence.
+    enabled: true
+    severity: blocking
+    userMessage: "Le résultat obtenu sur vos fichiers d'exemple ne correspond pas à la demande. Nous allons corriger."
+
+  # ---------------------------------------------------------------- Relecture LLM
+  review.llm:
+    title: Relecture par l'IA
+    description: Second avis d'un LLM. Toujours un avertissement, jamais un blocage.
+    enabled: true
+    severity: warning
+    userMessage: "Une relecture automatique a signalé un point d'attention."

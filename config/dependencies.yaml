@@ -1,0 +1,27 @@
+_comment: Liste blanche par défaut. Les modifications faites dans la console
+  sont versionnées en base ; ce fichier sert de valeur initiale.
+dependencies:
+  - name: xlsx
+    version: 0.20.3
+    license: Apache-2.0
+    global: XLSX
+    description: "SheetJS : lecture et écriture de fichiers Excel/CSV dans le navigateur"
+    file: xlsx-0.20.3.full.min.js
+    sha256: cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41
+    status: active
+  - name: dompurify
+    version: 3.5.1
+    license: MPL-2.0 OR Apache-2.0
+    global: DOMPurify
+    description: Assainissement de contenu HTML avant insertion dans la page
+    file: dompurify-3.5.1.min.js
+    sha256: a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64
+    status: active
+  - name: chart.js
+    version: 4.6.3
+    license: MIT
+    global: Chart
+    description: Graphiques (barres, courbes, secteurs) dessinés localement
+    file: chart.js-4.6.3.umd.min.js
+    sha256: aa7281a46b2bee72d57d87f710ff7d4e085b6c44681b0eb79556dd2513c96ea8
+    status: active

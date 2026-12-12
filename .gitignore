@@ -1,0 +1,6 @@
+node_modules/
+data/
+web/dist/
+.env
+*.log
+server/test/.tmp/

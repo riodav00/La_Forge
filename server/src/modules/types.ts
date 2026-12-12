@@ -1,0 +1,151 @@
+/**
+ * Contrat d'un module générateur (plugin).
+ * Le noyau ne connaît que cette interface : ajouter un module = ajouter un dossier modules/<id>/index.ts
+ * exportant par défaut un GeneratorModule. Aucune modification du noyau n'est nécessaire.
+ */
+import { z } from 'zod';
+import type { DependenciesDoc, DependencyEntry } from '../core/dependencies.ts';
+import type { PolicyDoc, RuleSet, Severity } from '../core/policy.ts';
+import type { Skill } from '../core/skills.ts';
+import type { LlmRequest } from '../llm/types.ts';
+import type { Assertion, BeforeAfter, CheckResult } from '../checks/types.ts';
+import type { FileProfile } from '../pipeline/profile.ts';
+import type { Capabilities, CapabilityKind } from '../core/capabilities.ts';
+
+export const ManifestSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/),
+  name: z.string(),
+  description: z.string(),
+  version: z.string(),
+  enabled: z.boolean(),
+  /** Cartes proposées à l'utilisateur (une carte = un skill du module). */
+  cards: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      description: z.string(),
+      icon: z.string(),
+      skill: z.string(),
+      examples: z.array(z.string()).default([]),
+      /** Carte réservée à un parcours particulier (import d'outil) : absente du choix « Créer un outil ». */
+      hidden: z.boolean().optional(),
+    }),
+  ),
+  inputs: z.object({
+    acceptedFiles: z.array(z.string()),
+    filesRequired: z.boolean().default(false),
+    fields: z.array(z.object({ id: z.string(), label: z.string(), type: z.enum(['text', 'textarea', 'choice']), help: z.string().optional() })),
+  }),
+  skills: z.array(z.string()),
+  allowedDependencies: z.array(z.string()),
+  /** Contrôles obligatoires et sévérité minimale imposée. */
+  mandatoryChecks: z.record(z.enum(['blocking', 'warning'])),
+  output: z.object({ kind: z.string(), mimeType: z.string(), extension: z.string(), description: z.string() }),
+});
+
+export type ModuleManifest = z.infer<typeof ManifestSchema>;
+
+export interface QA {
+  question: string;
+  answer: string;
+}
+
+export interface Plan {
+  title: string;
+  summary: string;
+  steps: string[];
+  toolName: string;
+  toolDescription: string;
+}
+
+export interface GenerationContext {
+  skill: Skill;
+  plan: Plan;
+  description: string;
+  answers: QA[];
+  profiles: FileProfile[];
+  /** Profil des fichiers déjà délimité comme DONNÉES (voir pipeline/prompts.ts). */
+  dataBlock: string;
+  allowedDependencies: DependencyEntry[];
+  /** Code de la version précédente, en cas d'adaptation d'un outil existant. */
+  baseSource?: string;
+  /** Capacités que l'outil peut déclarer (skill ∩ plateforme) ; vide = aucune. */
+  allowedCapabilities?: CapabilityKind[];
+}
+
+export interface DraftManifest {
+  dependencies: string[];
+  assertions: Assertion[];
+  notes?: string;
+  /** Capacités déclarées (dossiers, réglages) ; absent = aucune. */
+  capabilities?: Capabilities;
+}
+
+/** Proposition brute du LLM, avant packaging. */
+export interface Draft {
+  source: string;
+  manifest: DraftManifest;
+}
+
+export interface PackagedArtifact {
+  content: string;
+  fileName: string;
+  mimeType: string;
+  sha256: string;
+}
+
+export interface PackageEnv {
+  policy: PolicyDoc;
+  dependencies: DependenciesDoc;
+  skill: Skill;
+  toolName: string;
+}
+
+export interface SampleFile {
+  name: string;
+  data: Buffer;
+}
+
+export interface CheckEnv {
+  rules: RuleSet;
+  policy: PolicyDoc;
+  dependencies: DependenciesDoc;
+  skill?: Skill;
+  manifest?: DraftManifest;
+  samples?: SampleFile[];
+  /** Exécuter le test en navigateur headless. */
+  runtime: boolean;
+  /** Avancement : appelé avant le test d'exécution, avec le bilan des contrôles statiques. */
+  onProgress?: (phase: 'runtime', staticResults: CheckResult[]) => void;
+}
+
+export interface CheckOutcome {
+  results: CheckResult[];
+  beforeAfter?: BeforeAfter;
+}
+
+/** Erreur de packaging rattachée à une règle : elle devient un échec de contrôle renvoyé au LLM. */
+export class PackagingError extends Error {
+  constructor(
+    readonly ruleId: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface GeneratorModule {
+  manifest: ModuleManifest;
+  buildGenerationRequest(ctx: GenerationContext): LlmRequest;
+  buildRepairRequest(ctx: GenerationContext, previous: Draft, failures: CheckResult[]): LlmRequest;
+  parseGeneration(text: string): Draft;
+  /** Packager de sortie : produit le fichier rangé au catalogue. */
+  package(draft: Draft, env: PackageEnv): PackagedArtifact;
+  check(artifact: PackagedArtifact, env: CheckEnv): Promise<CheckOutcome>;
+  /** Partie de l'artefact soumise à la relecture LLM (code produit, sans les bibliothèques). */
+  reviewSource(artifact: PackagedArtifact): string;
+  /** En-têtes HTTP utilisés par le catalogue pour servir l'artefact. */
+  serveHeaders(artifact: PackagedArtifact, policy: PolicyDoc, frameAncestors: string[]): Record<string, string>;
+}
+
+export type { Severity };

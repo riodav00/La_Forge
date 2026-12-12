@@ -1,0 +1,407 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { audit } from '../core/audit.ts';
+import { login, logout, signToken } from '../core/auth.ts';
+import { toolsOriginUrl } from '../core/config.ts';
+import { all, json, one, run } from '../core/db.ts';
+import { userReport } from '../core/reportView.ts';
+import type { CheckReport } from '../checks/types.ts';
+import { canEdit, canView, getTool, isUsable } from '../catalog/access.ts';
+import { enabledModules } from '../modules/registry.ts';
+import {
+  abandon,
+  answerQuestions,
+  confirmPlan,
+  createImport,
+  createSession,
+  deleteTool,
+  fixImport,
+  listDrafts,
+  resumeSession,
+  stopSession,
+  publish,
+  reviseDescription,
+  sendMessage,
+  sessionView,
+  setShares,
+  toolConversation,
+  UserError,
+} from '../pipeline/orchestrator.ts';
+import type { SampleFile } from '../modules/types.ts';
+import { COOKIE, isAdvanced, requireUser } from './common.ts';
+import { userGroups } from '../core/auth.ts';
+import { toolsUsage, toolUsage, userBudget, userDashboard } from '../usage/usage.ts';
+import { getLiteLlmSettings, getUserKey, listModels, modelCapabilities, setUserModel, userLlmInfo } from '../llm/litellm.ts';
+
+const previewUrl = (attemptId: number) => `${toolsOriginUrl()}/p/${signToken({ k: 'attempt', aid: attemptId }, 3600)}`;
+
+export function userRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- Authentification
+  app.post('/api/auth/login', async (req, reply) => {
+    const body = z.object({ username: z.string(), password: z.string() }).parse(req.body);
+    const r = login(body.username.trim(), body.password);
+    if (!r) {
+      audit(null, 'auth.failure', 'user', body.username);
+      throw new UserError('Identifiant ou mot de passe incorrect.', 401);
+    }
+    audit(r.user.id, 'auth.login', 'user', r.user.id);
+    reply.setCookie(COOKIE, r.token, { path: '/', httpOnly: true, sameSite: 'strict' });
+    return { user: r.user };
+  });
+
+  app.post('/api/auth/logout', async (req, reply) => {
+    const token = req.cookies[COOKIE];
+    if (token) logout(token);
+    reply.clearCookie(COOKIE, { path: '/' });
+    return { ok: true };
+  });
+
+  app.get('/api/auth/me', async (req) => ({ user: req.user }));
+
+  // ---------------------------------------------------------------- Préférences : modèle d'IA
+  app.get('/api/me/llm', async (req) => {
+    const user = requireUser(req);
+    const info = userLlmInfo(user.id);
+    const key = info.hasKey ? getUserKey(user.id) : null;
+    const files = key && info.effectiveModel ? await modelCapabilities(key, info.effectiveModel) : null;
+    return { ...info, files, shareFiles: getLiteLlmSettings().shareFiles };
+  });
+
+  app.get('/api/me/llm/capabilities', async (req) => {
+    const user = requireUser(req);
+    const model = z.object({ model: z.string().min(1) }).parse(req.query).model;
+    const key = getUserKey(user.id);
+    return key ? modelCapabilities(key, model) : { vision: false, pdf: false };
+  });
+
+  const modelsFor = async (userId: number): Promise<string[]> => {
+    const key = getUserKey(userId);
+    if (!key) throw new UserError("Aucune clé d'accès au service d'IA ne vous est attribuée. Contactez un administrateur.");
+    try {
+      return await listModels(key);
+    } catch (e) {
+      throw new UserError((e as Error).message, 502);
+    }
+  };
+
+  app.get('/api/me/llm/models', async (req) => {
+    return { models: await modelsFor(requireUser(req).id) };
+  });
+
+  app.put('/api/me/llm', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ model: z.string().trim().min(1).nullable() }).parse(req.body);
+    if (body.model) {
+      const models = await modelsFor(user.id);
+      if (!models.includes(body.model)) throw new UserError("Ce modèle n'est pas autorisé pour votre clé.");
+    }
+    setUserModel(user.id, body.model);
+    audit(user.id, 'user.llm_model', 'user', user.id, { model: body.model });
+    return userLlmInfo(user.id);
+  });
+
+  // ---------------------------------------------------------------- Consommation et budget
+  /** Indicateur de l'en-tête : budget de la clé LiteLLM (/key/info) et consommation du jour et du mois. */
+  app.get('/api/me/budget', async (req) => userBudget(requireUser(req).id));
+
+  /** Tableau de bord personnel : consommation, outils, utilisations, économies. */
+  app.get('/api/me/usage', async (req) => userDashboard(requireUser(req).id));
+
+  app.get('/api/directory', async (req) => {
+    requireUser(req);
+    return {
+      users: all('SELECT id, display_name FROM users WHERE active = 1 ORDER BY display_name'),
+      groups: all('SELECT id, name FROM groups ORDER BY name'),
+    };
+  });
+
+  // ---------------------------------------------------------------- Cartes (types d'outils)
+  app.get('/api/cards', async (req) => {
+    requireUser(req);
+    return enabledModules().flatMap((m) =>
+      m.manifest.cards.map((c) => ({ ...c, moduleId: m.manifest.id, acceptedFiles: m.manifest.inputs.acceptedFiles, filesRequired: m.manifest.inputs.filesRequired })),
+    );
+  });
+
+  // ---------------------------------------------------------------- Sessions de génération
+  app.post('/api/sessions', async (req) => {
+    const user = requireUser(req);
+    const fields: Record<string, string> = {};
+    const files: SampleFile[] = [];
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        if (!part.filename) {
+          await part.toBuffer();
+          continue;
+        }
+        files.push({ name: part.filename, data: await part.toBuffer() });
+      } else fields[part.fieldname] = String(part.value);
+    }
+    const mode = (['new', 'version', 'duplicate'] as const).find((m) => m === fields.mode) ?? 'new';
+    const id = createSession({ user, cardId: fields.cardId ?? '', description: fields.description ?? '', files, baseToolId: fields.baseToolId || undefined, mode });
+    return { id };
+  });
+
+  // Import d'un outil HTML existant (un fichier, une précision facultative).
+  app.post('/api/sessions/import', async (req) => {
+    const user = requireUser(req);
+    let file: SampleFile | undefined;
+    let note = '';
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        const data = await part.toBuffer();
+        if (part.filename && !file) file = { name: part.filename, data };
+      } else if (part.fieldname === 'note') note = String(part.value);
+    }
+    return { id: createImport({ user, file, note }) };
+  });
+
+  // Brouillons : demandes ni publiées ni abandonnées (dont celles qui tournent en arrière-plan).
+  app.get('/api/sessions', async (req) => listDrafts(requireUser(req)));
+
+  app.post('/api/sessions/:id/stop', async (req) => {
+    const user = requireUser(req);
+    stopSession((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/resume', async (req) => {
+    const user = requireUser(req);
+    resumeSession((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/fix', async (req) => {
+    const user = requireUser(req);
+    fixImport((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  app.get('/api/sessions/:id', async (req) => {
+    const user = requireUser(req);
+    return sessionView((req.params as { id: string }).id, user, isAdvanced(req), previewUrl);
+  });
+
+  app.post('/api/sessions/:id/answers', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ answers: z.record(z.string()) }).parse(req.body);
+    answerQuestions((req.params as { id: string }).id, user, body.answers);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/revise', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ description: z.string() }).parse(req.body);
+    reviseDescription((req.params as { id: string }).id, user, body.description);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/message', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ message: z.string() }).parse(req.body);
+    sendMessage((req.params as { id: string }).id, user, body.message);
+    return { ok: true };
+  });
+
+  app.get('/api/tools/:id/conversation', async (req) => {
+    const user = requireUser(req);
+    return toolConversation((req.params as { id: string }).id, user);
+  });
+
+  app.post('/api/sessions/:id/confirm', async (req) => {
+    const user = requireUser(req);
+    confirmPlan((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/publish', async (req) => {
+    const user = requireUser(req);
+    const body = z
+      .object({
+        name: z.string(),
+        description: z.string().default(''),
+        visibility: z.enum(['private', 'shared', 'public']),
+        shareUsers: z.array(z.number()).default([]),
+        shareGroups: z.array(z.number()).default([]),
+        previewConfirmed: z.boolean(),
+      })
+      .parse(req.body);
+    const toolId = publish((req.params as { id: string }).id, user, body);
+    return { toolId };
+  });
+
+  app.post('/api/sessions/:id/abandon', async (req) => {
+    const user = requireUser(req);
+    abandon((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- Catalogue
+  app.get('/api/tools', async (req) => {
+    const user = requireUser(req);
+    const scope = (req.query as { scope?: string }).scope ?? 'mine';
+    const groups = userGroups(user.id);
+    const base = `SELECT t.id, t.name, t.description, t.card_id, t.module_id, t.status, t.status_reason, t.visibility, t.current_version,
+                         t.created_at, t.updated_at, t.owner_id, u.display_name AS owner
+                    FROM tools t JOIN users u ON u.id = t.owner_id`;
+    let rows: unknown[];
+    if (scope === 'mine') rows = all(`${base} WHERE t.owner_id = ? ORDER BY t.updated_at DESC`, [user.id]);
+    else if (scope === 'shared')
+      rows = all(
+        `${base} WHERE t.status = 'published' AND t.owner_id <> ? AND (t.visibility = 'public' OR (t.visibility = 'shared' AND EXISTS (
+           SELECT 1 FROM tool_shares s WHERE s.tool_id = t.id AND (s.user_id = ?${groups.length ? ` OR s.group_id IN (${groups.map(() => '?').join(',')})` : ''}))))
+         ORDER BY t.updated_at DESC`,
+        [user.id, user.id, ...groups],
+      );
+    else if (scope === 'all' && user.role === 'admin') rows = all(`${base} ORDER BY t.updated_at DESC`);
+    else throw new UserError('Portée inconnue');
+    // Coût de fabrication et économies de chaque outil (affichés dans le catalogue).
+    const usage = toolsUsage((rows as { id: string }[]).map((r) => r.id));
+    return (rows as { id: string }[]).map((r) => {
+      const u = usage.get(r.id)!;
+      return { ...r, usage: { tokens: u.creation.tokens, costUsd: u.creation.costUsd, estimated: u.creation.estimated, uses: u.uses, saved: u.saved } };
+    });
+  });
+
+  app.get('/api/tools/:id', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
+    const detail = (isAdvanced(req) && canEdit(tool, user)) || user.role === 'admin';
+    const versions = all<{ version: number; report: string; prompt: string; [k: string]: unknown }>(
+      `SELECT v.version, v.sha256, v.provider, v.model, v.skill_id, v.skill_version, v.policy_version, v.deps_version,
+              v.created_at, u.display_name AS created_by, v.report, v.prompt, v.file_name
+         FROM tool_versions v JOIN users u ON u.id = v.created_by WHERE v.tool_id = ? ORDER BY v.version DESC`,
+      [tool.id],
+    );
+    const owner = one<{ display_name: string }>('SELECT display_name FROM users WHERE id = ?', [tool.owner_id]);
+    const shares = all<{ user_id: number | null; group_id: number | null }>('SELECT user_id, group_id FROM tool_shares WHERE tool_id = ?', [tool.id]);
+    return {
+      ...tool,
+      last_check: detail ? json.parse(tool.last_check, null) : undefined,
+      owner: owner?.display_name,
+      canEdit: canEdit(tool, user),
+      usable: isUsable(tool),
+      shareUsers: shares.filter((s) => s.user_id).map((s) => s.user_id),
+      shareGroups: shares.filter((s) => s.group_id).map((s) => s.group_id),
+      versions: versions.map(({ report, prompt, ...v }) => {
+        const r = json.parse<CheckReport | null>(report, null);
+        const p = json.parse<{ description?: string; plan?: { summary: string } }>(prompt, {});
+        return {
+          ...v,
+          request: p.description,
+          planSummary: p.plan?.summary,
+          report: userReport(r),
+          reportDetail: detail ? r : undefined,
+          prompt: detail ? json.parse(prompt, null) : undefined,
+        };
+      }),
+    };
+  });
+
+  /** Bilan IA de l'outil : coût de fabrication, utilisations, économies (Tokens, dollars, CO2). */
+  app.get('/api/tools/:id/usage', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
+    return toolUsage(tool.id);
+  });
+
+  app.get('/api/tools/:id/versions/:version/code', async (req) => {
+    const user = requireUser(req);
+    const { id, version } = req.params as { id: string; version: string };
+    const tool = getTool(id);
+    if (!tool || !canView(tool, user) || !(canEdit(tool, user) || user.role === 'admin')) throw new UserError('Outil introuvable', 404);
+    const v = one<{ source: string | null; content: string }>('SELECT source, content FROM tool_versions WHERE tool_id = ? AND version = ?', [id, Number(version)]);
+    if (!v) throw new UserError('Version introuvable', 404);
+    return { source: v.source, packaged: v.content };
+  });
+
+  function versionRow(id: string, version: number | undefined) {
+    const tool = getTool(id)!;
+    return one<{ id: number; content: string; file_name: string; version: number }>('SELECT id, content, file_name, version FROM tool_versions WHERE tool_id = ? AND version = ?', [
+      id,
+      version ?? tool.current_version,
+    ]);
+  }
+
+  function usableTool(req: { params: unknown }, user: ReturnType<typeof requireUser>) {
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
+    if (!isUsable(tool))
+      throw new UserError(
+        tool.status === 'quarantined' ? `Cet outil est en quarantaine : ${tool.status_reason ?? ''}` : 'Cet outil a été retiré par un administrateur.',
+        423,
+      );
+    return tool;
+  }
+
+  app.get('/api/tools/:id/open', async (req) => {
+    const user = requireUser(req);
+    const tool = usableTool(req, user);
+    const q = req.query as { version?: string };
+    const v = versionRow(tool.id, q.version ? Number(q.version) : undefined);
+    if (!v) throw new UserError('Version introuvable', 404);
+    audit(user.id, 'tool.open', 'tool', tool.id, { version: v.version });
+    return { url: `${toolsOriginUrl()}/t/${signToken({ k: 'tool', vid: v.id }, 600)}` };
+  });
+
+  app.get('/api/tools/:id/download', async (req, reply) => {
+    const user = requireUser(req);
+    const tool = usableTool(req, user);
+    const q = req.query as { version?: string };
+    const v = versionRow(tool.id, q.version ? Number(q.version) : undefined);
+    if (!v) throw new UserError('Version introuvable', 404);
+    audit(user.id, 'tool.download', 'tool', tool.id, { version: v.version });
+    reply
+      .header('content-type', 'application/octet-stream')
+      .header('content-disposition', `attachment; filename="${v.file_name}"`)
+      .header('x-content-type-options', 'nosniff');
+    return reply.send(v.content);
+  });
+
+  app.patch('/api/tools/:id', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+    const body = z
+      .object({
+        name: z.string().min(1).max(120).optional(),
+        description: z.string().max(500).optional(),
+        visibility: z.enum(['private', 'shared', 'public']).optional(),
+        shareUsers: z.array(z.number()).optional(),
+        shareGroups: z.array(z.number()).optional(),
+      })
+      .parse(req.body);
+    run(`UPDATE tools SET name = COALESCE(?, name), description = COALESCE(?, description), visibility = COALESCE(?, visibility), updated_at = datetime('now') WHERE id = ?`, [
+      body.name ?? null,
+      body.description ?? null,
+      body.visibility ?? null,
+      tool.id,
+    ]);
+    if (body.visibility || body.shareUsers || body.shareGroups) setShares(tool.id, body.visibility ?? tool.visibility, body.shareUsers, body.shareGroups);
+    audit(user.id, 'tool.update', 'tool', tool.id, body);
+    return { ok: true };
+  });
+
+  // Suppression définitive (propriétaire ou administrateur) : versions et partages ; les conversations restent.
+  app.delete('/api/tools/:id', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+    deleteTool(tool.id, user);
+    return { ok: true };
+  });
+
+  app.post('/api/tools/:id/archive', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+    const archive = (req.body as { archived?: boolean } | undefined)?.archived !== false;
+    if (archive && tool.status === 'published') run("UPDATE tools SET status = 'archived', updated_at = datetime('now') WHERE id = ?", [tool.id]);
+    else if (!archive && tool.status === 'archived') run("UPDATE tools SET status = 'published', updated_at = datetime('now') WHERE id = ?", [tool.id]);
+    else throw new UserError("Cette action n'est pas possible pour cet outil.");
+    audit(user.id, archive ? 'tool.archive' : 'tool.unarchive', 'tool', tool.id);
+    return { ok: true };
+  });
+}

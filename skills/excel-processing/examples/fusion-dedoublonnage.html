@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fusion et dédoublonnage de factures</title>
+<style>
+  :root { --bleu: #1f4e79; --fond: #f5f7fa; --bord: #d0d7de; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--fond); color: #1b1f24; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { color: var(--bleu); font-size: 1.6rem; margin: 0 0 8px; }
+  .aide { margin: 0 0 20px; color: #444; }
+  .depot { display: block; border: 2px dashed var(--bord); border-radius: 12px; background: #fff; padding: 32px; text-align: center; cursor: pointer; }
+  .depot.survol { border-color: var(--bleu); background: #eef4fb; }
+  .depot input { display: block; margin: 12px auto 0; }
+  #message { min-height: 1.4em; margin: 12px 0; }
+  #message.erreur { color: #b42318; font-weight: 600; }
+  .tableau { overflow: auto; max-height: 420px; background: #fff; border: 1px solid var(--bord); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { border-bottom: 1px solid #eaeef2; padding: 6px 10px; text-align: left; white-space: nowrap; }
+  th { background: #eef2f6; position: sticky; top: 0; }
+  button { margin-top: 16px; background: var(--bleu); color: #fff; border: 0; border-radius: 8px; padding: 12px 20px; font-size: 1rem; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fusion et dédoublonnage de factures</h1>
+  <p class="aide">Déposez vos fichiers Excel ou CSV. Le traitement se fait entièrement sur votre ordinateur : vos fichiers ne sont envoyés nulle part.</p>
+  <label class="depot" id="depot">
+    <strong>Cliquez ici ou glissez vos fichiers</strong>
+    <input type="file" id="fichiers" multiple accept=".xlsx,.xls,.csv">
+  </label>
+  <p id="message" role="status"></p>
+  <section id="resultat" hidden>
+    <h2>Aperçu du résultat</h2>
+    <p id="resume"></p>
+    <div class="tableau"><table id="apercu"></table></div>
+    <button id="telecharger" type="button">Télécharger le résultat (Excel)</button>
+  </section>
+</main>
+<script>
+'use strict';
+// Paramètres du traitement, issus de la demande validée par l'utilisateur.
+const PARAMETRES = {"dedoublonner":true,"colonneCle":"N° facture","permuter":["B","C"],"nomFichier":"factures_fusionnees.xlsx"};
+
+function normaliser(v) {
+  return String(v ?? '').trim().toLowerCase();
+}
+
+function lettreVersIndex(lettre) {
+  let n = 0;
+  for (const ch of lettre.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+async function lireFichier(fichier) {
+  const donnees = await fichier.arrayBuffer();
+  const classeur = XLSX.read(donnees, { type: 'array', cellDates: true });
+  const feuille = classeur.Sheets[classeur.SheetNames[0]];
+  const lignes = XLSX.utils.sheet_to_json(feuille, { header: 1, raw: true, defval: null, blankrows: false });
+  return { entetes: (lignes[0] || []).map((e) => String(e ?? '').trim()), lignes: lignes.slice(1) };
+}
+
+// Traitement pur (sans interface) : réutilisé par l'écran et par le test automatique.
+async function traiter(fichiers) {
+  if (!fichiers.length) throw new Error('Aucun fichier sélectionné.');
+  const tables = [];
+  for (const f of fichiers) tables.push(await lireFichier(f));
+  let entetes = tables[0].entetes.slice();
+
+  // 1. Fusion : les colonnes des fichiers suivants sont alignées sur celles du premier (par leur nom).
+  let lignes = [];
+  for (const t of tables) {
+    const correspondance = entetes.map((e) => t.entetes.findIndex((x) => normaliser(x) === normaliser(e)));
+    for (const l of t.lignes) lignes.push(correspondance.map((i) => (i >= 0 ? l[i] : null)));
+  }
+
+  // 2. Dédoublonnage sur la colonne clé (la première occurrence est conservée).
+  if (PARAMETRES.dedoublonner) {
+    const iCle = entetes.findIndex((e) => normaliser(e) === normaliser(PARAMETRES.colonneCle));
+    if (iCle < 0) throw new Error('La colonne « ' + PARAMETRES.colonneCle + ' » est introuvable dans le premier fichier.');
+    const vus = new Set();
+    lignes = lignes.filter((l) => {
+      const cle = normaliser(l[iCle]);
+      if (cle === '') return true;
+      if (vus.has(cle)) return false;
+      vus.add(cle);
+      return true;
+    });
+  }
+
+  // 3. Inversion de deux colonnes.
+  if (PARAMETRES.permuter) {
+    const a = lettreVersIndex(PARAMETRES.permuter[0]);
+    const b = lettreVersIndex(PARAMETRES.permuter[1]);
+    const inverser = (t) => { const c = t.slice(); [c[a], c[b]] = [c[b], c[a]]; return c; };
+    entetes = inverser(entetes);
+    lignes = lignes.map(inverser);
+  }
+
+  return { headers: entetes, rows: lignes, fileName: PARAMETRES.nomFichier };
+}
+
+// Contrat de test de la plateforme.
+window.__forge = { run: traiter };
+
+// ----- Interface -----
+const champ = document.getElementById('fichiers');
+const depot = document.getElementById('depot');
+const message = document.getElementById('message');
+const zoneResultat = document.getElementById('resultat');
+const resume = document.getElementById('resume');
+const apercu = document.getElementById('apercu');
+let dernierResultat = null;
+
+function afficherValeur(v) {
+  if (v instanceof Date) return v.toLocaleDateString('fr-FR');
+  if (typeof v === 'number') return v.toLocaleString('fr-FR');
+  return v === null || v === undefined ? '' : String(v);
+}
+
+function afficherApercu(resultat) {
+  apercu.replaceChildren();
+  const thead = document.createElement('thead');
+  const ligneTitre = document.createElement('tr');
+  for (const h of resultat.headers) {
+    const th = document.createElement('th');
+    th.textContent = h;
+    ligneTitre.appendChild(th);
+  }
+  thead.appendChild(ligneTitre);
+  const tbody = document.createElement('tbody');
+  for (const l of resultat.rows.slice(0, 50)) {
+    const tr = document.createElement('tr');
+    for (let i = 0; i < resultat.headers.length; i++) {
+      const td = document.createElement('td');
+      td.textContent = afficherValeur(l[i]);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  apercu.append(thead, tbody);
+  resume.textContent = resultat.rows.length + ' ligne(s) au total' + (resultat.rows.length > 50 ? ' (50 premières affichées).' : '.');
+  zoneResultat.hidden = false;
+}
+
+async function lancer(fichiers) {
+  message.className = '';
+  message.textContent = 'Traitement en cours…';
+  zoneResultat.hidden = true;
+  try {
+    dernierResultat = await traiter(Array.from(fichiers));
+    afficherApercu(dernierResultat);
+    message.textContent = fichiers.length + ' fichier(s) traité(s).';
+  } catch (e) {
+    message.className = 'erreur';
+    message.textContent = 'Impossible de traiter les fichiers : ' + e.message;
+  }
+}
+
+champ.addEventListener('change', () => lancer(champ.files));
+depot.addEventListener('dragover', (e) => { e.preventDefault(); depot.classList.add('survol'); });
+depot.addEventListener('dragleave', () => depot.classList.remove('survol'));
+depot.addEventListener('drop', (e) => {
+  e.preventDefault();
+  depot.classList.remove('survol');
+  lancer(e.dataTransfer.files);
+});
+
+document.getElementById('telecharger').addEventListener('click', () => {
+  if (!dernierResultat) return;
+  const feuille = XLSX.utils.aoa_to_sheet([dernierResultat.headers, ...dernierResultat.rows], { cellDates: true });
+  const classeur = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(classeur, feuille, 'Résultat');
+  XLSX.writeFile(classeur, dernierResultat.fileName);
+});
+</script>
+</body>
+</html>

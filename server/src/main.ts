@@ -1,0 +1,45 @@
+import { seedUsers } from './core/auth.ts';
+import { getAppConfig, toolsOriginUrl } from './core/config.ts';
+import { getDb } from './core/db.ts';
+import { providerInfo } from './llm/gateway.ts';
+import { loadModules, registryStatus } from './modules/registry.ts';
+import { cleanupSamples, recoverInterruptedSessions } from './pipeline/orchestrator.ts';
+import { buildApp, buildToolsApp } from './http/server.ts';
+import { closeBrowser } from './checks/runtime.ts';
+
+async function main() {
+  getDb();
+  seedUsers();
+  cleanupSamples();
+  const interrupted = recoverInterruptedSessions();
+  if (interrupted) console.log(`  ${interrupted} traitement(s) interrompu(s) par l'arrêt du serveur : à relancer depuis les brouillons.`);
+  await loadModules();
+  const cfg = getAppConfig();
+  const app = await buildApp();
+  const tools = await buildToolsApp();
+  await app.listen({ host: cfg.server.host, port: cfg.server.port });
+  await tools.listen({ host: cfg.toolsOrigin.host, port: cfg.toolsOrigin.port });
+
+  const llm = providerInfo();
+  const reg = registryStatus();
+  console.log(`\n  La Forge (POC)`);
+  console.log(`  API + interface : http://${cfg.server.host}:${cfg.server.port}`);
+  console.log(`  Outils (origine séparée) : ${toolsOriginUrl()}`);
+  console.log(`  LLM : ${llm.provider} (${llm.model})${llm.keyConfigured ? '' : '  ⚠ clé API absente du fichier .env'}`);
+  console.log(`  Modules actifs : ${reg.enabled.map((m) => m.id).join(', ') || 'aucun'}${reg.disabled.length ? ` | inactifs : ${reg.disabled.map((m) => m.id).join(', ')}` : ''}`);
+  console.log(`  Comptes de démonstration : admin/admin, alice/alice, bob/bob\n`);
+
+  const stop = async () => {
+    await closeBrowser();
+    await app.close();
+    await tools.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -1,0 +1,41 @@
+id: html-import
+name: Outil HTML importé
+module: web-app
+description: Outil existant (un fichier HTML) importé par un utilisateur, contrôlé puis corrigé au besoin pour respecter les règles.
+contract: none
+# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
+capabilities: [local-folder, settings]
+
+# Cadre présenté au LLM lors des demandes de modification d'un outil importé
+scope: |
+  Peut : corriger un outil existant (un seul fichier HTML) pour qu'il respecte les règles de sécurité de la Forge,
+  ou y apporter une modification demandée par l'utilisateur, en conservant son fonctionnement et son apparence.
+  Ne peut pas : ajouter un accès à Internet ou à un site, envoyer des e-mails ou des formulaires à un serveur, se connecter
+  à une application de l'entreprise.
+
+instructions: |
+  L'outil existe déjà : c'est le code de l'utilisateur. Tu le corriges ou tu le modifies, tu ne le réécris pas.
+  - Conserve le fonctionnement, les textes, la mise en page et le style d'origine ; modifie uniquement ce qui est
+    nécessaire pour lever les problèmes signalés ou appliquer la modification demandée.
+  - Bibliothèque chargée depuis Internet (<script src="https://...">) : supprime la balise et déclare la bibliothèque
+    dans le manifeste si elle fait partie des bibliothèques disponibles (SheetJS → "xlsx", DOMPurify → "dompurify",
+    Chart.js → "chart.js") ; sinon, réécris la fonctionnalité en JavaScript simple.
+  - Bibliothèque recopiée dans le code : supprime la copie et déclare-la dans le manifeste si elle est disponible.
+  - Police, image, feuille de style ou icône en ligne : supprime-la (polices système, images en data: si elles sont
+    petites, sinon retire-les).
+  - innerHTML construit à partir de données : remplace-le par createElement + textContent (ou DOMPurify.sanitize si
+    "dompurify" est déclarée). Attributs onclick, onchange… : remplace-les par addEventListener dans un <script>.
+  - localStorage, sessionStorage, cookies : remplace la persistance par forge.settings si les réglages sont disponibles
+    (à déclarer dans le manifeste) ; sinon supprime-la et l'outil repart de zéro à chaque ouverture.
+  - Appels réseau (fetch, XMLHttpRequest, formulaires envoyés) : supprime-les. Si une fonction en dépend entièrement,
+    garde le reste de l'outil et affiche un message expliquant que cette fonction n'est pas disponible hors connexion.
+
+dependencies:
+  - name: xlsx
+    version: 0.20.3
+  - name: dompurify
+    version: 3.5.1
+  - name: chart.js
+    version: 4.6.3
+
+checks: []

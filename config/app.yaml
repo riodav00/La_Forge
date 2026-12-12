@@ -1,0 +1,37 @@
+# Configuration générale de La Forge (POC)
+server:
+  host: localhost
+  port: 3000
+# Les outils générés sont servis depuis une ORIGINE SÉPARÉE (hôte et port différents)
+# afin qu'ils ne partagent ni cookies ni stockage avec l'interface principale.
+toolsOrigin:
+  host: 127.0.0.1
+  port: 3001
+# Origines autorisées à afficher les outils en iframe (frame-ancestors)
+appOrigins:
+  - http://localhost:3000
+  - http://localhost:5173
+dataDir: data
+pipeline:
+  maxAttempts: 3          # génération initiale + corrections
+  llmReview: true         # relecture par un second appel LLM (avertissement uniquement)
+  runtimeTimeoutMs: 20000
+profile:
+  sampleRows: 5           # lignes d'exemple envoyées au LLM par feuille
+  maxCellChars: 60        # longueur maximale d'une cellule dans le profil
+  maxColumns: 40
+uploads:
+  maxFileMb: 10
+  maxFiles: 5
+  # Formats acceptés : définis par chaque module (web-app : tableaux, PDF, Word, PowerPoint, texte, JSON, XML, images).
+  extensions: [.xlsx, .xls, .ods, .csv, .tsv, .pdf, .docx, .pptx, .txt, .md, .json, .xml, .png, .jpg, .jpeg, .webp, .gif]
+browser:
+  # Navigateur utilisé pour le test d'exécution headless : msedge | chrome | chromium
+  channel: msedge
+sessionTtlHours: 12
+# Capacités des outils (voir docs/CAPACITES.md). Interrupteurs généraux : une capacité coupée ici l'est pour
+# tous les outils, quel que soit le skill ; « Relancer les contrôles » met alors en quarantaine les outils qui l'utilisent.
+capabilities:
+  localFolders: true      # lire / enregistrer dans un dossier choisi par l'utilisateur (poste ou lecteur réseau)
+  settings: true          # réglages de l'utilisateur conservés par la Forge, retrouvés sur tous ses postes
+  settingsMaxKb: 64       # taille maximale des réglages d'un utilisateur pour un outil

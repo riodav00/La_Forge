@@ -1,0 +1,5 @@
+# Fins de ligne LF partout (le projet est écrit en LF).
+* text=auto eol=lf
+# Bibliothèques épinglées par empreinte sha256 (config/dependencies.yaml) : jamais modifiées par Git.
+vendor/** -text
+*.xlsx binary

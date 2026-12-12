@@ -1,0 +1,74 @@
+id: excel-processing
+name: Traitement de fichiers Excel / CSV
+module: web-app
+description: Traitement 100 % local de fichiers Excel ou CSV avec SheetJS embarqué.
+contract: forge-run
+# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
+capabilities: [local-folder, settings]
+
+# Cadre présenté au LLM lors de la clarification / reformulation
+scope: |
+  Peut : lire un ou plusieurs fichiers Excel (.xlsx, .xls) ou CSV déposés par l'utilisateur ; fusionner, dédoublonner,
+  filtrer, trier, réordonner, renommer, supprimer ou inverser des colonnes ; calculer de nouvelles colonnes, des totaux
+  ou des regroupements ; afficher un aperçu du résultat et le télécharger au format Excel.
+  Ne peut pas : accéder à Internet ou à un site, lire une base de données, envoyer des e-mails, traiter autre chose
+  que des fichiers (déposés par l'utilisateur ou lus dans un dossier qu'il choisit, si cette possibilité est ouverte).
+
+instructions: |
+  Structure attendue de l'outil :
+  1. Titre explicite, une phrase d'aide, et la mention « Vos fichiers ne quittent pas votre ordinateur ».
+  2. Zone de dépôt : <input type="file" multiple accept=".xlsx,.xls,.csv"> dans un <label>, avec glisser-déposer
+     (dragover / drop via addEventListener).
+  3. Lecture avec SheetJS (variable globale XLSX) :
+       const classeur = XLSX.read(await fichier.arrayBuffer(), { type: 'array', cellDates: true });
+       XLSX.utils.sheet_to_json(feuille, { header: 1, raw: true, defval: null, blankrows: false })
+     Sauf demande contraire, utiliser la première feuille de chaque fichier et la première ligne comme en-têtes.
+  4. Séparer le traitement de l'interface : une fonction async traiter(fichiers) qui renvoie
+     { headers, rows, fileName } sans toucher à la page, exposée par window.__forge = { run: traiter }.
+  5. Aperçu : tableau construit avec createElement + textContent (50 premières lignes) et nombre total de lignes.
+     Vider un élément avec element.replaceChildren(), jamais avec innerHTML construit à partir des données.
+  6. Téléchargement : bouton « Télécharger le résultat (Excel) » utilisant XLSX.utils.aoa_to_sheet,
+     XLSX.utils.book_new, XLSX.utils.book_append_sheet puis XLSX.writeFile(classeur, nomFichier).
+     Si la demande prévoit un dossier de lecture ou d'enregistrement : bouton « Lire le dossier » (forge.files) en plus de la
+     zone de dépôt, et bouton « Enregistrer dans le dossier » (XLSX.write + forge.save) en plus du téléchargement.
+  7. Robustesse : retrouver les colonnes par leur nom (comparaison sans casse ni espaces) quand la demande les nomme,
+     par leur lettre quand la demande cite une lettre (A = 1re colonne). Comparer les clés après normalisation
+     (texte, sans espaces superflus, sans casse). Lors d'une fusion, aligner les colonnes des fichiers sur le premier.
+  8. Messages d'erreur en français simple (fichier illisible, colonne introuvable…), affichés dans la page.
+  9. Les valeurs de dates (objets Date) sont affichées au format français et conservées en dates dans le fichier produit.
+  Déclarer "xlsx" dans les dépendances. Déclarer "dompurify" uniquement si du HTML doit vraiment être inséré.
+
+examples:
+  - title: Fusion, dédoublonnage et inversion de colonnes
+    request: Fusionne les fichiers en dédoublonnant les factures, puis inverse les colonnes B et C
+    file: examples/fusion-dedoublonnage.html
+
+dependencies:
+  - name: xlsx
+    version: 0.20.3
+  - name: dompurify
+    version: 3.5.1
+
+checks:
+  - id: contrat
+    title: Point d'entrée de test présent (window.__forge)
+    type: requireGlobal
+    target: window.__forge
+    severity: blocking
+    userMessage: "L'outil n'a pas pu être testé sur vos fichiers. Nous allons corriger."
+  - id: sheetjs
+    title: Utilise SheetJS embarqué
+    type: requireDependency
+    target: xlsx
+    severity: blocking
+  - id: depot-fichiers
+    title: Zone de dépôt de fichiers présente
+    type: requireElement
+    target: input[type=file]
+    severity: blocking
+  - id: telechargement
+    title: Téléchargement du résultat au format Excel
+    type: requireCall
+    target: [XLSX.writeFile, XLSX.writeFileXLSX, forge.save]
+    severity: warning
+    userMessage: "L'outil ne semble pas proposer de télécharger le résultat."

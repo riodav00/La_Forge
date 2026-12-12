@@ -1,0 +1,469 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api, type ConversationSession, type SessionView } from '../api.ts';
+import { useApp } from '../App.tsx';
+import { DataTable, DetailedReport, ErrorMsg, Feu, SimpleReport, Spinner, ToolFrame } from '../components.tsx';
+import { Composer, History, Message, ProgressPanel, useScrollToBottom } from '../chat.tsx';
+import { BackgroundNotice } from '../activity.tsx';
+import { CardIcon, IconCheck, IconLock, IconPaperclip, IconPencil, IconRotate, IconWrench } from '../icons.tsx';
+
+const BUSY = ['analyzing', 'generating'];
+const CAN_WRITE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered'];
+
+function placeholderFor(s: SessionView): string {
+  switch (s.status) {
+    case 'ready':
+      return 'Posez une question sur cet outil ou décrivez une modification…';
+    case 'answered':
+      return 'Posez une autre question, ou décrivez une modification à apporter…';
+    case 'stopped':
+      return 'Précisez ou corrigez votre demande…';
+    case 'nonconforming':
+      return 'Ou décrivez vous-même la correction souhaitée…';
+    case 'plan':
+      return 'Quelque chose à corriger ou à préciser ? Écrivez-le ici…';
+    case 'questions':
+      return 'Répondez ci-dessus, ou précisez votre besoin ici…';
+    case 'refused':
+    case 'failed':
+    case 'error':
+      return 'Reformulez ou précisez votre demande…';
+    case 'published':
+      return 'Outil publié : adaptez-le depuis sa page pour créer une nouvelle version.';
+    case 'abandoned':
+      return 'Demande abandonnée.';
+    default:
+      return 'La Forge travaille… Le bouton carré permet de l\'arrêter.';
+  }
+}
+
+export function SessionPage() {
+  const { id } = useParams();
+  const { user, advanced, refreshDrafts } = useApp();
+  const [s, setS] = useState<SessionView | null>(null);
+  const [history, setHistory] = useState<ConversationSession[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [offset, setOffset] = useState(0);
+
+  const load = useCallback(() => {
+    api<SessionView>(`/api/sessions/${id}`).then((v) => {
+      setOffset(v.now - Date.now());
+      setS(v);
+    }, (e) => setError(e.message));
+  }, [id]);
+
+  useEffect(load, [load, advanced]);
+  useEffect(() => {
+    if (!s || !BUSY.includes(s.status)) return;
+    const t = setTimeout(load, 1200);
+    return () => clearTimeout(t);
+  }, [s, load]);
+
+  // Adaptation d'un outil : on affiche les conversations des versions précédentes.
+  const baseToolId = s?.mode === 'version' ? s.baseToolId : null;
+  useEffect(() => {
+    if (!baseToolId) return;
+    api<{ sessions: ConversationSession[] }>(`/api/tools/${baseToolId}/conversation`).then((r) => setHistory(r.sessions), () => setHistory([]));
+  }, [baseToolId]);
+
+  useScrollToBottom(`${s?.messages.length ?? 0}-${s?.status}-${history.length}-${s?.progressLog.length ?? 0}`);
+
+  const act = async (path: string, body?: unknown) => {
+    setError(null);
+    try {
+      await api(`/api/sessions/${id}/${path}`, { method: 'POST', body: body ?? {} });
+      load();
+      refreshDrafts();
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    }
+  };
+
+  const stop = () => {
+    if (confirm("Arrêter le traitement en cours ? Vous pourrez le relancer ou préciser votre demande.")) act('stop');
+  };
+
+  const send = async () => {
+    setSending(true);
+    if (await act('message', { message: draft })) setDraft('');
+    setSending(false);
+  };
+
+  if (!s) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
+  const showDetail = advanced || user.role === 'admin';
+  // Message qui porte les actions en cours (confirmer, publier, relancer…) : le dernier, en sautant les questions
+  // posées entre-temps et leurs réponses, qui ne changent rien à la demande.
+  const last = (() => {
+    let i = s.messages.length - 1;
+    while (i >= 0 && s.messages[i].kind === 'answer') i -= s.messages[i - 1]?.role === 'user' ? 2 : 1;
+    return s.messages[i];
+  })();
+  const busy = BUSY.includes(s.status);
+  const active = (kind: string) => !busy && last?.kind === kind;
+
+  return (
+    <div className="chat">
+      <div className="chat-entete">
+        <CardIcon id={s.card.id} icon={s.card.icon} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h1>{s.plan?.toolName ?? (s.mode === 'version' ? 'Adapter mon outil' : s.mode === 'import' ? 'Importer un outil' : s.card.title)}</h1>
+          <div className="aide">
+            {s.mode === 'version' ? 'Nouvelle version d\'un outil' : s.mode === 'duplicate' ? 'Copie adaptée d\'un outil' : s.mode === 'import' ? 'Import d\'un outil existant' : s.card.title}
+            {s.iterating && s.mode !== 'import' && ' · modification de la version d\'essai'}
+          </div>
+        </div>
+        {!['published', 'abandoned'].includes(s.status) && !busy && (
+          <button className="btn secondaire petit" onClick={() => { if (confirm('Abandonner cette demande ?')) act('abandon'); }}>Abandonner</button>
+        )}
+        {s.mode === 'version' && s.baseToolId && <Link className="btn secondaire petit" to={`/outils/${s.baseToolId}`}>Voir l'outil</Link>}
+      </div>
+
+      <div className="fil">
+        <History sessions={history} exclude={s.id} />
+        {history.length > 0 && <div className="separateur-session courant"><span>Conversation en cours</span></div>}
+
+        {s.messages.map((m) => {
+          const isLast = m === last;
+          let extra = null;
+          if (isLast && m.kind === 'questions' && active('questions') && s.questions) extra = <Questions s={s} onSubmit={(answers) => act('answers', { answers })} />;
+          else if (isLast && m.kind === 'plan' && active('plan'))
+            extra = (
+              <div className="actions-bulle">
+                <button className="btn" onClick={() => act('confirm')}><IconCheck /> C'est bien ça, fabriquer l'outil</button>
+                <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
+              </div>
+            );
+          else if (isLast && m.kind === 'result' && s.status === 'ready') extra = <ReadyStep s={s} />;
+          else if (isLast && m.kind === 'error' && s.status === 'error' && m.data?.retry === true && m.data?.phase)
+            extra = (
+              <div className="actions-bulle">
+                <button className="btn secondaire" onClick={() => act('resume')}><IconRotate /> Relancer</button>
+                <span className="aide">ou modifiez votre demande ci-dessous</span>
+              </div>
+            );
+          else if (isLast && m.kind === 'stopped' && s.status === 'stopped')
+            extra = (
+              <div className="actions-bulle">
+                <button className="btn secondaire" onClick={() => act('resume')}>
+                  <IconRotate /> {m.data?.phase === 'generate' ? 'Relancer la fabrication' : "Relancer l'analyse"}
+                </button>
+                <span className="aide">ou écrivez ci-dessous ce qu'il faut préciser</span>
+              </div>
+            );
+          else if (isLast && m.kind === 'import-report' && active('import-report'))
+            extra = (
+              <>
+                {s.report && <div className="carte bloc-bulle"><SimpleReport report={s.report} /></div>}
+                {m.data?.canFix !== false && (
+                  <div className="actions-bulle">
+                    <button className="btn" onClick={() => act('fix')}><IconWrench /> Corriger automatiquement</button>
+                    <span className="aide">ou décrivez ci-dessous la correction que vous souhaitez</span>
+                  </div>
+                )}
+              </>
+            );
+          else if (isLast && m.kind === 'failed' && s.report && !busy)
+            extra = <div className="carte bloc-bulle"><SimpleReport report={s.report} /></div>;
+          return (
+            <Message key={m.id} m={m}>
+              {extra}
+            </Message>
+          );
+        })}
+
+        {busy && <ProgressPanel log={s.progressLog} offset={offset} fallback={s.progress ?? 'Traitement en cours…'} onStop={stop} />}
+        {busy && <BackgroundNotice />}
+        {busy && s.status === 'generating' && s.mode === 'import' && s.attempts.length === 0 && (
+          <p className="aide note-fil">
+            La Forge analyse votre outil et le soumet aux mêmes contrôles que les outils qu'elle fabrique : analyse du code, puis essai dans un
+            navigateur isolé, sans réseau. Votre code n'est pas modifié à cette étape.
+          </p>
+        )}
+        {busy && s.status === 'generating' && !(s.mode === 'import' && s.attempts.length === 0) && (
+          <p className="aide note-fil">
+            La Forge fabrique l'outil, vérifie qu'il respecte les règles de sécurité puis l'essaie dans un navigateur isolé. En cas de problème, elle le
+            corrige automatiquement (3 essais au maximum). Si c'est trop long ou si vous voulez préciser votre demande, arrêtez-le.
+          </p>
+        )}
+        {showDetail && s.errorDetail && ['failed', 'error'].includes(s.status) && <pre className="code">{s.errorDetail}</pre>}
+
+        {(s.profiles.length > 0 || (showDetail && (s.reportDetail || s.code))) && (
+          <div className="details-fil">
+            {s.profiles.length > 0 && <ProfilePanel s={s} />}
+            {showDetail && s.reportDetail && (
+              <details className="carte">
+                <summary>Détail technique des contrôles (dernier essai)</summary>
+                <p className="aide">
+                  Politique v{s.reportDetail.policyVersion} · Liste blanche v{s.reportDetail.depsVersion} · Essais :{' '}
+                  {s.attempts.map((a, i) => (
+                    <span key={i}>{i > 0 && ' · '}n°{a.attempt} <Feu status={a.status === 'red' ? 'red' : a.status === 'orange' ? 'orange' : 'green'} /></span>
+                  ))}
+                </p>
+                <DetailedReport report={s.reportDetail} />
+                {s.manifest && <pre className="code">{JSON.stringify(s.manifest, null, 2)}</pre>}
+              </details>
+            )}
+            {showDetail && s.code && (
+              <details className="carte">
+                <summary>{s.mode === 'import' && s.attempts.length <= 1 ? "Code de l'outil importé" : "Code produit par l'IA"} (avant ajout des bibliothèques et de la politique de sécurité)</summary>
+                <pre className="code">{s.code}</pre>
+              </details>
+            )}
+          </div>
+        )}
+      </div>
+
+      <ErrorMsg error={error} />
+      <Composer
+        value={draft}
+        onChange={setDraft}
+        onSend={send}
+        sending={sending}
+        disabled={!(s.canWrite ?? CAN_WRITE.includes(s.status))}
+        placeholder={placeholderFor(s)}
+        onStop={busy ? stop : undefined}
+        hint={s.status === 'ready' ? 'Une question reçoit une réponse sans rien changer ; une modification est appliquée à la version d\'essai, puis contrôlée à nouveau.' : s.status === 'answered' ? 'Une question reçoit une réponse sans rien changer ; une modification lance la fabrication d\'une nouvelle version.' : undefined}
+      />
+    </div>
+  );
+}
+
+function Questions({ s, onSubmit }: { s: SessionView; onSubmit: (a: Record<string, string>) => void }) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  return (
+    <div className="carte bloc-bulle">
+      {s.questions!.map((q) => (
+        <div key={q.id} className="question">
+          <div className="intitule">{q.question}</div>
+          {q.choices.length > 0 && (
+            <div className="puces">
+              {q.choices.map((c) => (
+                <button key={c} type="button" className={`puce ${answers[q.id] === c ? 'choisie' : ''}`} onClick={() => setAnswers({ ...answers, [q.id]: c })}>
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
+          {q.allowFreeText && (
+            <input
+              type="text"
+              placeholder="Ou répondez avec vos mots…"
+              value={q.choices.includes(answers[q.id]) ? '' : (answers[q.id] ?? '')}
+              onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+            />
+          )}
+        </div>
+      ))}
+      <div className="actions" style={{ marginTop: 4 }}>
+        <button className="btn" onClick={() => onSubmit(answers)}>Valider mes réponses</button>
+      </div>
+    </div>
+  );
+}
+
+function ReadyStep({ s }: { s: SessionView }) {
+  const navigate = useNavigate();
+  const { user } = useApp();
+  const [publishing, setPublishing] = useState(false);
+  const [name, setName] = useState(s.plan?.toolName ?? '');
+  const [description, setDescription] = useState(s.plan?.toolDescription ?? '');
+  const [visibility, setVisibility] = useState<'private' | 'shared' | 'public'>('private');
+  const [shareUsers, setShareUsers] = useState<number[]>([]);
+  const [shareGroups, setShareGroups] = useState<number[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const publish = async () => {
+    setError(null);
+    try {
+      const r = await api<{ toolId: string }>(`/api/sessions/${s.id}/publish`, {
+        body: { name, description, visibility, shareUsers, shareGroups, previewConfirmed: true },
+      });
+      navigate(`/outils/${r.toolId}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <div className="bloc-resultat">
+      {s.report && (
+        <details className="carte bloc-bulle">
+          <summary>
+            <Feu status={s.report.status} />
+            {s.report.status === 'green' ? 'Tous les contrôles sont au vert' : "Contrôles réussis, avec des points d'attention"}
+            {s.attempts.length > 1 && <span className="aide"> · corrigé automatiquement {s.attempts.length - 1} fois</span>}
+          </summary>
+          <SimpleReport report={s.report} />
+        </details>
+      )}
+
+      {s.beforeAfter && (
+        <details className="carte bloc-bulle">
+          <summary>Aperçu avant / après sur vos fichiers d'exemple</summary>
+          {s.beforeAfter.error && <div className="message erreur">{s.beforeAfter.error}</div>}
+          <h3>Avant</h3>
+          <div className="deux-colonnes">
+            {s.beforeAfter.before.map((t) => (
+              <DataTable key={t.name} table={t} max={8} />
+            ))}
+          </div>
+          {s.beforeAfter.after && (
+            <>
+              <h3>Après</h3>
+              <DataTable table={s.beforeAfter.after} />
+            </>
+          )}
+        </details>
+      )}
+
+      {s.previewUrl && (
+        <div className="essai">
+          <div className="essai-entete">
+            <span className="point-live" /> Essai de l'outil <span className="aide">· fonctionne ici exactement comme après publication, sans connexion</span>
+          </div>
+          <ToolFrame
+            url={s.previewUrl}
+            title="Essai de l'outil"
+            host={
+              s.manifest?.capabilities
+                ? { capabilities: s.manifest.capabilities, capHash: JSON.stringify(s.manifest.capabilities), scope: `session:${s.id}`, userId: user.id }
+                : undefined
+            }
+          />
+        </div>
+      )}
+
+      <div className="carte bloc-bulle publication">
+        {!publishing ? (
+          <div className="actions" style={{ marginTop: 0 }}>
+            <button className="btn" onClick={() => setPublishing(true)}><IconCheck /> Le résultat me convient, publier</button>
+            <span className="aide"><IconPencil /> Sinon, décrivez la modification ci-dessous.</span>
+          </div>
+        ) : (
+          <>
+            <div className="etiquette">Publier dans le catalogue</div>
+            <label className="champ">
+              Nom de l'outil
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
+            </label>
+            <label className="champ">
+              Description
+              <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
+            </label>
+            <VisibilityPicker visibility={visibility} setVisibility={setVisibility} users={shareUsers} setUsers={setShareUsers} groups={shareGroups} setGroups={setShareGroups} />
+            <p className="aide">En publiant, vous confirmez avoir vérifié que le résultat de l'essai est conforme à ce que vous attendiez.</p>
+            <ErrorMsg error={error} />
+            <div className="actions">
+              <button className="btn" disabled={!name.trim()} onClick={publish}>Publier l'outil</button>
+              <button className="btn secondaire" onClick={() => setPublishing(false)}>Annuler</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function VisibilityPicker(p: {
+  visibility: 'private' | 'shared' | 'public';
+  setVisibility: (v: 'private' | 'shared' | 'public') => void;
+  users: number[];
+  setUsers: (u: number[]) => void;
+  groups: number[];
+  setGroups: (g: number[]) => void;
+}) {
+  const [dir, setDir] = useState<{ users: { id: number; display_name: string }[]; groups: { id: number; name: string }[] } | null>(null);
+  useEffect(() => {
+    if (p.visibility === 'shared' && !dir) api<typeof dir>('/api/directory').then(setDir);
+  }, [p.visibility, dir]);
+  const toggle = (list: number[], set: (l: number[]) => void, id: number) => set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  return (
+    <div>
+      <div className="champ" style={{ marginBottom: 4 }}>Qui peut utiliser l'outil ?</div>
+      <div className="puces">
+        {(
+          [
+            ['private', 'Moi uniquement'],
+            ['shared', 'Des personnes ou groupes'],
+            ['public', 'Tout le monde'],
+          ] as const
+        ).map(([v, l]) => (
+          <button key={v} type="button" className={`puce ${p.visibility === v ? 'choisie' : ''}`} onClick={() => p.setVisibility(v)}>{l}</button>
+        ))}
+      </div>
+      {p.visibility === 'shared' && dir && (
+        <div className="deux-colonnes" style={{ marginTop: 8 }}>
+          <div>
+            <div className="aide">Groupes</div>
+            {dir.groups.map((g) => (
+              <label key={g.id} className="interrupteur" style={{ display: 'flex' }}>
+                <input type="checkbox" checked={p.groups.includes(g.id)} onChange={() => toggle(p.groups, p.setGroups, g.id)} /> {g.name}
+              </label>
+            ))}
+          </div>
+          <div>
+            <div className="aide">Personnes</div>
+            {dir.users.map((u) => (
+              <label key={u.id} className="interrupteur" style={{ display: 'flex' }}>
+                <input type="checkbox" checked={p.users.includes(u.id)} onChange={() => toggle(p.users, p.setUsers, u.id)} /> {u.display_name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = { pdf: 'PDF', docx: 'Word', pptx: 'PowerPoint', text: 'Texte', json: 'JSON', xml: 'XML', image: 'Image' };
+
+function ProfilePanel({ s }: { s: SessionView }) {
+  const masked = s.profiles.reduce((n, p) => n + p.maskedCells, 0);
+  const full = s.filesShared === 'full';
+  return (
+    <details className="carte">
+      <summary>{full ? <IconPaperclip /> : <IconLock />} Ce que l'intelligence artificielle a vu de vos fichiers</summary>
+      {full ? (
+        <p className="aide">
+          Le modèle choisi sait lire des fichiers : vos fichiers lui ont été transmis (images et PDF tels quels si le modèle les accepte, texte complet
+          des autres documents, jusqu'à 200 lignes par feuille de tableau). Ci-dessous, le résumé calculé localement.
+        </p>
+      ) : (
+        <p className="aide">
+          Seul un résumé a été transmis : structure des tableaux et quelques lignes d'exemple, court extrait des documents, dimensions des images.
+          {s.filesShared === 'profile-fallback' && " (L'envoi complet a été refusé par le service : repli automatique sur le résumé.)"}
+        </p>
+      )}
+      {masked > 0 && <p className="aide">{masked} cellule(s) ou ligne(s) ressemblant à des consignes ont été masquées par précaution.</p>}
+      {s.profiles
+        .filter((p) => p.kind && p.kind !== 'table')
+        .map((p) => (
+          <div key={p.fileName} style={{ marginBottom: 12 }}>
+            <strong>{p.fileName}</strong> <span className="badge">{KIND_LABEL[p.kind!] ?? p.kind}</span>{' '}
+            <span className="aide">
+              {p.image && `${p.image.width ?? '?'} × ${p.image.height ?? '?'} px`}
+              {p.document?.pages !== undefined && `${p.document.pages} page(s) · `}
+              {p.document && `${p.document.chars.toLocaleString('fr-FR')} caractères`}
+              {p.document?.structure && ` · ${p.document.structure}`}
+            </span>
+            {p.document?.unreadable && <div className="aide">Texte non extractible localement (document scanné ?).{full ? ' Le modèle a lu le fichier directement.' : ''}</div>}
+            {p.document?.excerpt && <pre className="extrait">{p.document.excerpt}</pre>}
+          </div>
+        ))}
+      {s.profiles.map((p) =>
+        p.sheets.map((sh) => (
+          <div key={`${p.fileName}-${sh.name}`} style={{ marginBottom: 12 }}>
+            <DataTable
+              table={{ name: `${p.fileName} › ${sh.name} (types : ${sh.columns.map((c) => c.type).join(', ')})`, headers: sh.columns.map((c) => `${c.letter} · ${c.header}`), rows: sh.sampleRows, totalRows: sh.dataRows }}
+              max={5}
+            />
+          </div>
+        )),
+      )}
+    </details>
+  );
+}

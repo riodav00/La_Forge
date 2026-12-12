@@ -1,0 +1,258 @@
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+let advanced = false;
+export function setAdvancedHeader(on: boolean) {
+  advanced = on;
+}
+
+// Version de l'interface : si le serveur en sert une autre que celle chargée dans cet onglet (mise à jour), on le signale.
+let loadedBuild: string | null = null;
+export const BUILD_CHANGED = 'forge:nouvelle-version';
+function noteBuild(build: string | null) {
+  if (!build) return;
+  if (!loadedBuild) loadedBuild = build;
+  else if (build !== loadedBuild) window.dispatchEvent(new Event(BUILD_CHANGED));
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; form?: FormData } = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (advanced) headers['x-forge-advanced'] = '1';
+  let body: BodyInit | undefined;
+  if (opts.form) body = opts.form;
+  else if (opts.body !== undefined) {
+    headers['content-type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' });
+  noteBuild(res.headers.get('x-forge-build'));
+  const text = await res.text();
+  const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
+  if (!res.ok) throw new ApiError((data && (data as { error?: string }).error) || `Erreur ${res.status}`, res.status);
+  return data as T;
+}
+
+export interface User {
+  id: number;
+  username: string;
+  display_name: string;
+  role: 'user' | 'admin';
+}
+
+export interface Card {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  skill: string;
+  examples: string[];
+  moduleId: string;
+  acceptedFiles: string[];
+  filesRequired: boolean;
+  /** Carte réservée à un parcours particulier (import) : absente du choix « Créer un outil ». */
+  hidden?: boolean;
+}
+
+export type Light = 'green' | 'orange' | 'red' | 'na';
+
+export interface UserReport {
+  status: 'green' | 'orange' | 'red';
+  lines: { label: string; status: Light; messages: string[] }[];
+}
+
+export interface CheckResult {
+  ruleId: string;
+  title: string;
+  category: string;
+  severity: 'blocking' | 'warning';
+  verdict: 'pass' | 'fail' | 'skipped';
+  findings: { message: string; location?: string; snippet?: string }[];
+  note?: string;
+}
+
+export interface CheckReport {
+  status: 'green' | 'orange' | 'red';
+  blockingFailures: number;
+  warnings: number;
+  results: CheckResult[];
+  policyVersion: number;
+  depsVersion: number;
+}
+
+export interface TablePreview {
+  name: string;
+  headers: string[];
+  rows: unknown[][];
+  totalRows: number;
+}
+
+export interface FileProfile {
+  fileName: string;
+  kind?: 'table' | 'pdf' | 'docx' | 'pptx' | 'text' | 'json' | 'xml' | 'image';
+  maskedCells: number;
+  document?: { pages?: number; chars: number; structure?: string; excerpt: string; maskedLines: number; unreadable?: boolean };
+  image?: { mimeType: string; width?: number; height?: number };
+  sheets: { name: string; dataRows: number; columns: { letter: string; header: string; type: string }[]; sampleRows: string[][] }[];
+}
+
+export interface Plan {
+  title: string;
+  summary: string;
+  steps: string[];
+  toolName: string;
+  toolDescription: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'event';
+  kind: string;
+  text: string;
+  data: Record<string, unknown> | null;
+  at: string;
+}
+
+export interface ConversationSession {
+  id: string;
+  mode: 'new' | 'version' | 'duplicate' | 'import';
+  status: string;
+  version: number | null;
+  createdAt: string;
+  messages: ChatMessage[];
+}
+
+export interface ProgressStep {
+  label: string;
+  state: 'running' | 'done' | 'failed' | 'warning' | 'skipped';
+  startedAt: number;
+  endedAt?: number;
+  estimateMs?: number;
+  group?: string;
+  details?: string[];
+}
+
+/** Brouillon : demande ni publiée ni abandonnée (éventuellement en cours de traitement sur le serveur). */
+export interface DraftSummary {
+  id: string;
+  mode: 'new' | 'version' | 'duplicate' | 'import';
+  status: string;
+  title: string;
+  cardId: string;
+  baseToolId: string | null;
+  baseToolName: string | null;
+  progress: string | null;
+  lastKind: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionView {
+  /** Étapes du traitement en cours (vide hors traitement). */
+  progressLog: ProgressStep[];
+  /** Heure du serveur (ms), pour calculer les durées sans dépendre de l'horloge du poste. */
+  now: number;
+  messages: ChatMessage[];
+  /** Une modification est en cours sur la version d'essai précédente. */
+  iterating: boolean;
+  /** L'utilisateur peut écrire dans la conversation (décidé par le serveur). */
+  canWrite?: boolean;
+  id: string;
+  status: string;
+  progress: string | null;
+  card: { id: string; title: string; icon: string };
+  mode: 'new' | 'version' | 'duplicate' | 'import';
+  baseToolId: string | null;
+  description: string;
+  questions: { id: string; question: string; choices: string[]; allowFreeText: boolean }[] | null;
+  answers: { question: string; answer: string }[];
+  plan: Plan | null;
+  userMessage: string | null;
+  errorDetail: string | null;
+  profiles: FileProfile[];
+  /** Ce qui a été transmis au modèle : contenu complet, profil seul, ou profil après échec de l'envoi complet. */
+  filesShared: 'full' | 'profile' | 'profile-fallback' | null;
+  attempts: { attempt: number; status: string }[];
+  report: UserReport | null;
+  reportDetail: CheckReport | null;
+  code: string | null;
+  manifest: { dependencies: string[]; assertions: unknown[]; capabilities?: import('./forgeHost.ts').Capabilities } | null;
+  beforeAfter: { before: TablePreview[]; after?: TablePreview; error?: string } | null;
+  previewUrl: string | null;
+}
+
+export interface ToolSummary {
+  id: string;
+  name: string;
+  description: string;
+  card_id: string;
+  status: 'published' | 'archived' | 'revoked' | 'quarantined';
+  status_reason: string | null;
+  visibility: 'private' | 'shared' | 'public';
+  current_version: number;
+  created_at: string;
+  updated_at: string;
+  owner: string;
+  owner_id: number;
+  /** Coût de fabrication et bilan d'utilisation. */
+  usage?: { tokens: number; costUsd: number | null; estimated: boolean; uses: number; saved: Measure | null };
+}
+
+// ------------------------------------------------------------------ Consommation de l'IA et économies
+
+export interface Measure {
+  inputTokens: number;
+  outputTokens: number;
+  tokens: number;
+  /** Dollars ; null si le coût n'est pas connu. */
+  costUsd: number | null;
+  co2g: number;
+}
+
+export interface KeyBudget {
+  spend: number;
+  maxBudget: number | null;
+  duration: string | null;
+  resetAt: string | null;
+  ratio: number | null;
+  level: 'none' | 'ok' | 'warning' | 'critical' | 'exceeded';
+}
+
+export interface BudgetView {
+  budget: KeyBudget | null;
+  today: Measure & { calls: number };
+  month: Measure & { calls: number };
+}
+
+export interface ToolUsage {
+  toolId: string;
+  creation: Measure & { calls: number; estimated: boolean; costPartial: boolean };
+  perUse: Measure | null;
+  uses: number;
+  users: number;
+  downloads: number;
+  avoided: Measure | null;
+  saved: Measure | null;
+  breakEvenUses: number | null;
+  lastUsedAt: string | null;
+}
+
+export interface UsageDashboard extends BudgetView {
+  total: Measure & { calls: number };
+  unpublished: Measure & { calls: number };
+  daily: (Measure & { day: string; calls: number })[];
+  settings: { co2InputGPer1k: number; co2OutputGPer1k: number; perUseFactor: number };
+  tools: { id: string; name: string; card_id: string; status: string; visibility: string; created_at: string; usage: ToolUsage }[];
+  toolTotals: { count: number; published: number; uses: number; creation: Measure; avoided: Measure; saved: Measure; profitable: number };
+  runs: {
+    total: number;
+    daily: { day: string; n: number }[];
+    tools: { id: string; name: string; owner: string; mine: boolean; uses: number; last: string }[];
+    avoided: Measure;
+  };
+}

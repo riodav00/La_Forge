@@ -1,0 +1,45 @@
+import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { DashboardTab } from './DashboardTab.tsx';
+import { RulesTab } from './RulesTab.tsx';
+import { DependenciesTab } from './DependenciesTab.tsx';
+import { SkillsTab } from './SkillsTab.tsx';
+import { UsersTab } from './UsersTab.tsx';
+import { AuditTab } from './AuditTab.tsx';
+import { LlmTab } from './LlmTab.tsx';
+import { CapabilitiesTab } from './CapabilitiesTab.tsx';
+
+export function AdminPage() {
+  const tabs = [
+    ['tableau-de-bord', 'Tableau de bord'],
+    ['regles', 'Règles de contrôle et rescan'],
+    ['dependances', 'Bibliothèques autorisées'],
+    ['skills', 'Skills'],
+    ['acces', 'Accès des outils'],
+    ['service-ia', 'Service IA'],
+    ['utilisateurs', 'Utilisateurs'],
+    ['journal', "Journal d'audit"],
+  ];
+  return (
+    <div>
+      <h1>Administration</h1>
+      <nav className="onglets">
+        {tabs.map(([path, label]) => (
+          <NavLink key={path} to={`/admin/${path}`} className={({ isActive }) => (isActive ? 'actif' : '')}>
+            {label}
+          </NavLink>
+        ))}
+      </nav>
+      <Routes>
+        <Route index element={<Navigate to="tableau-de-bord" replace />} />
+        <Route path="tableau-de-bord" element={<DashboardTab />} />
+        <Route path="regles" element={<RulesTab />} />
+        <Route path="dependances" element={<DependenciesTab />} />
+        <Route path="skills" element={<SkillsTab />} />
+        <Route path="acces" element={<CapabilitiesTab />} />
+        <Route path="service-ia" element={<LlmTab />} />
+        <Route path="utilisateurs" element={<UsersTab />} />
+        <Route path="journal" element={<AuditTab />} />
+      </Routes>
+    </div>
+  );
+}

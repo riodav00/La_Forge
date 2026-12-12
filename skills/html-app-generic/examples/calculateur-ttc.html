@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calculateur de prix TTC</title>
+<style>
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #f5f7fa; color: #1b1f24; }
+  main { max-width: 520px; margin: 0 auto; padding: 24px 16px; }
+  h1 { color: #1f4e79; font-size: 1.5rem; }
+  form { display: grid; gap: 14px; background: #fff; padding: 20px; border-radius: 12px; border: 1px solid #d0d7de; }
+  label { display: grid; gap: 4px; font-weight: 600; }
+  input, select { font: inherit; padding: 8px 10px; border: 1px solid #c3ccd5; border-radius: 6px; }
+  .resultat { margin-top: 18px; background: #eef4fb; border-radius: 12px; padding: 16px; font-size: 1.1rem; }
+  .resultat strong { font-size: 1.4rem; color: #1f4e79; }
+  .erreur { color: #b42318; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Calculateur de prix TTC</h1>
+  <p>Saisissez un prix hors taxes, une remise éventuelle et le taux de TVA.</p>
+  <form id="formulaire">
+    <label>Prix hors taxes (€)
+      <input id="prix" type="number" min="0" step="0.01" value="100">
+    </label>
+    <label>Remise (%)
+      <input id="remise" type="number" min="0" max="100" step="0.5" value="0">
+    </label>
+    <label>Taux de TVA
+      <select id="tva">
+        <option value="20">20 % (taux normal)</option>
+        <option value="10">10 % (taux intermédiaire)</option>
+        <option value="5.5">5,5 % (taux réduit)</option>
+        <option value="2.1">2,1 % (taux particulier)</option>
+      </select>
+    </label>
+  </form>
+  <div class="resultat" role="status">
+    <div>Prix HT après remise : <span id="ht"></span></div>
+    <div>Montant de TVA : <span id="montantTva"></span></div>
+    <div>Prix TTC : <strong id="ttc"></strong></div>
+    <p id="erreur" class="erreur"></p>
+  </div>
+</main>
+<script>
+'use strict';
+const euros = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+const champs = ['prix', 'remise', 'tva'].map((id) => document.getElementById(id));
+
+function calculer() {
+  const prix = Number(document.getElementById('prix').value);
+  const remise = Number(document.getElementById('remise').value);
+  const taux = Number(document.getElementById('tva').value);
+  const erreur = document.getElementById('erreur');
+  if (!(prix >= 0) || !(remise >= 0 && remise <= 100)) {
+    erreur.textContent = 'Vérifiez les valeurs saisies : le prix doit être positif et la remise comprise entre 0 et 100 %.';
+    return;
+  }
+  erreur.textContent = '';
+  const ht = prix * (1 - remise / 100);
+  const tva = ht * taux / 100;
+  document.getElementById('ht').textContent = euros.format(ht);
+  document.getElementById('montantTva').textContent = euros.format(tva);
+  document.getElementById('ttc').textContent = euros.format(ht + tva);
+}
+
+for (const champ of champs) champ.addEventListener('input', calculer);
+document.getElementById('formulaire').addEventListener('submit', (e) => e.preventDefault());
+calculer();
+</script>
+</body>
+</html>

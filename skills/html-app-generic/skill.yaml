@@ -1,0 +1,42 @@
+id: html-app-generic
+name: Petite application interactive
+module: web-app
+description: Petite application autonome sans accès externe (calculateur, formulaire, liste de contrôle, visualisation).
+contract: none
+# Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
+capabilities: [local-folder, settings]
+
+scope: |
+  Peut : calculateurs, simulateurs, formulaires à remplir puis imprimer ou télécharger, listes de contrôle,
+  petits graphiques à partir de valeurs saisies, convertisseurs, aide-mémoire interactifs.
+  Ne peut pas : accéder à Internet ou à un site, envoyer des e-mails ou des formulaires à un serveur, se connecter à une
+  application de l'entreprise, utiliser la caméra ou le micro.
+
+instructions: |
+  - Interface simple et lisible, en français, utilisable au clavier, avec des libellés explicites.
+  - Construire l'affichage avec createElement + textContent ; jamais de HTML construit à partir des saisies.
+  - Les formulaires ne sont jamais envoyés : intercepter "submit" avec preventDefault().
+  - Pour un export, générer le fichier localement (Blob + URL.createObjectURL + lien <a download>) ; pour
+    imprimer, utiliser window.print().
+  - Pour un graphique, utiliser Chart.js (variable globale Chart) en déclarant "chart.js" dans les dépendances,
+    avec animation désactivée (options.animation = false).
+  - Aucune persistance, sauf réglages déclarés (forge.settings) quand la demande le prévoit : sinon l'outil repart de zéro
+    à chaque ouverture.
+
+examples:
+  - title: Calculateur de prix TTC
+    request: Un calculateur de prix TTC avec remise et TVA au choix
+    file: examples/calculateur-ttc.html
+
+dependencies:
+  - name: chart.js
+    version: 4.6.3
+  - name: dompurify
+    version: 3.5.1
+
+checks:
+  - id: interface
+    title: L'outil comporte une interface
+    type: requireElement
+    target: [input, button, select, textarea, canvas]
+    severity: warning

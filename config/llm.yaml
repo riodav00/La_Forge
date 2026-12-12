@@ -1,0 +1,34 @@
+# Passerelle LLM : changer de fournisseur = changer "provider" (aucune modification de code).
+# Les clés sont lues dans les variables d'environnement (.env), jamais envoyées au navigateur.
+provider: gemini            # gemini | openai-compatible | mock
+
+# Fournisseur utilisé pour la relecture (second appel). Par défaut : le même.
+reviewProvider: null
+
+providers:
+  gemini:
+    type: gemini
+    model: gemini-2.5-flash
+    endpoint: https://generativelanguage.googleapis.com/v1beta
+    apiKeyEnv: GEMINI_API_KEY
+    # Prix publics (dollars par million de tokens) : estimation du coût affiché. Avec LiteLLM, le coût vient du proxy.
+    inputCostPer1M: 0.30
+    outputCostPer1M: 2.50
+    temperature: 0.2
+    maxOutputTokens: 65536
+    timeoutMs: 240000
+
+  # Tout service exposant l'API "chat/completions" : Azure OpenAI, Mistral, vLLM, Ollama...
+  openai-compatible:
+    type: openai-compatible
+    model: gpt-4.1-mini
+    endpoint: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
+    temperature: 0.2
+    maxOutputTokens: 32000
+    timeoutMs: 240000
+
+  # Fournisseur simulé, déterministe : tests automatisés et démonstration hors ligne.
+  mock:
+    type: mock
+    model: mock-forge-1

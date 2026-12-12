@@ -1,0 +1,127 @@
+import { createContext, useContext, useEffect, useState } from 'react';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { api, BUILD_CHANGED, setAdvancedHeader, type BudgetView, type DraftSummary, type User } from './api.ts';
+import { LoginPage } from './pages/LoginPage.tsx';
+import { CatalogPage } from './pages/CatalogPage.tsx';
+import { NewToolPage } from './pages/NewToolPage.tsx';
+import { ImportToolPage } from './pages/ImportToolPage.tsx';
+import { SessionPage } from './pages/SessionPage.tsx';
+import { ToolPage } from './pages/ToolPage.tsx';
+import { PreferencesPage } from './pages/PreferencesPage.tsx';
+import { AdminPage } from './pages/admin/AdminPage.tsx';
+import { DashboardPage } from './pages/DashboardPage.tsx';
+import { BudgetAlert, BudgetChip } from './usage.tsx';
+import { ActivityChip, Toasts, useDrafts } from './activity.tsx';
+import { IconGauge, IconGrid, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
+
+interface Ctx {
+  user: User;
+  advanced: boolean;
+  /** Brouillons (demandes non publiées), relus régulièrement. */
+  drafts: DraftSummary[] | null;
+  refreshDrafts: () => void;
+}
+const AppContext = createContext<Ctx>(null as unknown as Ctx);
+export const useApp = () => useContext(AppContext);
+
+function readAdvanced(): boolean {
+  try {
+    return localStorage.getItem('forge.avance') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function App() {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [advanced, setAdvanced] = useState(readAdvanced);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    api<{ user: User | null }>('/api/auth/me').then((r) => setUser(r.user), () => setUser(null));
+  }, []);
+
+  // Budget et consommation : relus à chaque changement de page et toutes les minutes (cache de 30 s côté serveur).
+  const [budget, setBudget] = useState<BudgetView | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    const load = () => api<BudgetView>('/api/me/budget').then(setBudget, () => undefined);
+    load();
+    const t = setInterval(load, 60_000);
+    return () => clearInterval(t);
+  }, [user, location.pathname]);
+
+  const { drafts, refresh: refreshDrafts, toasts, dismiss } = useDrafts(!!user, location.pathname, (id) => navigate(`/demande/${id}`));
+
+  // Interface mise à jour sur le serveur pendant que cet onglet était ouvert : proposer de recharger.
+  const [outdated, setOutdated] = useState(false);
+  useEffect(() => {
+    const on = () => setOutdated(true);
+    window.addEventListener(BUILD_CHANGED, on);
+    return () => window.removeEventListener(BUILD_CHANGED, on);
+  }, []);
+
+  useEffect(() => {
+    setAdvancedHeader(advanced);
+    try {
+      localStorage.setItem('forge.avance', advanced ? '1' : '0');
+    } catch {
+      /* stockage indisponible : préférence non conservée */
+    }
+  }, [advanced]);
+
+  if (user === undefined) return null;
+  if (!user) return <LoginPage onLogin={setUser} />;
+
+  const logout = async () => {
+    await api('/api/auth/logout', { method: 'POST' });
+    setUser(null);
+    navigate('/');
+  };
+
+  return (
+    <AppContext.Provider value={{ user, advanced, drafts, refreshDrafts: () => void refreshDrafts() }}>
+      <header className="entete">
+        <a className="logo" href="/"><Logo /> La Forge</a>
+        <nav>
+          <NavLink to="/" end><IconGrid /> Mes outils</NavLink>
+          <NavLink to="/nouveau"><IconPlus /> Créer un outil</NavLink>
+          <NavLink to="/tableau-de-bord"><IconGauge /> Tableau de bord</NavLink>
+          {user.role === 'admin' && <NavLink to="/admin"><IconShield /> Administration</NavLink>}
+        </nav>
+        <div className="droite">
+          <ActivityChip drafts={drafts} />
+          <BudgetChip view={budget} />
+          <label className="interrupteur" title="Affiche le code et le détail des contrôles">
+            <input type="checkbox" checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> Mode avancé
+          </label>
+          <NavLink to="/preferences" title="Préférences (modèle d'IA)"><IconSettings /> {user.display_name}</NavLink>
+          <span className="separateur" />
+          <button className="btn icone" onClick={logout} title="Se déconnecter" aria-label="Se déconnecter"><IconLogOut /></button>
+        </div>
+      </header>
+      {outdated && (
+        <div className="alerte-version" role="status">
+          <span>Une nouvelle version de la Forge a été installée. Rechargez la page pour en profiter (votre travail en cours est conservé).</span>
+          <button className="btn petit" onClick={() => window.location.reload()}>Recharger</button>
+        </div>
+      )}
+      <BudgetAlert view={budget} />
+      <main className={location.pathname.startsWith('/outils/') ? 'page pleine' : 'page'}>
+        <Routes>
+          <Route path="/" element={<CatalogPage />} />
+          <Route path="/nouveau" element={<NewToolPage />} />
+          <Route path="/importer" element={<ImportToolPage />} />
+          <Route path="/demande/:id" element={<SessionPage />} />
+          <Route path="/outils/:id" element={<ToolPage />} />
+          <Route path="/preferences" element={<PreferencesPage />} />
+          <Route path="/tableau-de-bord" element={<DashboardPage />} />
+          <Route path="/admin/*" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/" />} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </main>
+      <Toasts toasts={toasts} onDismiss={dismiss} />
+    </AppContext.Provider>
+  );
+}

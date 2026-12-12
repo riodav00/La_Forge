@@ -1,0 +1,193 @@
+/** Consommation de l'IA, budget LiteLLM (/key/info) et économies réalisées grâce aux outils. Aucun appel réseau réel. */
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createUser } from '../src/core/auth.ts';
+import { getDb, one, run } from '../src/core/db.ts';
+import { callLlm, providerForUser } from '../src/llm/gateway.ts';
+import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey, setUserModel } from '../src/llm/litellm.ts';
+import { saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
+
+let alice: number;
+let bob: number;
+
+beforeAll(() => {
+  getDb();
+  alice = createUser('usage-alice', 'Alice', 'pass', 'user');
+  bob = createUser('usage-bob', 'Bob', 'pass', 'user');
+});
+
+afterEach(() => {
+  run("DELETE FROM app_settings WHERE key IN ('litellm', 'usage')");
+  run('DELETE FROM user_llm');
+  clearBudgetCache();
+  vi.unstubAllGlobals();
+});
+
+const enable = () => saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel: 'm', timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto' });
+
+function session(id: string, userId: number, extra: { mode?: string; base?: string } = {}) {
+  run(
+    "INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, description, mode, base_tool_id) VALUES (?, ?, 'web-app', 'c', 's', 'published', 'd', ?, ?)",
+    [id, userId, extra.mode ?? 'new', extra.base ?? null],
+  );
+}
+
+function call(sessionId: string, userId: number, purpose: string, input: number, output: number, cost: number | null) {
+  run('INSERT INTO llm_calls (session_id, user_id, purpose, provider, model, ok, input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)', [
+    sessionId,
+    userId,
+    purpose,
+    'litellm',
+    'm',
+    input,
+    output,
+    cost,
+  ]);
+}
+
+function tool(id: string, ownerId: number, sessionId: string) {
+  run("INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'c', 'published', 'public', 1)", [
+    id,
+    ownerId,
+    `Outil ${id}`,
+  ]);
+  run(
+    `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, session_id, created_by)
+     VALUES (?, 1, '<html>', 'x', 'text/html', 'o.html', '{}', 'litellm', 'm', 's', 1, 1, 1, '{}', ?, ?)`,
+    [id, sessionId, ownerId],
+  );
+}
+
+const open = (toolId: string, userId: number, at: string) =>
+  run("INSERT INTO audit_log (user_id, action, target_type, target_id, at) VALUES (?, 'tool.open', 'tool', ?, ?)", [userId, toolId, at]);
+
+describe('Journalisation de la consommation', () => {
+  it('enregistre Tokens, coût LiteLLM et utilisateur de chaque appel', async () => {
+    enable();
+    setUserKey(alice, 'sk-alice-usage');
+    setUserModel(alice, 'gpt-x');
+    session('s-log', alice);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).endsWith('/model/info')
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1200, completion_tokens: 300 } }), {
+              status: 200,
+              headers: { 'x-litellm-response-cost': '0.0042' },
+            }),
+      ),
+    );
+    await callLlm(providerForUser(alice), { purpose: 'generate', system: 's', messages: [{ role: 'user', content: 'u' }] }, 's-log');
+    const row = one<Record<string, unknown>>('SELECT user_id, input_tokens, output_tokens, cost_usd, tokens_estimated FROM llm_calls WHERE session_id = ?', ['s-log']);
+    expect(row).toMatchObject({ user_id: alice, input_tokens: 1200, output_tokens: 300, cost_usd: 0.0042, tokens_estimated: 0 });
+  });
+
+  it('sans usage annoncé, estime les Tokens et calcule le coût avec les prix du modèle', async () => {
+    enable();
+    setUserKey(alice, 'sk-alice-usage');
+    setUserModel(alice, 'gpt-prix');
+    session('s-est', alice);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).endsWith('/model/info')
+          ? new Response(JSON.stringify({ data: [{ model_name: 'gpt-prix', model_info: { input_cost_per_token: 0.000001, output_cost_per_token: 0.00001 } }] }), { status: 200 })
+          : new Response(JSON.stringify({ choices: [{ message: { content: 'x'.repeat(400) } }] }), { status: 200 }),
+      ),
+    );
+    await callLlm(providerForUser(alice), { purpose: 'generate', system: 'y'.repeat(4000), messages: [{ role: 'user', content: '' }] }, 's-est');
+    const row = one<{ input_tokens: number; output_tokens: number; cost_usd: number; tokens_estimated: number }>('SELECT * FROM llm_calls WHERE session_id = ?', ['s-est'])!;
+    expect(row).toMatchObject({ input_tokens: 1000, output_tokens: 100, tokens_estimated: 1 });
+    expect(row.cost_usd).toBeCloseTo(1000 * 0.000001 + 100 * 0.00001, 10);
+  });
+});
+
+describe('Budget LiteLLM (/key/info)', () => {
+  it('niveaux d’alerte à 80 % et 90 %', () => {
+    expect(budgetLevel(null)).toBe('none');
+    expect(budgetLevel(0.5)).toBe('ok');
+    expect(budgetLevel(0.8)).toBe('warning');
+    expect(budgetLevel(0.93)).toBe('critical');
+    expect(budgetLevel(1.02)).toBe('exceeded');
+  });
+
+  it('lit dépense, budget, période et date de renouvellement de la clé', async () => {
+    enable();
+    const f = vi.fn(async () =>
+      new Response(JSON.stringify({ key: 'k', info: { spend: 8.5, max_budget: 10, budget_duration: '30d', budget_reset_at: '2027-01-01T00:00:00Z' } }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', f);
+    const b = await keyBudget('sk-budget');
+    expect(b).toMatchObject({ spend: 8.5, maxBudget: 10, duration: '30d', resetAt: '2027-01-01T00:00:00Z', level: 'warning' });
+    expect(b?.ratio).toBeCloseTo(0.85);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://litellm.test/key/info');
+    expect(init.headers).toMatchObject({ authorization: 'Bearer sk-budget' });
+  });
+
+  it('sans budget : consommation seule ; route indisponible : pas d’indicateur', async () => {
+    enable();
+    setUserKey(bob, 'sk-bob-sans-budget');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ info: { spend: 1.2, max_budget: null } }), { status: 200 })));
+    expect((await userBudget(bob)).budget).toMatchObject({ spend: 1.2, maxBudget: null, level: 'none' });
+    clearBudgetCache();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('interdit', { status: 403 })));
+    expect((await userBudget(bob)).budget).toBeNull();
+  });
+});
+
+describe('Économies réalisées grâce aux outils', () => {
+  it('coût de fabrication, utilisations dédoublonnées par heure, économie nette et seuil de rentabilité', () => {
+    saveUsageSettings(USAGE_DEFAULTS);
+    session('s-t1', alice);
+    call('s-t1', alice, 'analyze', 2000, 500, 0.001);
+    call('s-t1', alice, 'generate', 8000, 4000, 0.01);
+    call('s-t1', alice, 'review', 3000, 200, 0.002);
+    tool('t-eco', alice, 's-t1');
+    // Demande de modification abandonnée : comptée dans le coût de l'outil.
+    session('s-t1-v', alice, { mode: 'version', base: 't-eco' });
+    call('s-t1-v', alice, 'analyze', 1000, 0, 0.0005);
+
+    open('t-eco', alice, '2026-12-01 10:05:00');
+    open('t-eco', alice, '2026-12-01 10:40:00'); // même heure : une seule utilisation
+    open('t-eco', bob, '2026-12-01 10:41:00');
+    open('t-eco', bob, '2026-12-02 09:00:00');
+
+    const u = toolUsage('t-eco');
+    expect(u.creation).toMatchObject({ calls: 4, tokens: 18_700 });
+    expect(u.creation.costUsd).toBeCloseTo(0.0135);
+    expect(u.perUse).toMatchObject({ tokens: 12_000 });
+    expect(u.perUse?.costUsd).toBeCloseTo(0.01);
+    expect(u).toMatchObject({ uses: 3, users: 2, breakEvenUses: 2 });
+    expect(u.saved?.tokens).toBe(3 * 12_000 - 18_700);
+    expect(u.saved?.costUsd).toBeCloseTo(0.03 - 0.0135);
+    // CO2 : 0,1 g / 1000 Tokens en entrée, 1 g / 1000 en sortie.
+    expect(u.perUse?.co2g).toBeCloseTo(0.8 + 4);
+  });
+
+  it('un appel sans coût facturé est valorisé au prix mémorisé du modèle', () => {
+    saveUsageSettings(USAGE_DEFAULTS);
+    run("INSERT INTO model_prices (model, input_per_token, output_per_token) VALUES ('m-hist', 0.000002, 0.00001)");
+    session('s-hist', alice);
+    run("INSERT INTO llm_calls (session_id, user_id, purpose, provider, model, ok, input_tokens, output_tokens) VALUES ('s-hist', ?, 'generate', 'litellm', 'm-hist', 1, 1000, 500)", [alice]);
+    tool('t-hist', alice, 's-hist');
+    expect(toolUsage('t-hist').creation.costUsd).toBeCloseTo(0.002 + 0.005);
+  });
+
+  it('le facteur d’équivalence réglé en administration s’applique', () => {
+    saveUsageSettings({ ...USAGE_DEFAULTS, perUseFactor: 0.5 });
+    expect(toolUsage('t-eco').perUse?.tokens).toBe(6000);
+  });
+
+  it('tableau de bord : consommation, outils, exécutions', async () => {
+    saveUsageSettings(USAGE_DEFAULTS);
+    const d = await userDashboard(alice);
+    expect(d.tools.map((t) => t.id)).toContain('t-eco');
+    expect(d.toolTotals.uses).toBeGreaterThanOrEqual(3);
+    expect(d.total.calls).toBeGreaterThanOrEqual(4);
+    expect(d.runs.tools.find((t) => t.id === 't-eco')).toMatchObject({ mine: true, uses: 1 });
+    const db = await userDashboard(bob);
+    expect(db.runs.tools.find((t) => t.id === 't-eco')).toMatchObject({ mine: false, uses: 2 });
+    expect(db.runs.avoided.tokens).toBe(24_000);
+  });
+});

@@ -1,0 +1,117 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api.ts';
+import { ErrorMsg, Spinner } from '../components.tsx';
+
+interface LlmInfo {
+  enabled: boolean;
+  hasKey: boolean;
+  keyHint: string | null;
+  keyUnreadable: boolean;
+  model: string | null;
+  defaultModel: string | null;
+  effectiveModel: string | null;
+  files: { vision: boolean; pdf: boolean } | null;
+  shareFiles: 'auto' | 'off';
+}
+
+export function PreferencesPage() {
+  const [info, setInfo] = useState<LlmInfo | null>(null);
+  const [models, setModels] = useState<string[] | null>(null);
+  const [choice, setChoice] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [caps, setCaps] = useState<{ vision: boolean; pdf: boolean } | null>(null);
+
+  // Capacités du modèle sélectionné (ou du modèle par défaut), pour expliquer le sort des fichiers d'exemple.
+  const selected = choice || info?.defaultModel || '';
+  useEffect(() => {
+    setCaps(null);
+    if (!info?.enabled || !info.hasKey || !selected) return;
+    api<{ vision: boolean; pdf: boolean }>(`/api/me/llm/capabilities?model=${encodeURIComponent(selected)}`).then(setCaps, () => setCaps(null));
+  }, [info?.enabled, info?.hasKey, selected]);
+
+  useEffect(() => {
+    api<LlmInfo>('/api/me/llm').then(
+      (i) => {
+        setInfo(i);
+        setChoice(i.model ?? '');
+        if (i.enabled && i.hasKey) api<{ models: string[] }>('/api/me/llm/models').then((r) => setModels(r.models), (e) => setError(e.message));
+      },
+      (e) => setError(e.message),
+    );
+  }, []);
+
+  const save = async () => {
+    setError(null);
+    setSaved(null);
+    try {
+      const i = await api<LlmInfo>('/api/me/llm', { method: 'PUT', body: { model: choice || null } });
+      setInfo(i);
+      setSaved(i.effectiveModel ? `Modèle enregistré : ${i.effectiveModel}.` : 'Préférence enregistrée.');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <div>
+      <h1>Préférences</h1>
+      <p className="sous-titre">Réglages personnels.</p>
+      <ErrorMsg error={error} />
+      {saved && <div className="message ok">{saved}</div>}
+      {!info ? (
+        <Spinner text="Chargement…" />
+      ) : (
+        <div className="carte">
+          <h2 style={{ marginTop: 0 }}>Modèle d'intelligence artificielle</h2>
+          {!info.enabled ? (
+            <p className="aide">Le modèle est fixé par la plateforme : aucun choix n'est nécessaire.</p>
+          ) : !info.hasKey ? (
+            <div className="message attention">
+              {info.keyUnreadable
+                ? "Votre clé d'accès doit être ressaisie par un administrateur."
+                : "Aucune clé d'accès au service d'IA ne vous est attribuée : vous ne pouvez pas encore créer d'outil. Contactez un administrateur."}
+            </div>
+          ) : (
+            <>
+              <p className="aide">Clé d'accès attribuée par l'administrateur : {info.keyHint}. Seuls les modèles autorisés pour cette clé sont proposés.</p>
+              {!models ? (
+                <Spinner text="Récupération des modèles disponibles…" />
+              ) : models.length === 0 ? (
+                <div className="message attention">Aucun modèle n'est autorisé pour votre clé.</div>
+              ) : (
+                <>
+                  <label className="champ">
+                    Modèle utilisé pour créer et adapter vos outils
+                    <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+                      <option value="">{info.defaultModel ? `Modèle par défaut (${info.defaultModel})` : '— Choisir un modèle —'}</option>
+                      {models.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </label>
+                  {info.model && !models.includes(info.model) && (
+                    <div className="message attention">Le modèle enregistré ({info.model}) n'est plus autorisé pour votre clé : choisissez-en un autre.</div>
+                  )}
+                  {selected && (
+                    <p className="aide">
+                      {info.shareFiles === 'off'
+                        ? "Fichiers d'exemple : l'administrateur a choisi de ne transmettre qu'un résumé, quel que soit le modèle."
+                        : !caps
+                          ? 'Vérification des capacités du modèle…'
+                          : caps.vision || caps.pdf
+                            ? `Ce modèle lit les fichiers : vos fichiers d'exemple lui seront transmis (${[caps.vision && 'images', caps.pdf && 'PDF'].filter(Boolean).join(' et ')} tels quels, texte complet des autres documents).`
+                            : "Ce modèle ne lit pas de fichiers : seul un résumé de vos fichiers d'exemple lui sera transmis."}
+                    </p>
+                  )}
+                  <div className="actions">
+                    <button className="btn" onClick={save}>Enregistrer</button>
+                    <span className="aide">Actuellement utilisé : {info.effectiveModel ?? 'aucun'}</span>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
