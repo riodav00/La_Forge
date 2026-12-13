@@ -10,7 +10,7 @@ interface Dashboard {
   ruleFailures: { rule_id: string; severity: string; total: number; fails: number }[];
   rescanFailures: { rule_id: string; fails: number }[];
   byDay: { day: string; n: number }[];
-  usage: { consumption: Measure & { calls: number }; uses: number; avoided: Measure; saved: Measure };
+  usage: { consumption: Measure & { calls: number }; uses: number; workflowRuns?: number; avoided: Measure; saved: Measure };
 }
 
 interface Overview {
@@ -58,6 +58,7 @@ export function DashboardTab() {
       <div className="tuiles">
         <Tile value={formatUsd(d.usage.consumption.costUsd)} label={`IA consommée · ${formatTokens(d.usage.consumption.tokens)} Tokens`} />
         <Tile value={d.usage.uses} label="Utilisations d'outils sans IA" />
+        <Tile value={d.usage.workflowRuns ?? 0} label="Exécutions de workflows sans IA" />
         <Tile value={formatUsd(d.usage.avoided.costUsd)} label={`IA évitée · ${formatTokens(d.usage.avoided.tokens)} Tokens`} />
         <Tile value={formatUsd(d.usage.saved.costUsd)} label={`Bilan net · ${formatCo2(d.usage.avoided.co2g)} CO2e évités`} />
       </div>

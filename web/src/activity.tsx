@@ -9,7 +9,45 @@ import { api, type DraftSummary } from './api.ts';
 import { formatDate } from './components.tsx';
 import { CardIcon, IconTrash, IconX } from './icons.tsx';
 
-export const BUSY_STATUSES = ['analyzing', 'generating'];
+export const BUSY_STATUSES = ['analyzing', 'generating', 'building'];
+
+/** Assistant d'un workflow : traitement en cours ou terminé récemment (GET /api/workflows/assistant/activity). */
+export interface FlowActivity {
+  workflowId: string;
+  name: string;
+  status: 'idle' | 'analyzing' | 'building';
+  lastKind: string | null;
+  updatedAt: string;
+}
+
+/** L'assistant d'un workflow attend l'agent : scénario à valider ou questions. */
+const flowWaiting = (f: FlowActivity) => f.status === 'idle' && (f.lastKind === 'scenario' || f.lastKind === 'questions');
+
+function flowDoneMessage(f: FlowActivity): string {
+  switch (f.lastKind) {
+    case 'scenario':
+      return "L'assistant propose un scénario : validez-le pour construire le workflow.";
+    case 'questions':
+      return "L'assistant a quelques questions avant de continuer.";
+    case 'proposal':
+      return "Le workflow est construit et a passé les contrôles : relisez-le, puis testez-le.";
+    case 'answer':
+      return "L'assistant a répondu.";
+    case 'refused':
+      return "L'assistant n'a pas pu accepter la demande.";
+    case 'error':
+      return "Le traitement de l'assistant n'a pas abouti. Ouvrez le workflow pour le relancer.";
+    default:
+      return "Le traitement de l'assistant est terminé.";
+  }
+}
+
+function flowTone(f: FlowActivity): string {
+  if (f.lastKind === 'proposal') return 'published';
+  if (flowWaiting(f)) return 'warning';
+  if (f.lastKind === 'error' || f.lastKind === 'refused') return 'blocking';
+  return '';
+}
 /** États où la Forge attend une action de l'utilisateur. */
 const WAITING = ['questions', 'plan', 'ready', 'nonconforming'];
 
@@ -100,14 +138,14 @@ export async function askNotifyPermission(): Promise<NotifyState> {
   }
 }
 
-function browserNotify(d: DraftSummary, open: (id: string) => void): boolean {
+function browserNotify(t: Omit<Toast, 'key'>, tag: string, open: (href: string) => void): boolean {
   if (notifyState() !== 'granted') return false;
   try {
     // tag : un seul message par demande et par état, même si plusieurs onglets sont ouverts.
-    const n = new Notification(`La Forge · ${d.title}`, { body: doneMessage(d), tag: `forge-${d.id}-${d.status}`, lang: 'fr' });
+    const n = new Notification(`La Forge · ${t.title}`, { body: t.text, tag, lang: 'fr' });
     n.onclick = () => {
       window.focus();
-      open(d.id);
+      open(t.href);
       n.close();
     };
     return true;
@@ -120,8 +158,12 @@ function browserNotify(d: DraftSummary, open: (id: string) => void): boolean {
 
 export interface Toast {
   key: string;
-  draft: DraftSummary;
+  title: string;
   text: string;
+  /** Page à ouvrir (demande d'outil, workflow). */
+  href: string;
+  link: string;
+  tone: string;
 }
 
 /**
@@ -129,8 +171,9 @@ export interface Toast {
  * 30 s sinon, et à chaque changement de page. Un traitement qui se termine (ou attend une réponse) déclenche une
  * notification du navigateur si la page de la demande n'est pas affichée, sinon un message dans la page.
  */
-export function useDrafts(enabled: boolean, pathname: string, open: (id: string) => void) {
+export function useDrafts(enabled: boolean, pathname: string, open: (href: string) => void) {
   const [drafts, setDrafts] = useState<DraftSummary[] | null>(null);
+  const [flows, setFlows] = useState<FlowActivity[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const previous = useRef<Map<string, string> | null>(null);
   const where = useRef({ pathname, open });
@@ -138,26 +181,41 @@ export function useDrafts(enabled: boolean, pathname: string, open: (id: string)
 
   const refresh = useCallback(async () => {
     let list: DraftSummary[];
+    let flowList: FlowActivity[];
     try {
-      list = await api<DraftSummary[]>('/api/sessions');
+      [list, flowList] = await Promise.all([api<DraftSummary[]>('/api/sessions'), api<FlowActivity[]>('/api/workflows/assistant/activity').catch(() => [])]);
     } catch {
       return;
     }
+    // Demandes d'outils et assistants de workflows, suivis de la même façon.
+    const items = [
+      ...list.map((d) => ({
+        id: `s:${d.id}`,
+        status: d.status,
+        toast: { title: d.title, text: doneMessage(d), href: `/demande/${d.id}`, link: 'Ouvrir la demande', tone: draftTone(d.status) },
+      })),
+      ...flowList.map((f) => ({
+        id: `w:${f.workflowId}`,
+        status: f.status,
+        toast: { title: f.name, text: flowDoneMessage(f), href: `/workflows/${f.workflowId}`, link: 'Ouvrir le workflow', tone: flowTone(f) },
+      })),
+    ];
     const before = previous.current;
     if (before) {
-      for (const d of list) {
-        const was = before.get(d.id);
-        if (!was || !BUSY_STATUSES.includes(was) || BUSY_STATUSES.includes(d.status)) continue;
-        const onPage = where.current.pathname === `/demande/${d.id}`;
-        // Sur la page de la demande et l'onglet visible : la conversation suffit.
+      for (const it of items) {
+        const was = before.get(it.id);
+        if (!was || !BUSY_STATUSES.includes(was) || BUSY_STATUSES.includes(it.status)) continue;
+        const onPage = where.current.pathname === it.toast.href;
+        // Sur la page concernée et l'onglet visible : la conversation suffit.
         if (onPage && !document.hidden) continue;
         // Notification du navigateur si la Forge n'est pas au premier plan ; message dans la page sinon.
-        if (document.hidden || !document.hasFocus()) browserNotify(d, where.current.open);
-        if (!onPage) setToasts((t) => [...t.filter((x) => x.draft.id !== d.id), { key: `${d.id}-${d.status}-${Date.now()}`, draft: d, text: doneMessage(d) }]);
+        if (document.hidden || !document.hasFocus()) browserNotify(it.toast, `forge-${it.id}-${it.status}`, where.current.open);
+        if (!onPage) setToasts((t) => [...t.filter((x) => x.href !== it.toast.href), { key: `${it.id}-${it.status}-${Date.now()}`, ...it.toast }]);
       }
     }
-    previous.current = new Map(list.map((d) => [d.id, d.status]));
+    previous.current = new Map(items.map((it) => [it.id, it.status]));
     setDrafts(list);
+    setFlows(flowList);
   }, []);
 
   useEffect(() => {
@@ -165,33 +223,39 @@ export function useDrafts(enabled: boolean, pathname: string, open: (id: string)
     void refresh();
   }, [enabled, pathname, refresh]);
 
-  const busy = drafts?.some((d) => BUSY_STATUSES.includes(d.status)) ?? false;
+  const busy = (drafts?.some((d) => BUSY_STATUSES.includes(d.status)) ?? false) || flows.some((f) => f.status !== 'idle');
   useEffect(() => {
     if (!enabled) return;
     const t = setInterval(() => void refresh(), busy ? 4000 : 30_000);
     return () => clearInterval(t);
   }, [enabled, busy, refresh]);
 
-  // Le message d'une demande disparaît quand on l'ouvre.
+  // Le message disparaît quand on ouvre la page concernée.
   useEffect(() => {
-    setToasts((t) => t.filter((x) => pathname !== `/demande/${x.draft.id}`));
+    setToasts((t) => t.filter((x) => pathname !== x.href));
   }, [pathname]);
 
   const dismiss = useCallback((key: string) => setToasts((t) => t.filter((x) => x.key !== key)), []);
-  return { drafts, refresh, toasts, dismiss };
+  return { drafts, flows, refresh, toasts, dismiss };
 }
 
 // ------------------------------------------------------------------ Composants
 
 /** En-tête : traitements en cours et demandes qui attendent l'utilisateur. */
-export function ActivityChip({ drafts }: { drafts: DraftSummary[] | null }) {
+export function ActivityChip({ drafts, flows = [] }: { drafts: DraftSummary[] | null; flows?: FlowActivity[] }) {
   if (!drafts) return null;
-  const busy = drafts.filter((d) => BUSY_STATUSES.includes(d.status)).length;
-  const waiting = drafts.filter((d) => WAITING.includes(d.status)).length;
+  const busyFlows = flows.filter((f) => f.status !== 'idle');
+  const waitingFlows = flows.filter(flowWaiting);
+  const busy = drafts.filter((d) => BUSY_STATUSES.includes(d.status)).length + busyFlows.length;
+  const waiting = drafts.filter((d) => WAITING.includes(d.status)).length + waitingFlows.length;
   if (!busy && !waiting) return null;
   const parts = [busy ? `${busy} en cours` : '', waiting ? `${waiting} à reprendre` : ''].filter(Boolean);
+  // Seuls des workflows sont concernés : on mène à celui-ci (ou à la liste) plutôt qu'aux brouillons d'outils.
+  const flowsOnly = busy + waiting === busyFlows.length + waitingFlows.length;
+  const only = [...busyFlows, ...waitingFlows];
+  const to = flowsOnly ? (new Set(only.map((f) => f.workflowId)).size === 1 ? `/workflows/${only[0].workflowId}` : '/?type=workflows') : '/#brouillons';
   return (
-    <Link to="/#brouillons" className={`puce-activite${busy ? ' active' : ''}`} title="Brouillons : demandes en cours ou qui attendent votre réponse">
+    <Link to={to} className={`puce-activite${busy ? ' active' : ''}`} title="Traitements de l'IA en cours, ou qui attendent votre réponse (outils et workflows)">
       {busy ? <span className="rond" aria-hidden="true" /> : <span className="point" aria-hidden="true" />}
       <span>{parts.join(' · ')}</span>
     </Link>
@@ -203,11 +267,11 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key
   return (
     <div className="notifications" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.key} className={`notification ${draftTone(t.draft.status)}`}>
+        <div key={t.key} className={`notification ${t.tone}`}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <strong>{t.draft.title}</strong>
+            <strong>{t.title}</strong>
             <div>{t.text}</div>
-            <Link to={`/demande/${t.draft.id}`} onClick={() => onDismiss(t.key)}>Ouvrir la demande</Link>
+            <Link to={t.href} onClick={() => onDismiss(t.key)}>{t.link}</Link>
           </div>
           <button className="btn icone petit" onClick={() => onDismiss(t.key)} aria-label="Fermer" title="Fermer"><IconX /></button>
         </div>
@@ -217,13 +281,19 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key
 }
 
 /** Pendant un traitement : on peut partir, et être prévenu par le navigateur. */
-export function BackgroundNotice() {
+export function BackgroundNotice({ workflow = false }: { /** Assistant d'un workflow (sinon : demande d'outil, dans les brouillons). */ workflow?: boolean }) {
   const [state, setState] = useState<NotifyState>(notifyState);
   return (
     <div className="info-arriere-plan">
       <span>
-        Vous pouvez quitter cette page : la Forge continue en tâche de fond et votre demande reste dans vos{' '}
-        <Link to="/#brouillons">brouillons</Link>.
+        {workflow ? (
+          <>Vous pouvez quitter cette page : l'assistant continue en tâche de fond, et l'indicateur d'activité en haut de l'écran vous ramène ici.</>
+        ) : (
+          <>
+            Vous pouvez quitter cette page : la Forge continue en tâche de fond et votre demande reste dans vos{' '}
+            <Link to="/#brouillons">brouillons</Link>.
+          </>
+        )}
         {state === 'granted' && ' Une notification vous préviendra quand ce sera prêt.'}
         {state === 'denied' && ' Les notifications sont bloquées pour ce site dans votre navigateur.'}
       </span>

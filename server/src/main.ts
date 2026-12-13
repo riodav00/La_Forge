@@ -6,6 +6,8 @@ import { loadModules, registryStatus } from './modules/registry.ts';
 import { cleanupSamples, recoverInterruptedSessions } from './pipeline/orchestrator.ts';
 import { buildApp, buildToolsApp } from './http/server.ts';
 import { closeBrowser } from './checks/runtime.ts';
+import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
+import { recoverInterruptedAssistants } from './workflows/assistant.ts';
 
 async function main() {
   getDb();
@@ -13,6 +15,11 @@ async function main() {
   cleanupSamples();
   const interrupted = recoverInterruptedSessions();
   if (interrupted) console.log(`  ${interrupted} traitement(s) interrompu(s) par l'arrêt du serveur : à relancer depuis les brouillons.`);
+  const runs = recoverInterruptedRuns();
+  if (runs) console.log(`  ${runs} exécution(s) de workflow interrompue(s) par l'arrêt du serveur.`);
+  const assisted = recoverInterruptedAssistants();
+  if (assisted) console.log(`  ${assisted} traitement(s) de l'assistant des workflows interrompu(s) par l'arrêt du serveur.`);
+  purgeRuns();
   await loadModules();
   const cfg = getAppConfig();
   const app = await buildApp();
@@ -30,6 +37,7 @@ async function main() {
   console.log(`  Comptes de démonstration : admin/admin, alice/alice, bob/bob\n`);
 
   const stop = async () => {
+    stopAllRuns();
     await closeBrowser();
     await app.close();
     await tools.close();

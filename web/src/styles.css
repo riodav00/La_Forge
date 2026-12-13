@@ -502,6 +502,34 @@ pre.extrait {
   transition: background var(--transition), border-color var(--transition);
 }
 .puce-budget:hover { background: var(--survol); border-color: var(--bord-fort); }
+/* Économies (en-tête) : mises en évidence en vert, en gras, avec la feuille. */
+.puce-economie {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--vert-bord);
+  background: var(--vert-fond); color: var(--vert); text-decoration: none; font-size: .84rem; font-variant-numeric: tabular-nums; white-space: nowrap;
+  transition: border-color var(--transition);
+}
+.puce-economie:hover { border-color: var(--vert-vif); }
+.puce-economie strong { font-weight: 700; }
+.puce-economie .sep, .puce-economie .unite { opacity: .75; font-size: .78rem; }
+
+/* Podiums du tableau de bord */
+.podiums { margin-top: 16px; }
+.podium .marches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: end; margin: 8px 0 14px; }
+.podium .marche { display: grid; gap: 2px; text-align: center; min-width: 0; }
+.podium .marche .nom { font-weight: 600; overflow-wrap: anywhere; }
+.podium .marche .valeur { font-variant-numeric: tabular-nums; font-size: .9rem; }
+.podium .marche .socle { border-radius: 8px 8px 0 0; color: #fff; font-weight: 700; font-size: 1.2rem; display: grid; place-items: center; margin-top: 6px; }
+.podium .rang-1 .socle { height: 78px; background: #d4a017; }
+.podium .rang-2 .socle { height: 56px; background: #9aa3ad; }
+.podium .rang-3 .socle { height: 40px; background: #b0703c; }
+.podium .marche.moi .nom { color: var(--vert); }
+.podium .marche.moi .socle { box-shadow: 0 0 0 3px var(--vert-vif); }
+.podium .ma-place { border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; font-size: .9rem; border: 1px solid var(--bord); }
+.podium .ma-place.bravo { background: var(--vert-fond); border-color: var(--vert-bord); }
+.podium .ma-place.proche { background: var(--vert-fond); border-color: var(--vert-bord); }
+.podium .ma-place.loin { background: #fff; }
+.podium .ma-place.tres-loin { background: var(--survol); }
+.podium .ma-place .progression { color: var(--vert); font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .puce-budget .jauge { width: 56px; }
 .puce-budget.warning { border-color: var(--orange-bord); color: var(--orange); background: var(--orange-fond); }
 .puce-budget.critical, .puce-budget.exceeded { border-color: var(--rouge-bord); color: var(--rouge); background: var(--rouge-fond); }
@@ -673,3 +701,176 @@ label.fonction input { margin-top: 3px; flex: none; }
 label.fonction .desc { display: block; font-size: .86rem; margin-top: 2px; }
 .champ .indication { font-weight: 400; font-size: .8rem; margin-top: -2px; }
 .grille-champs { align-items: start; }
+
+/* ------------------------------------------------------------------ Workflows : éditeur en cartes */
+.editeur-wf { padding: 14px 20px 40px; max-width: 100%; overflow-x: clip; }
+.barre-wf { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.barre-wf .nom-wf { font-size: 1.1rem; }
+/* minmax(0, …) : une colonne ne s'élargit jamais pour son contenu (un long sous-titre étirait la page sous le volet). */
+.espace-wf { display: grid; grid-template-columns: 200px minmax(0, 1fr) clamp(420px, 36vw, 640px); gap: 16px; align-items: start; }
+.espace-wf:has(> .toile:first-child) { grid-template-columns: minmax(0, 1fr) clamp(420px, 40vw, 680px); }
+.espace-wf > * { min-width: 0; }
+@media (max-width: 1150px) { .espace-wf, .espace-wf:has(> .toile:first-child) { grid-template-columns: minmax(0, 1fr); } }
+
+.palette { position: sticky; top: 12px; display: grid; gap: 4px; align-content: start; }
+.palette .groupe-fonctions { margin: 12px 0 4px; }
+.brique {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; font: inherit; font-size: .88rem;
+  padding: 7px 10px; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: #fff; color: var(--encre); cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+.brique:hover:not(:disabled) { border-color: var(--encre); background: var(--fond); }
+.brique:disabled { opacity: .5; cursor: not-allowed; }
+.brique.petite { font-size: .82rem; padding: 5px 8px; display: block; }
+.sous-briques { display: grid; gap: 4px; margin: 4px 0 6px 14px; }
+
+.toile { min-height: 300px; padding: 4px 2px 40px; }
+.depart { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--encre); color: #fff; font: inherit; font-size: .85rem; border: 0; cursor: pointer; }
+.depart:hover { box-shadow: var(--anneau); }
+.depart .carte-etape-ico { background: transparent; color: #fff; border: 0; }
+.vide-wf { margin: 16px 0 0; }
+.liste-cartes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; position: relative; min-width: 0; }
+.liste-cartes > div, .liste-cartes > .ajouter-ici { position: relative; padding-top: 14px; }
+.liste-cartes > div::before, .liste-cartes > .ajouter-ici::before {
+  content: ''; position: absolute; left: 22px; top: 0; height: 14px; border-left: 2px solid var(--bord-fort);
+}
+.liste-cartes.imbriquee { margin: 0 12px 12px 34px; padding: 0 0 0 0; }
+.liste-libelle { font-size: .76rem; text-transform: uppercase; letter-spacing: .04em; color: var(--texte-doux); margin-top: 6px; }
+.branches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.branches .liste-cartes.imbriquee { margin-left: 12px; }
+
+.carte-etape { min-width: 0; background: #fff; border: 1px solid var(--bord); border-radius: var(--rayon); box-shadow: var(--ombre-xs); transition: border-color var(--transition), box-shadow var(--transition); }
+.carte-etape.type-for_each, .carte-etape.type-if { background: var(--fond); }
+.carte-etape.choisie { border-color: var(--encre); box-shadow: 0 0 0 1px var(--encre); }
+.carte-etape.en-erreur:not(.choisie) { border-color: var(--rouge-bord); }
+.carte-etape-tete { display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; }
+.carte-etape-ico { display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 8px; background: var(--bord-leger); border: 1px solid var(--bord); color: var(--encre); }
+.type-transform .carte-etape-ico, .type-set .carte-etape-ico { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.type-list_files .carte-etape-ico, .type-read_file .carte-etape-ico, .type-write_file .carte-etape-ico, .type-move_file .carte-etape-ico { background: var(--orange-fond); border-color: var(--orange-bord); color: var(--orange); }
+.type-connector .carte-etape-ico { background: var(--vert-fond); border-color: var(--vert-bord); color: var(--vert); }
+.carte-etape-texte { flex: 1; min-width: 0; }
+.carte-etape-titre { font-weight: 600; color: var(--encre); font-size: .92rem; }
+.carte-etape-sous-titre { color: var(--texte-doux); font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.carte-etape-badges { display: flex; gap: 4px; flex: none; }
+.carte-etape-actions { display: none; gap: 0; flex: none; }
+.carte-etape-tete:hover .carte-etape-actions, .carte-etape.choisie > .carte-etape-tete .carte-etape-actions { display: flex; }
+.ajouter-ici {
+  display: inline-flex; align-items: center; gap: 6px; width: fit-content; margin-left: 8px; font: inherit; font-size: .8rem;
+  padding: 3px 10px; border-radius: 999px; border: 1px dashed var(--bord-fort); background: transparent; color: var(--texte-doux); cursor: pointer;
+}
+.ajouter-ici:hover { color: var(--encre); border-color: var(--encre); }
+.ajouter-ici.actif { border-style: solid; border-color: var(--encre); color: var(--encre); background: #fff; }
+.point-insertion { font-size: .72rem; color: var(--texte-doux); border-top: 2px dashed var(--encre); width: 160px; margin: 0 0 -8px 8px; padding-top: 2px; }
+
+.badge.exec-ok { background: var(--vert-fond); color: var(--vert); border-color: var(--vert-bord); }
+.badge.exec-ko { background: var(--rouge-fond); color: var(--rouge); border-color: var(--rouge-bord); }
+.badge.exec-encours { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+
+.volet-wf { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; overflow-x: auto; min-width: 0; background: #fff; border: 1px solid var(--bord); border-radius: var(--rayon); padding: 14px 16px; }
+.volet-wf .onglets { margin-bottom: 12px; }
+.volet-tete { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.sans-cadre { border: 0; padding: 0; margin: 0; min-width: 0; }
+.formulaire-etape .champ { margin: 10px 0; }
+.formulaire-etape input[type=text], .formulaire-etape input[type=number], .formulaire-etape select, .formulaire-etape textarea { width: 100%; min-width: 0; }
+.formulaire-etape h3 { margin-top: 18px; }
+.dans-exec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bord); }
+
+/* La sorte de valeur au-dessus de la saisie : un calcul imbriqué garde toute la largeur du volet. */
+.valeur { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-items: start; min-width: 0; }
+.valeur-sorte { justify-self: start; width: auto !important; max-width: 100%; font-size: .78rem !important; padding: 3px 4px !important; color: var(--texte-doux); }
+.valeur-saisie { display: grid; gap: 4px; min-width: 0; }
+.valeur-saisie select.inserer { font-size: .78rem; color: var(--texte-doux); }
+input.pastille-ref { font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: .82rem; background: #eef2ff; border-color: #c7d2fe; color: #3730a3; border-radius: 999px; padding-left: 12px; }
+.calcul { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; padding: 8px; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: var(--fond); }
+.calcul-arg { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0; gap: 2px 4px; align-items: start; }
+.calcul-arg > .aide { grid-column: 1 / -1; font-size: .76rem; }
+.condition { display: grid; gap: 8px; }
+.regle { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; padding: 8px; border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); }
+.regle-op { display: flex; gap: 4px; align-items: center; }
+.paire { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.paire > input, .paire > select { flex: 1 1 80px; min-width: 0; width: auto !important; }
+.paires { display: grid; gap: 8px; }
+.paire > .valeur { flex: 2 1 160px; }
+/* Nom puis valeur en dessous, sur toute la largeur (valeurs retenues, colonnes ajoutées). */
+.paire-valeur { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; padding: 8px; border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); min-width: 0; }
+.paire-valeur > input { font-weight: 600; }
+.paire-valeur > .valeur { grid-column: 1 / -1; grid-row: 2; }
+.paire-valeur > button { grid-column: 2; grid-row: 1; }
+.colonnes { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.colonne { display: inline-flex; align-items: center; }
+.colonne input { width: 140px !important; }
+.operations { display: grid; gap: 10px; margin: 8px 0; }
+.operation { min-width: 0; border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 8px 10px; display: grid; gap: 6px; }
+.operation-entete { display: flex; align-items: center; gap: 6px; }
+.operation-entete select { flex: 1; width: auto !important; }
+.operation .numero { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--bord-leger); font-size: .74rem; font-weight: 600; flex: none; }
+.cas { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; padding: 6px; border-left: 2px solid var(--bord-fort); }
+.bloc-reglage { border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); padding: 8px; display: grid; gap: 6px; margin: 6px 0; }
+.liaison { display: grid; gap: 4px; min-width: 0; }
+.liaison .mono, .bloc-reglage .mono { overflow-wrap: anywhere; }
+.liaison .chemin-liaison { overflow-wrap: anywhere; }
+.liaison .ok-liaison { color: var(--vert); }
+.lanceur { display: grid; gap: 4px; margin-bottom: 12px; }
+.lanceur-boutons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.bilan-exec { display: grid; gap: 8px; margin: 8px 0 12px; }
+.resultat-exec { border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); padding: 8px; }
+pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; margin: 4px 0; font-size: .78rem; background: var(--fond); padding: 8px; border-radius: 6px; }
+.tableau.petit { max-height: 260px; font-size: .78rem; }
+.passages { display: grid; gap: 6px; }
+.resume-wf { display: grid; gap: 4px; font-size: .9rem; line-height: 1.5; }
+
+/* Mes outils : filtres, et les workflows parmi les outils */
+.filtres-catalogue { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px 0 4px; }
+.filtres-catalogue label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ligne-workflow { cursor: pointer; }
+.ligne-workflow:focus-visible { box-shadow: var(--anneau); outline: none; }
+.badge.type-workflow { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+
+/* Workflows : pièces jointes de la conversation */
+.pieces-wf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; }
+.pieces-wf .piece .btn.lien { padding: 0 2px; }
+.btn.lien.lien-reglages { justify-self: start; align-self: start; padding-left: 0; padding-right: 0; }
+
+/* Workflows : opérations (dupliquer, exporter, archiver, supprimer) */
+.actions-wf { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.menu-actions { position: relative; flex: none; }
+.menu-actions-liste {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: 320px; max-width: calc(100vw - 24px);
+  display: grid; gap: 2px; padding: 6px; background: #fff; border: 1px solid var(--bord); border-radius: var(--rayon); box-shadow: var(--ombre-md);
+}
+.menu-actions-liste > button, .menu-actions-liste > a {
+  display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; align-items: center; text-align: left; font: inherit; font-size: .88rem;
+  padding: 7px 8px; border: 0; border-radius: var(--rayon-sm); background: none; color: var(--encre); cursor: pointer; text-decoration: none;
+}
+.menu-actions-liste > * > .aide { grid-column: 2; font-size: .76rem; line-height: 1.35; }
+.menu-actions-liste > *:hover:not(:disabled) { background: var(--fond); }
+.menu-actions-liste > .danger { color: var(--rouge); }
+.menu-actions-liste > :disabled { opacity: .5; cursor: not-allowed; }
+
+/* Workflows : assistant IA (conversation, comme pour les outils) */
+.demande-wf { margin: 4px 0 18px; }
+.demande-wf .composer { position: static; padding: 0; background: none; }
+.assistant-wf { display: flex; flex-direction: column; gap: 8px; height: calc(100vh - 270px); min-height: 360px; }
+.volet-wf .onglets { flex-wrap: nowrap; gap: 0; }
+.volet-wf .onglets button { padding-left: 9px; padding-right: 9px; white-space: nowrap; }
+.fil-wf { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 4px 2px 8px; }
+.fil-wf .msg .avatar .logo-marque { width: 24px; height: 24px; }
+.fil-wf .msg.user .contenu { max-width: 88%; }
+.fil-wf .bulle { font-size: .88rem; padding: 8px 12px; }
+.assistant-wf .composer { position: static; padding: 0; background: none; }
+.accueil-assistant { padding: 10px 4px; line-height: 1.55; }
+.puces-wf { margin: 4px 0 2px; padding-left: 18px; white-space: normal; }
+.puces-wf li { margin: 2px 0; }
+.puces-wf li.erreur { color: var(--rouge, #b42318); }
+.choix-wf { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
+.puce-choix { border: 1px solid var(--bord, #d0d5dd); background: var(--fond, #fff); border-radius: 999px; padding: 2px 10px; font-size: .8rem; cursor: pointer; }
+.puce-choix:hover:not(:disabled) { border-color: var(--encre); }
+.puce-choix:disabled { cursor: default; opacity: .7; }
+.verif-wf { margin-top: 6px; }
+.actions-bulle { display: flex; gap: 8px; }
+.verrouille { opacity: .55; pointer-events: none; transition: opacity .2s; }
+
+/* Limites d'exécution et quotas des connecteurs (lanceur, réglages du workflow) */
+.limites-execution { display: grid; gap: .4rem; }
+.notes-quotas { margin: .2rem 0 0; padding-left: 1.1rem; font-size: .82rem; color: var(--texte-doux, #475569); display: grid; gap: .25rem; }
+.notes-quotas li.attention { color: #78350f; background: var(--orange-fond); border: 1px solid var(--orange-bord); border-radius: var(--rayon-sm); padding: .3rem .5rem; list-style-position: inside; margin-left: -1.1rem; }

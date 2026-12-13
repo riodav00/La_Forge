@@ -278,6 +278,128 @@ CREATE TABLE IF NOT EXISTS connector_drafts (
   proposal TEXT                             -- 2e étape : connecteur proposé
 );
 
+-- Workflows (ADR-002) : un plan (description en données) par version, conçu dans la Forge, exécuté par l'exécuteur.
+CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,                       -- copie du nom de la version courante (liste)
+  description TEXT NOT NULL DEFAULT '',
+  current_version INTEGER NOT NULL,
+  archived_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS workflow_versions (
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  plan TEXT NOT NULL,                       -- JSON (workflows/plan.ts)
+  comment TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',    -- manual | assistant | restore | duplicate | import
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (workflow_id, version)
+);
+-- Exécutions : conservées workflows.retentionDays jours (config/app.yaml), puis purgées.
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id INTEGER PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  mode TEXT NOT NULL,                       -- simulation | real
+  status TEXT NOT NULL,                     -- running | success | failure | cancelled | timeout | error
+  inputs TEXT,                              -- JSON : valeurs de lancement
+  outputs TEXT,                             -- JSON : résultats affichés (aperçu borné)
+  message TEXT,
+  failed_step TEXT,
+  step_count INTEGER NOT NULL DEFAULT 0,
+  connector_calls INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs ON workflow_runs(workflow_id, id);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at);
+-- Déroulé d'une exécution, étape par étape (aperçus bornés de l'entrée et de la sortie).
+CREATE TABLE IF NOT EXISTS workflow_run_steps (
+  id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  iteration TEXT NOT NULL DEFAULT '[]',     -- JSON : position dans les boucles englobantes
+  status TEXT NOT NULL,                     -- success | failure
+  started_at TEXT NOT NULL,
+  duration_ms INTEGER,
+  input TEXT,                               -- JSON (aperçu)
+  output TEXT,                              -- JSON (aperçu)
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_run_steps ON workflow_run_steps(run_id, id);
+
+-- Conversation avec l'assistant IA d'un workflow (même logique que la fabrication des outils : un fil de messages).
+-- L'IA ne fait que proposer un plan ; il est vérifié, puis enregistré comme nouvelle version (source « assistant »).
+CREATE TABLE IF NOT EXISTS workflow_messages (
+  id INTEGER PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,                       -- user | assistant
+  kind TEXT NOT NULL,                       -- message | scenario | proposal | questions | answer | refused | error | stopped | event
+  text TEXT NOT NULL,
+  data TEXT,                                -- JSON
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_messages ON workflow_messages(workflow_id, id);
+
+-- État de l'assistant d'un workflow (un traitement à la fois) : il survit à la page, et au redémarrage (marqué interrompu).
+-- Pièces jointes de la conversation avec l'assistant (fichiers d'exemple) : mêmes règles que pour les outils.
+-- Le fichier est rangé sous data/workflow-files/<workflow>/ ; supprimé avec le workflow ou par l'agent.
+CREATE TABLE IF NOT EXISTS workflow_attachments (
+  id INTEGER PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  profile TEXT NOT NULL,                    -- JSON : profil du fichier (pipeline/profile.ts)
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS workflow_assistant (
+  workflow_id TEXT PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL,                     -- idle | analyzing | building
+  progress_log TEXT,                        -- JSON : étapes du traitement en cours ou du dernier
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Dossiers ouverts aux workflows par l'administration (dossier local ou partage réseau vu par le serveur).
+-- Un plan ne contient jamais de chemin : ses emplacements sont reliés à ces racines (workflow_bindings).
+CREATE TABLE IF NOT EXISTS file_roots (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
+  access TEXT NOT NULL,                     -- read | write | read_write
+  accept TEXT,                              -- JSON : extensions permises (absent : toutes en lecture, liste blanche en écriture)
+  open_to_all INTEGER NOT NULL DEFAULT 0,   -- ouvert à tous les agents, sinon à ceux de file_root_access
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS file_root_access (
+  root_id TEXT NOT NULL REFERENCES file_roots(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE
+);
+-- Emplacement d'un workflow relié à une racine (et à un sous-dossier de celle-ci), par son auteur.
+CREATE TABLE IF NOT EXISTS workflow_bindings (
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  location_id TEXT NOT NULL,
+  root_id TEXT NOT NULL REFERENCES file_roots(id),
+  folder TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (workflow_id, location_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_attempts_session ON gen_attempts(session_id);
 CREATE INDEX IF NOT EXISTS idx_versions_tool ON tool_versions(tool_id);
 CREATE INDEX IF NOT EXISTS idx_check_rule ON check_results(rule_id);
@@ -322,8 +444,27 @@ function migrate(d: DatabaseSync): void {
     d.exec(`UPDATE llm_calls SET user_id = (SELECT user_id FROM gen_sessions WHERE id = llm_calls.session_id);
             UPDATE llm_calls SET input_tokens = (prompt_chars + 3) / 4, output_tokens = (response_chars + 3) / 4, tokens_estimated = 1 WHERE ok = 1;`);
   }
+  // Appels de connecteurs faits par une exécution de workflow (ADR-002).
+  if (!columns('connector_calls').includes('workflow_run_id')) d.exec('ALTER TABLE connector_calls ADD COLUMN workflow_run_id INTEGER');
+  // Coût de fabrication d'un workflow : les appels de son assistant lui sont rattachés.
+  if (!columns('llm_calls').includes('workflow_id')) {
+    d.exec('ALTER TABLE llm_calls ADD COLUMN workflow_id TEXT');
+    // Historique : chaque appel de l'assistant des workflows est rattaché au workflow de la dernière demande de son
+    // auteur (message, validation du scénario ou relance) qui le précède, s'il existe encore.
+    d.exec(`UPDATE llm_calls SET workflow_id = (
+              SELECT a.target_id FROM audit_log a JOIN workflows w ON w.id = a.target_id
+               WHERE a.user_id = llm_calls.user_id AND a.at <= llm_calls.at
+                 AND a.action IN ('workflow.create', 'workflow.assistant.message', 'workflow.assistant.confirm', 'workflow.assistant.resume')
+               ORDER BY a.at DESC, a.id DESC LIMIT 1)
+             WHERE purpose IN ('workflow', 'workflow_build') AND workflow_id IS NULL`);
+  }
+  // Volume de données traité par une exécution (en caractères de texte) : base de l'équivalent IA d'une exécution.
+  if (!columns('workflow_runs').includes('data_in_chars'))
+    d.exec(`ALTER TABLE workflow_runs ADD COLUMN data_in_chars INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE workflow_runs ADD COLUMN data_out_chars INTEGER NOT NULL DEFAULT 0;`);
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);
+          CREATE INDEX IF NOT EXISTS idx_llm_calls_workflow ON llm_calls(workflow_id);
           CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(action, target_id);`);
 }
 

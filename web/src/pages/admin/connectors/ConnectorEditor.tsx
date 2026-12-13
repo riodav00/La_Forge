@@ -147,6 +147,12 @@ export function ConnectorEditor(props: {
               <Field label="Délai maximal (ms)">
                 <NumberInput value={value.timeoutMs} onChange={(timeoutMs) => set({ timeoutMs })} />
               </Field>
+              <Field label="Nouvelles tentatives (0 à 3)" hint="si le service ne répond pas à temps, est injoignable ou momentanément indisponible ; jamais sur un refus">
+                <NumberInput value={value.retry?.attempts} onChange={(attempts) => set({ retry: { ...value.retry, attempts } })} />
+              </Field>
+              <Field label="Attente avant nouvel essai (ms)" hint="doublée à chaque essai ; l'attente demandée par le service (Retry-After) prime">
+                <NumberInput value={value.retry?.backoffMs} onChange={(backoffMs) => set({ retry: { ...value.retry, backoffMs } })} />
+              </Field>
               <Field label="Taille maximale de réponse (Ko)">
                 <NumberInput value={value.maxResponseKb} onChange={(maxResponseKb) => set({ maxResponseKb })} />
               </Field>

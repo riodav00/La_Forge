@@ -67,10 +67,17 @@ export function SkillsTab() {
       <div className="onglets">
         {list.map((s) => (
           <button key={s.id} className={selected === s.id ? 'actif' : ''} onClick={() => setSelected(s.id)}>
-            {s.name} <span className="aide">v{s.version}</span>
+            {s.name} <span className="aide">{s.module === 'workflows' ? 'workflow · ' : ''}v{s.version}</span>
           </button>
         ))}
       </div>
+      {skill && list.find((s) => s.id === selected)?.module === 'workflows' && (
+        <div className="message info">
+          Skill de workflow : son cadre (<code>scope</code>), ses bonnes pratiques (<code>instructions</code>) et ses exemples de plans guident l’assistant IA des
+          workflows, qui choisit le skill adapté à chaque demande. La liste des cartes, des calculs, des connecteurs et les limites sont fournis par la Forge :
+          un skill ne peut pas ajouter de nouvelle sorte de carte, ni lever une limite.
+        </div>
+      )}
       {skill && (
         <div className="carte">
           <p className="aide">

@@ -84,7 +84,8 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
       platform,
       defaults: { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...getAppConfig().capabilities },
       kinds: CAPABILITY_KINDS,
-      skills: listSkillIds().map((id) => {
+      // Les capacités concernent les outils HTML : les skills des workflows n'en déclarent pas.
+      skills: listSkillIds().filter((id) => currentSkill(id).content.module !== 'workflows').map((id) => {
         const s = currentSkill(id);
         const kinds = skillCapabilities(s.content);
         return {

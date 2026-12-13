@@ -10,7 +10,8 @@ import { ToolPage } from './pages/ToolPage.tsx';
 import { PreferencesPage } from './pages/PreferencesPage.tsx';
 import { AdminPage } from './pages/admin/AdminPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
-import { BudgetAlert, BudgetChip } from './usage.tsx';
+import { WorkflowEditor } from './pages/workflows/WorkflowEditor.tsx';
+import { BudgetAlert, BudgetChip, SavingsChip } from './usage.tsx';
 import { ActivityChip, Toasts, useDrafts } from './activity.tsx';
 import { IconGauge, IconGrid, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
 
@@ -52,7 +53,7 @@ export function App() {
     return () => clearInterval(t);
   }, [user, location.pathname]);
 
-  const { drafts, refresh: refreshDrafts, toasts, dismiss } = useDrafts(!!user, location.pathname, (id) => navigate(`/demande/${id}`));
+  const { drafts, flows, refresh: refreshDrafts, toasts, dismiss } = useDrafts(!!user, location.pathname, (href) => navigate(href));
 
   // Interface mise à jour sur le serveur pendant que cet onglet était ouvert : proposer de recharger.
   const [outdated, setOutdated] = useState(false);
@@ -91,8 +92,9 @@ export function App() {
           {user.role === 'admin' && <NavLink to="/admin"><IconShield /> Administration</NavLink>}
         </nav>
         <div className="droite">
-          <ActivityChip drafts={drafts} />
+          <ActivityChip drafts={drafts} flows={flows} />
           <BudgetChip view={budget} />
+          <SavingsChip view={budget} />
           <label className="interrupteur" title="Affiche le code et le détail des contrôles">
             <input type="checkbox" checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> Mode avancé
           </label>
@@ -108,7 +110,7 @@ export function App() {
         </div>
       )}
       <BudgetAlert view={budget} />
-      <main className={location.pathname.startsWith('/outils/') ? 'page pleine' : 'page'}>
+      <main className={location.pathname.startsWith('/outils/') || location.pathname.startsWith('/workflows/') ? 'page pleine' : 'page'}>
         <Routes>
           <Route path="/" element={<CatalogPage />} />
           <Route path="/nouveau" element={<NewToolPage />} />
@@ -117,6 +119,8 @@ export function App() {
           <Route path="/outils/:id" element={<ToolPage />} />
           <Route path="/preferences" element={<PreferencesPage />} />
           <Route path="/tableau-de-bord" element={<DashboardPage />} />
+          <Route path="/workflows" element={<Navigate to="/?type=workflows" replace />} />
+          <Route path="/workflows/:id" element={<WorkflowEditor />} />
           <Route path="/admin/*" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/" />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

@@ -43,5 +43,6 @@ npm start                    # construit l'interface et lance http://localhost:3
 - [Ajouter ou modifier un skill](docs/AJOUTER-UN-SKILL.md)
 - [Capacités des outils : dossiers choisis et réglages conservés](docs/CAPACITES.md)
 - [Connecteurs : interroger des API par la Forge](docs/CONNECTEURS.md)
+- [Workflows : traitements en blocs exécutés par la Forge](docs/WORKFLOWS.md)
 - [Changer de fournisseur LLM](docs/CHANGER-DE-LLM.md)
 - [Simplifications volontaires du POC](docs/POC-LIMITES.md)

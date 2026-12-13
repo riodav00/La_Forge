@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type BudgetView, type KeyBudget, type Measure, type ToolUsage } from './api.ts';
+import { api, type BudgetView, type KeyBudget, type Measure, type ToolUsage, type UsageSettings, type WorkflowUsage } from './api.ts';
 import { formatCo2, formatDate, formatTokens, formatUsd } from './components.tsx';
 
 const dateOnly = (s: string) => new Date(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -69,6 +69,26 @@ export function BudgetChip({ view }: { view: BudgetView | null }) {
   );
 }
 
+/** En-tête : ce que vos outils et workflows ont évité comme IA, en dollars et en CO2e (mis en évidence, en vert). */
+export function SavingsChip({ view }: { view: BudgetView | null }) {
+  const a = view?.avoided;
+  if (!a || a.tokens <= 0) return null;
+  const money = a.costUsd !== null ? formatUsd(a.costUsd) : `${formatTokens(a.tokens)} Tokens`;
+  return (
+    <Link
+      to="/tableau-de-bord"
+      className="puce-economie"
+      title={`IA évitée grâce à vos outils et workflows : ${money} et ${formatCo2(a.co2g)} de CO2e (${formatTokens(a.tokens)} Tokens non consommés)`}
+    >
+      <IconLeaf />
+      <strong>{money}</strong>
+      <span className="sep">·</span>
+      <strong>{formatCo2(a.co2g)}</strong>
+      <span className="unite">CO2e</span>
+    </Link>
+  );
+}
+
 const SEEN_KEY = 'forge.budget.alerte';
 
 /**
@@ -112,6 +132,18 @@ export function BudgetAlert({ view }: { view: BudgetView | null }) {
 }
 
 // ------------------------------------------------------------------ Mesures
+
+/** Somme de mesures (coût inconnu seulement si aucun n'est connu). */
+export function sum(ms: Measure[]): Measure {
+  const known = ms.filter((m) => m.costUsd !== null);
+  return {
+    inputTokens: ms.reduce((n, m) => n + m.inputTokens, 0),
+    outputTokens: ms.reduce((n, m) => n + m.outputTokens, 0),
+    tokens: ms.reduce((n, m) => n + m.tokens, 0),
+    costUsd: known.length ? known.reduce((n, m) => n + (m.costUsd ?? 0), 0) : null,
+    co2g: ms.reduce((n, m) => n + m.co2g, 0),
+  };
+}
 
 export function MeasureLine({ m, signed }: { m: Measure; signed?: boolean }) {
   const plus = signed && m.tokens > 0 ? '+' : '';
@@ -199,6 +231,77 @@ export function ToolUsagePanel({ toolId }: { toolId: string }) {
       <p className="aide note">
         Estimation : une utilisation = une ouverture de l'outil (au plus une par personne et par heure). Équivalent IA d'une utilisation = la dernière
         génération de l'outil (demande, données d'exemple et résultat). CO2 : ordre de grandeur.
+      </p>
+    </div>
+  );
+}
+
+/** Bilan IA d'un workflow : l'IA sert à le concevoir ; chaque exécution réelle se fait ensuite sans elle. */
+export function WorkflowUsagePanel({ workflowId, refresh }: { workflowId: string; /** Change à chaque exécution terminée. */ refresh?: unknown }) {
+  const [u, setU] = useState<(WorkflowUsage & { settings: UsageSettings }) | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<WorkflowUsage & { settings: UsageSettings }>(`/api/workflows/${workflowId}/usage`).then(setU, (e) => setError(e.message));
+  }, [workflowId, refresh]);
+  if (error) return <div className="message erreur">{error}</div>;
+  if (!u) return <p className="aide">Chargement…</p>;
+  const c = u.creation;
+  const saved = u.saved;
+  const positive = saved ? saved.tokens > 0 : false;
+  const progress = u.breakEvenRuns ? Math.min(1, u.runs / u.breakEvenRuns) : 0;
+  return (
+    <div className="bilan-ia">
+      <h3 style={{ marginTop: 0 }}><IconLeaf /> Bilan IA du workflow</h3>
+      <p className="aide" style={{ marginTop: 0 }}>
+        L'IA n'a servi qu'à concevoir le workflow. Chaque exécution se fait ensuite sur le serveur de la Forge, sans IA.
+      </p>
+      <dl className="chiffres">
+        <dt>Conception (une fois)</dt>
+        <dd>
+          <strong>{formatTokens(c.tokens)} Tokens</strong> · <strong>{formatUsd(c.costUsd)}</strong>
+          <div className="aide">
+            {c.calls} appel{c.calls > 1 ? 's' : ''} à l'IA · {formatCo2(c.co2g)} CO2e
+            {c.estimated && ' · Tokens en partie estimés'}
+            {c.costPartial && ' · coût partiel'}
+          </div>
+        </dd>
+        <dt>Exécutions réelles réussies</dt>
+        <dd>
+          <strong>{u.runs}</strong> par {u.users} personne{u.users > 1 ? 's' : ''}
+          {u.simulations > 0 && <span className="aide"> · {u.simulations} simulation{u.simulations > 1 ? 's' : ''} (non comptées)</span>}
+          {u.lastRunAt && <div className="aide">Dernière le {formatDate(u.lastRunAt)}</div>}
+        </dd>
+        {u.perRun && (
+          <>
+            <dt>Avec l'IA à chaque fois</dt>
+            <dd>≈ {formatTokens(u.perRun.tokens)} Tokens · {formatUsd(u.perRun.costUsd)} · {formatCo2(u.perRun.co2g)} par exécution (en moyenne)</dd>
+          </>
+        )}
+      </dl>
+      {saved ? (
+        <>
+          <div className={`economie ${positive ? 'positif' : 'attente'}`}>
+            <div className="libelle">{positive ? 'Économisé grâce à la Forge' : 'Pas encore rentabilisé'}</div>
+            <MeasureLine m={saved} signed />
+          </div>
+          {u.breakEvenRuns !== null && (
+            <div style={{ marginTop: 10 }}>
+              <div className="aide">
+                {positive
+                  ? `Rentabilisé dès la ${u.breakEvenRuns}ᵉ exécution.`
+                  : `Rentabilisé à partir de ${u.breakEvenRuns} exécution${u.breakEvenRuns > 1 ? 's' : ''} (${u.runs} pour l'instant).`}
+              </div>
+              <div className="jauge ok" aria-hidden="true"><span style={{ width: `${progress * 100}%` }} /></div>
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="aide">L'économie s'affichera après la première exécution réelle réussie : chacune l'augmente.</p>
+      )}
+      <p className="aide note">
+        Estimation : une exécution comptée = une exécution réelle réussie. Équivalent IA d'une exécution = ce qu'une IA aurait dû lire (la consigne,
+        c'est-à-dire le plan, et les données lues dans les fichiers et les réponses des connecteurs) et produire (les fichiers déposés), à raison de 4
+        caractères par Token, au prix du modèle qui a conçu le workflow{u.settings.perRunFactor !== 1 ? `, × ${u.settings.perRunFactor}` : ''}. CO2 : ordre de grandeur.
       </p>
     </div>
   );

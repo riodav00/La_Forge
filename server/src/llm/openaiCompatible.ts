@@ -57,7 +57,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       throw new LlmError(`LLM HTTP ${res.status} : ${detail}`, res.status === 429 || res.status >= 500);
     }
     const data = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const text = data.choices?.[0]?.message?.content ?? '';
@@ -68,6 +68,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       text,
       provider: this.id,
       model: this.model,
+      ...(data.choices?.[0]?.finish_reason === 'length' ? { truncated: true } : {}),
       usage: {
         inputTokens: data.usage?.prompt_tokens,
         outputTokens: data.usage?.completion_tokens,

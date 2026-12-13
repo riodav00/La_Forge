@@ -7,6 +7,12 @@
  *   [[mock:bad-dep]]         déclare une bibliothèque non autorisée
  *   [[mock:wrong-result]]    résultat incohérent (pas de dédoublonnage) puis correction
  *   [[mock:context]]         fabrication refusée par le fournisseur : demande trop longue (erreur LiteLLM réelle)
+ *   [[mock:workflow-invalid]] workflow : 1er plan refusé par la vérification (référence inconnue), corrigé ensuite
+ *   [[mock:workflow-unsafe]]  workflow : 1er plan avec un chemin qui remonte (« .. »), refusé par la sécurité, corrigé ensuite
+ *   [[mock:workflow-truncated]] workflow : 1er plan coupé à la limite de longueur, complet ensuite
+ *   [[mock:workflow-broken]]  workflow : plan toujours incohérent (jamais corrigé)
+ *   [[mock:workflow-garbage]] workflow : analyse qui n'est jamais du JSON
+ *   [[mock:slow]]             réponse après 300 ms (traitement observable, ou arrêté avant la réponse)
  */
 import type { LlmProviderConfig } from '../core/config.ts';
 import { loadSkillFromDisk } from '../core/skills.ts';
@@ -35,6 +41,8 @@ export class MockProvider implements LlmProvider {
       throw new LlmError(
         'LLM HTTP 400 : {"error":{"message":"litellm.ContextWindowExceededError: litellm.BadRequestError: AnthropicError - {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"invalid_request_error\\",\\"message\\":\\"prompt is too long: 1784988 tokens > 1000000 maximum\\"}}\\nmodel=claude-sonnet-5-5."}}',
       );
+    // Réponse lente : laisse le temps d'observer ou d'arrêter le traitement.
+    if (all.includes('[[mock:slow]]')) await new Promise((r) => setTimeout(r, 300));
     const text = (() => {
       switch (req.purpose) {
         case 'analyze':
@@ -53,9 +61,17 @@ export class MockProvider implements LlmProvider {
           return JSON.stringify({ concerns: /\beval\s*\(|fetch\s*\(/.test(all) ? [{ severity: 'high', message: 'Appel suspect détecté' }] : [] });
         case 'connector':
           return this.connector(all, req.messages.at(-1)!.content);
+        case 'workflow':
+          return this.workflowAnalysis(req.messages);
+        case 'workflow_build': {
+          const r = this.workflowBuild(req.messages);
+          if (r.truncated) return { truncated: r.text };
+          return r.text;
+        }
       }
     })();
-    return { text, provider: this.id, model: this.model };
+    if (typeof text === 'object') return { text: text!.truncated, truncated: true, provider: this.id, model: this.model };
+    return { text: text!, provider: this.id, model: this.model };
   }
 
   /**
@@ -83,6 +99,119 @@ export class MockProvider implements LlmProvider {
       baseUrl: bad ? 'http://non-securise.exemple.fr' : sheet.baseUrl,
       operations: chosen.map((o) => ({ key: o.key, id: o.id, label: o.label, description: 'Fonction simulée.', method: 'GET', path: o.key.split(' ')[1], input: {} })),
     });
+  }
+
+  /**
+   * Assistant des workflows, analyse : scénario tiré des mots de la conversation (les demandes successives se
+   * cumulent), questions si la demande est trop courte, réponse à une question, refus d'un envoi de courriel.
+   */
+  private workflowAnalysis(messages: LlmRequest['messages']): string {
+    const said = (m: string) => section(m, "Demande de l'utilisateur") || m;
+    const last = messages.at(-1)!.content;
+    const asks = messages.filter((m) => m.role === 'user').map((m) => said(m.content).split('\n## CORRECTION')[0]);
+    const request = asks.at(-1) ?? '';
+    const everything = asks.join('\n');
+    if (everything.includes('[[mock:workflow-garbage]]')) return 'Voici votre workflow : (pas de JSON)';
+    const failed = /: (échec|erreur)/.test(section(last, 'Dernières exécutions \\(journal\\)'));
+    const diagnosis = failed ? `D'après le journal, la dernière exécution a échoué : ${section(last, 'Dernières exécutions \\(journal\\)').split('\n')[0].replace(/^- /, '')}` : undefined;
+    if (/\?\s*$/.test(request) && /^(comment|pourquoi|quel|quelle|que |qu['’]|à quoi|est-ce que)/i.test(request))
+      return JSON.stringify({ status: 'answer', message: `Réponse simulée à « ${request} » : le workflow s'exécute à la demande, sans IA.`, diagnosis });
+    if (/courriel|e-?mail|\bmail\b|internet|site web/i.test(request))
+      return JSON.stringify({
+        status: 'refused',
+        message: "Un workflow ne peut pas envoyer de courriel ni accéder librement à Internet. Il peut en revanche déposer le fichier dans un dossier partagé.",
+      });
+    const hasPlan = last.includes('## Workflow actuel (version');
+    if (!hasPlan && everything.replace(/\[\[mock:[\w-]+\]\]/g, '').trim().length < 25)
+      return JSON.stringify({
+        status: 'questions',
+        message: 'Quelques précisions avant de commencer :',
+        questions: [
+          { question: 'Quels fichiers le workflow doit-il traiter ?', choices: ['Des CSV', 'Des classeurs Excel'] },
+          { question: 'Que doit-il produire ?', choices: ['Un classeur Excel', 'Un PDF', 'Un CSV'] },
+        ],
+      });
+    const w = mockWorkflowWords(everything);
+    // Savoir-faire : le premier skill de la liste fournie dont le nom évoque la demande, sinon le traitement de fichiers.
+    const enrich = /compl[ée]t|connecteur|g[ée]ocod|annuaire/i.test(everything);
+    const skill = enrich ? 'workflow-enrichissement' : 'workflow-fichiers';
+    return JSON.stringify({
+      status: 'scenario',
+      message: hasPlan ? 'Voici la modification que je propose :' : 'Voici le workflow que je propose :',
+      diagnosis,
+      skill,
+      scenario: {
+        title: w.column ? `Synthèse par ${w.column.toLowerCase()}` : 'Synthèse des fichiers',
+        // Les demandes cumulées sont reprises dans le résumé : la construction (simulée) s'en sert.
+        summary: `Pour chaque fichier ${w.source === 'csv' ? 'CSV' : 'Excel'} de l'emplacement Entrée, déposer une synthèse ${w.output === 'excel' ? 'Excel' : w.output.toUpperCase()} dans Sortie${w.archive ? ', puis archiver le fichier' : ''}. Demandes : ${everything.replace(/\s+/g, ' ').slice(0, 600)}`,
+        steps: [
+          `Lister les fichiers ${w.source === 'csv' ? '*.csv' : '*.xlsx'} de l'emplacement Entrée.`,
+          'Pour chaque fichier : le lire.',
+          ...(w.column ? [`Regrouper les lignes par « ${w.column} ».`] : []),
+          `Déposer la synthèse (${w.output}) dans Sortie.`,
+          ...(w.archive ? ["Déplacer le fichier traité dans l'emplacement Archive."] : []),
+        ],
+        changes: hasPlan ? [`Demande prise en compte : ${request.slice(0, 120)}`] : ['Création du workflow'],
+        assumptions: w.column ? [`La colonne s'appelle « ${w.column} »`] : [],
+      },
+    });
+  }
+
+  /** Assistant des workflows, construction : plan déterministe tiré du scénario validé. */
+  private workflowBuild(messages: LlmRequest['messages']): { text: string; truncated?: boolean } {
+    const first = messages[0].content;
+    const repairing = messages.length > 1 || first.includes('## CORRECTION');
+    const scenario = first.slice(first.indexOf("## Demandes de l'utilisateur"));
+    // Mots des demandes seulement (le résumé reprend aussi les formats déjà choisis, ce qui fausserait la lecture).
+    const w = mockWorkflowWords(`${section(first, "Demandes de l'utilisateur")}\n${first.match(/Demandes : (.*)/)?.[1] ?? ''}`);
+    const v = (kind: string, x: unknown) => (kind === 'ref' ? { kind, path: x } : kind === 'template' ? { kind, text: x } : { kind, value: x });
+    const invalid = (scenario.includes('[[mock:workflow-invalid]]') && !repairing) || scenario.includes('[[mock:workflow-broken]]');
+    const unsafe = scenario.includes('[[mock:workflow-unsafe]]') && !repairing;
+
+    const inner: Record<string, unknown>[] = [
+      { id: 'lecture', title: 'Lire le fichier', type: 'read_file', location: 'entree', path: v('ref', 'fichier.path'), as: w.source, header: true },
+    ];
+    let content = 'steps.lecture.content';
+    if (w.column) {
+      inner.push({
+        id: 'totaux',
+        title: `Total par ${w.column.toLowerCase()}`,
+        type: 'transform',
+        items: v('ref', 'steps.lecture.content'),
+        as: 'ligne',
+        operations: [{ op: 'group', by: [w.column], aggregates: [{ fn: 'count', as: 'Lignes' }] }],
+      });
+      content = 'steps.totaux';
+    }
+    inner.push({
+      id: 'depot',
+      title: 'Déposer la synthèse',
+      type: 'write_file',
+      location: 'sortie',
+      path: v('template', `${unsafe ? '../' : ''}synthese-{{fichier.name}}.${w.output === 'excel' ? 'xlsx' : w.output}`),
+      content: v('ref', invalid ? 'steps.inconnue.content' : content),
+      as: w.output,
+      if_exists: 'rename',
+    });
+    if (w.archive) inner.push({ id: 'archivage', title: 'Archiver le fichier', type: 'move_file', from: 'entree', path: v('ref', 'fichier.path'), to: 'archive', if_exists: 'rename' });
+    const plan = {
+      format: 1,
+      name: w.column ? `Synthèse par ${w.column.toLowerCase()}` : 'Synthèse des fichiers',
+      description: "Workflow proposé par l'assistant (réponse simulée).",
+      trigger: { type: 'manual', inputs: [] },
+      locations: [
+        { id: 'entree', label: 'Entrée', access: w.archive ? 'read_write' : 'read', accept: w.source === 'csv' ? ['.csv'] : ['.xlsx', '.xls'] },
+        { id: 'sortie', label: 'Sortie', access: 'write' },
+        ...(w.archive ? [{ id: 'archive', label: 'Archive', access: 'write' }] : []),
+      ],
+      steps: [
+        { id: 'fichiers', title: 'Lister les fichiers', type: 'list_files', location: 'entree', pattern: w.source === 'csv' ? '*.csv' : '*.xlsx;*.xls', recursive: false },
+        { id: 'chaque', type: 'for_each', items: v('ref', 'steps.fichiers'), as: 'fichier', steps: inner },
+      ],
+    };
+    const text = JSON.stringify({ plan });
+    if (scenario.includes('[[mock:workflow-truncated]]') && !repairing) return { text: text.slice(0, Math.floor(text.length / 2)), truncated: true };
+    return { text };
   }
 
   private analyze(system: string, user: string): string {
@@ -177,4 +306,12 @@ export class MockProvider implements LlmProvider {
 
     return `===MANIFESTE===\n${JSON.stringify({ dependencies: deps, assertions, notes: 'Réponse simulée' })}\n===HTML===\n${html}\n===FIN===`;
   }
+}
+
+/** Mots d'une demande de workflow simulée : format lu, format produit, regroupement, archivage. */
+function mockWorkflowWords(text: string) {
+  const source = /\bcsv\b/i.test(text) || !/excel|xlsx|classeur/i.test(text) ? 'csv' : 'excel';
+  const output = /\bpdf\b/i.test(text) ? 'pdf' : /\bcsv\b.*(sortie|produi)|produi.*\bcsv\b/i.test(text) ? 'csv' : 'excel';
+  const by = text.match(/(?:total|somme|regroup\w*)\s+par\s+([A-Za-zÀ-ÿ]+)/i)?.[1];
+  return { source, output, archive: /archiv/i.test(text), column: by ? by[0].toUpperCase() + by.slice(1).toLowerCase() : null };
 }

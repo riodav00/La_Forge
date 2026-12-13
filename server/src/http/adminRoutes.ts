@@ -102,6 +102,7 @@ export function adminRoutes(app: FastifyInstance) {
         co2InputGPer1k: z.number().min(0).max(1000),
         co2OutputGPer1k: z.number().min(0).max(1000),
         perUseFactor: z.number().min(0.01).max(100),
+        perRunFactor: z.number().min(0.01).max(100).default(1),
       })
       .parse(req.body);
     saveUsageSettings(body);

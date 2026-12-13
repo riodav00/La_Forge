@@ -1,0 +1,534 @@
+/**
+ * Exécuteur des workflows (ADR-002, « forge-runner ») : interprète un plan vérifié, étape par étape.
+ *
+ * Il n'a AUCUN accès propre : tout effet passe par l'hôte (Host), qui applique les règles de la Forge
+ * (passerelle des connecteurs, déclaration du plan, quotas, traces). Dans la Forge, l'hôte est le serveur,
+ * joint par messages depuis un processus séparé (workflows/runnerProcess.ts) ; sur Rundeck, ce sera la passerelle
+ * embarquée. L'exécuteur ne fait pas appel à l'IA : à plan et données identiques, même déroulé.
+ *
+ * Ce fichier n'importe rien de la Forge (base, configuration) pour pouvoir tourner seul.
+ */
+import { decodeText, encodeText } from '../formats/text.ts';
+import { CalcError } from './calc.ts';
+import {
+  asText,
+  evaluateCondition,
+  extensionOf,
+  FORMAT_READ_EXTENSIONS,
+  FORMAT_WRITE_EXTENSIONS,
+  resolveValue,
+  type Collect,
+  type IfExists,
+  type Plan,
+  type Scope,
+  type Step,
+  type StepType,
+  type TriggerInput,
+  walk,
+} from './plan.ts';
+import { setField, transform, TransformError } from './transform.ts';
+
+export type RunMode = 'simulation' | 'real';
+
+export interface EngineLimits {
+  /** Éléments parcourus au plus par une boucle. */
+  maxIterations: number;
+  /** Étapes exécutées au plus pendant une exécution (boucles comprises). */
+  maxStepExecutions: number;
+  /** Appels de connecteurs au plus pendant une exécution. */
+  maxConnectorCalls: number;
+  /** Taille maximale d'une valeur retenue ou affichée (Ko, en JSON). */
+  maxValueKb: number;
+  /** Lignes au plus dans une liste traitée (étape « Traiter »). */
+  maxRows: number;
+  /**
+   * Appels au plus par connecteur (identifiant du connecteur → plafond et sa raison, dite à l'agent) :
+   * ce qui reste du quota journalier de la fiche au lancement.
+   */
+  connectorBudgets?: Record<string, { max: number; reason: string }>;
+}
+
+/** Fichier vu par un workflow : chemin relatif à son emplacement, séparateur « / ». */
+export interface FileEntry {
+  name: string;
+  path: string;
+  folder: string;
+  extension: string;
+  size: number;
+  modified: string;
+}
+
+/** Résultat d'un dépôt ou d'un déplacement ; en simulation, rien n'est fait et simulated vaut true. */
+export interface FileChange {
+  name: string;
+  path: string;
+  size?: number;
+  from?: string;
+  renamed: boolean;
+  simulated: boolean;
+}
+
+export interface FileHost {
+  list(location: string, opts: { folder: string; pattern: string | null; recursive: boolean }): Promise<FileEntry[]>;
+  /** Contenu brut, en base 64 : le décodage (texte, CSV, Excel, PDF) se fait dans l'exécuteur, isolé du serveur. */
+  read(location: string, path: string): Promise<{ name: string; path: string; size: number; base64: string }>;
+  write(location: string, path: string, base64: string, ifExists: IfExists): Promise<FileChange>;
+  move(from: string, path: string, to: string, folder: string, ifExists: IfExists): Promise<FileChange>;
+}
+
+export interface Host {
+  call(operation: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; retries?: number }): Promise<unknown>;
+  files: FileHost;
+}
+
+export interface StepEvent {
+  stepId: string;
+  type: StepType;
+  /** Position dans les boucles englobantes (0 = premier élément), de la plus extérieure à la plus intérieure. */
+  iteration: number[];
+  /** recovered : l'étape a échoué, mais « En cas d'erreur » a permis de poursuivre. */
+  status: 'success' | 'failure' | 'recovered';
+  startedAt: string;
+  durationMs: number;
+  input?: unknown;
+  output?: unknown;
+  error?: string;
+}
+
+export interface RunOutput {
+  stepId: string;
+  label: string;
+  value: unknown;
+}
+
+export interface RunResult {
+  status: 'success' | 'failure';
+  message: string | null;
+  outputs: RunOutput[];
+  failedStep: string | null;
+  stepExecutions: number;
+  connectorCalls: number;
+  /** Échecs d'étapes contournés (« En cas d'erreur »). */
+  recovered: number;
+  /**
+   * Volume de données traité, en caractères de texte : lu (fichiers lus, réponses des connecteurs) et écrit (contenu
+   * des fichiers déposés). Base de l'équivalent IA d'une exécution (usage/usage.ts) ; aucune donnée n'est conservée.
+   */
+  dataInChars: number;
+  dataOutChars: number;
+}
+
+/** Taille en texte d'une valeur (comme une IA la recevrait), bornée pour ne pas sérialiser plusieurs fois l'énorme. */
+function textSize(v: unknown): number {
+  if (v === undefined || v === null) return 0;
+  if (typeof v === 'string') return v.length;
+  try {
+    return JSON.stringify(v)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export interface ExecuteOptions {
+  inputs: Record<string, unknown>;
+  host: Host;
+  limits: EngineLimits;
+  mode: RunMode;
+  emit?: (e: StepEvent) => void;
+  signal?: AbortSignal;
+}
+
+class StepFailure extends Error {
+  constructor(
+    message: string,
+    readonly stepId: string,
+    /** Nature de l'échec (steps.<id>.error.kind) ; fatal : limite ou arrêt, jamais contourné. */
+    readonly kind: string = 'error',
+    readonly fatal = false,
+  ) {
+    super(message);
+  }
+}
+
+/** Nature d'un refus de l'hôte (transmise par le processus parent avec le message). */
+const kindOf = (e: unknown, fallback: string) => {
+  const k = (e as { kind?: unknown })?.kind;
+  return typeof k === 'string' && k ? k : fallback;
+};
+
+class Stop {
+  constructor(
+    readonly outcome: 'success' | 'failure',
+    readonly message: string | null,
+    readonly stepId: string,
+  ) {}
+}
+
+/** Erreur d'une étape, dans les mots de l'agent. */
+export class EngineError extends Error {}
+
+const kb = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? null) ?? 'null') / 1024;
+
+/** Valeurs de lancement validées : types, obligations, valeurs par défaut. Toute entrée non déclarée est refusée. */
+export function prepareInputs(declared: readonly TriggerInput[], raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const given = raw ?? {};
+  const unknown = Object.keys(given).filter((k) => !declared.some((d) => d.name === k));
+  if (unknown.length) throw new EngineError(`Entrée(s) inconnue(s) : ${unknown.join(', ')}`);
+  const out: Record<string, unknown> = {};
+  for (const d of declared) {
+    let v = given[d.name];
+    if (v === undefined || v === null || v === '') v = d.default;
+    if (v === undefined || v === null || v === '') {
+      if (d.required) throw new EngineError(`Entrée « ${d.label} » obligatoire`);
+      out[d.name] = null;
+      continue;
+    }
+    if (d.type === 'number') {
+      const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+      if (!Number.isFinite(n)) throw new EngineError(`Entrée « ${d.label} » : nombre attendu`);
+      v = n;
+    } else if (d.type === 'boolean') {
+      if (typeof v !== 'boolean') {
+        if (v === 'true' || v === 'oui') v = true;
+        else if (v === 'false' || v === 'non') v = false;
+        else throw new EngineError(`Entrée « ${d.label} » : oui ou non attendu`);
+      }
+    } else if (typeof v !== 'string') {
+      v = String(v);
+    }
+    if (typeof v === 'string' && v.length > 2000) throw new EngineError(`Entrée « ${d.label} » : 2000 caractères au maximum`);
+    out[d.name] = v;
+  }
+  return out;
+}
+
+export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResult> {
+  const { limits, host } = opts;
+  const outputs: RunOutput[] = [];
+  let stepExecutions = 0;
+  let connectorCalls = 0;
+  let dataInChars = 0;
+  let dataOutChars = 0;
+  const callsByConnector = new Map<string, number>();
+  const root: Scope = { inputs: opts.inputs, steps: {}, vars: {} };
+  const results = root.steps as Record<string, unknown>;
+  const vars = root.vars as Record<string, unknown>;
+
+  const checkSize = (step: Step, v: unknown, what: string) => {
+    if (kb(v) > limits.maxValueKb) throw new StepFailure(`${what} trop volumineux (plus de ${limits.maxValueKb} Ko)`, step.id, 'error', true);
+  };
+  let recovered = 0;
+
+  /** Effet demandé à l'hôte : son refus devient l'échec de l'étape, avec son message. */
+  async function viaHost<T>(step: Step, fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      throw new StepFailure((e as Error).message, step.id, kindOf(e, 'file'));
+    }
+  }
+
+  async function runStep(step: Step, scope: Scope, iteration: number[]): Promise<void> {
+    if (opts.signal?.aborted) throw new StepFailure('Exécution interrompue', step.id, 'error', true);
+    if (++stepExecutions > limits.maxStepExecutions)
+      throw new StepFailure(`Limite atteinte : ${limits.maxStepExecutions} étapes exécutées au plus par exécution`, step.id, 'error', true);
+    const started = Date.now();
+    const startedAt = new Date(started).toISOString();
+    let input: unknown;
+    let output: unknown;
+    const done = (status: 'success' | 'failure' | 'recovered', error?: string) =>
+      opts.emit?.({ stepId: step.id, type: step.type, iteration, status, startedAt, durationMs: Date.now() - started, input, output, error });
+
+    try {
+      switch (step.type) {
+        case 'connector': {
+          const values: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(step.input)) {
+            const r = resolveValue(v, scope);
+            if (r !== null && r !== undefined && r !== '') values[k] = r;
+          }
+          input = values;
+          if (++connectorCalls > limits.maxConnectorCalls)
+            throw new StepFailure(`Limite atteinte : ${limits.maxConnectorCalls} appels de connecteurs au plus par exécution`, step.id, 'error', true);
+          const connectorId = step.operation.split('.')[0];
+          const budget = limits.connectorBudgets?.[connectorId];
+          const used = (callsByConnector.get(connectorId) ?? 0) + 1;
+          if (budget && used > budget.max) throw new StepFailure(budget.reason, step.id, 'daily_quota', true);
+          callsByConnector.set(connectorId, used);
+          try {
+            output = await host.call(step.operation, values, {
+              ...(step.timeout_s ? { timeoutMs: step.timeout_s * 1000 } : {}),
+              ...(step.retries !== undefined ? { retries: step.retries } : {}),
+            });
+          } catch (e) {
+            // Quota du jour épuisé : les appels suivants seraient tous refusés, l'exécution s'arrête.
+            const kind = kindOf(e, 'error');
+            throw new StepFailure((e as Error).message, step.id, kind, kind === 'daily_quota');
+          }
+          dataInChars += textSize(output);
+          results[step.id] = output;
+          break;
+        }
+        case 'set': {
+          const values: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(step.values)) values[k] = resolveValue(v, scope);
+          checkSize(step, values, 'Valeur retenue');
+          Object.assign(vars, values);
+          results[step.id] = values;
+          output = values;
+          break;
+        }
+        case 'output': {
+          const value = resolveValue(step.value, scope);
+          checkSize(step, value, 'Résultat affiché');
+          outputs.push({ stepId: step.id, label: step.label, value });
+          results[step.id] = value;
+          output = value;
+          break;
+        }
+        case 'list_files': {
+          const folder = step.folder ? asText(resolveValue(step.folder, scope)) : '';
+          input = { emplacement: step.location, dossier: folder, motif: step.pattern ?? null, sous_dossiers: step.recursive };
+          output = await viaHost(step, () => host.files.list(step.location, { folder, pattern: step.pattern ?? null, recursive: step.recursive }));
+          results[step.id] = output;
+          break;
+        }
+        case 'read_file': {
+          const path = asText(resolveValue(step.path, scope));
+          const sheet = step.sheet ? asText(resolveValue(step.sheet, scope)) || undefined : undefined;
+          input = { emplacement: step.location, fichier: path, format: step.as, ...(sheet ? { feuille: sheet } : {}) };
+          const allowed = FORMAT_READ_EXTENSIONS[step.as];
+          if (allowed && !allowed.includes(extensionOf(path)))
+            throw new StepFailure(`Le format « ${step.as} » ne lit que les fichiers ${allowed.join(', ')} (fichier « ${path} »)`, step.id);
+          const file = await viaHost(step, () => host.files.read(step.location, path));
+          const bytes = new Uint8Array(Buffer.from(file.base64, 'base64'));
+          const head = { name: file.name, path: file.path, size: file.size };
+          output = await readFormat(step, bytes, head, sheet, file.path);
+          dataInChars += textSize(output);
+          results[step.id] = output;
+          break;
+        }
+        case 'write_file': {
+          const path = asText(resolveValue(step.path, scope));
+          const ext = extensionOf(path);
+          if (!FORMAT_WRITE_EXTENSIONS[step.as].includes(ext))
+            throw new StepFailure(
+              `Le format « ${step.as} » s'écrit dans un fichier ${FORMAT_WRITE_EXTENSIONS[step.as].join(', ')} (fichier « ${path} »)`,
+              step.id,
+            );
+          const value = resolveValue(step.content, scope);
+          const heading = step.heading ? asText(resolveValue(step.heading, scope)) : undefined;
+          const bytes = await writeFormat(step, value, ext, heading);
+          input = { emplacement: step.location, fichier: path, format: step.as, taille: bytes.byteLength };
+          output = await viaHost(step, () => host.files.write(step.location, path, Buffer.from(bytes).toString('base64'), step.if_exists));
+          dataOutChars += textSize(value) + textSize(heading);
+          results[step.id] = output;
+          break;
+        }
+        case 'transform': {
+          const items = resolveValue(step.items, scope);
+          input = { lignes: Array.isArray(items) ? items.length : null, operations: step.operations.length };
+          try {
+            output = transform(items, step.operations, step.as, scope, limits.maxRows);
+          } catch (e) {
+            if (e instanceof TransformError) throw new StepFailure(e.message, step.id);
+            throw e;
+          }
+          results[step.id] = output;
+          break;
+        }
+        case 'move_file': {
+          const path = asText(resolveValue(step.path, scope));
+          const folder = step.folder ? asText(resolveValue(step.folder, scope)) : '';
+          input = { depart: step.from, fichier: path, arrivee: step.to, dossier: folder };
+          output = await viaHost(step, () => host.files.move(step.from, path, step.to, folder, step.if_exists));
+          results[step.id] = output;
+          break;
+        }
+        case 'stop': {
+          const message = step.message ? String(resolveValue(step.message, scope) ?? '') : null;
+          output = { outcome: step.outcome, message };
+          done('success');
+          throw new Stop(step.outcome, message, step.id);
+        }
+        case 'if': {
+          const yes = evaluateCondition(step.condition, scope);
+          output = { branch: yes ? 'then' : 'else' };
+          results[step.id] = output;
+          done('success');
+          for (const s of yes ? step.then : step.else) await runStep(s, scope, iteration);
+          return;
+        }
+        case 'for_each': {
+          const items = resolveValue(step.items, scope);
+          if (items !== null && !Array.isArray(items)) throw new StepFailure("La valeur parcourue n'est pas une liste", step.id);
+          const list = (items ?? []) as unknown[];
+          if (list.length > limits.maxIterations)
+            throw new StepFailure(`Liste trop longue : ${list.length} éléments, ${limits.maxIterations} au plus par boucle`, step.id);
+          input = { elements: list.length };
+          output = { count: list.length };
+          results[step.id] = output;
+          done('success');
+          const rows: Record<string, unknown>[] | null = step.collect ? [] : null;
+          // Les résultats des étapes de la boucle valent pour un passage : une étape sautée (branche d'un « Si »)
+          // ne garde pas le résultat du passage précédent. Après la boucle restent ceux du dernier passage.
+          const own: string[] = [];
+          walk(step.steps, (x) => own.push(x.id));
+          for (let i = 0; i < list.length; i++) {
+            for (const id of own) delete results[id];
+            const inner: Scope = { ...scope, [step.as]: list[i], [`${step.as}_position`]: i + 1 };
+            for (const s of step.steps) await runStep(s, inner, [...iteration, i]);
+            if (rows && step.collect) {
+              if (rows.length >= limits.maxRows) throw new StepFailure(`Trop de lignes récupérées : ${limits.maxRows} au plus`, step.id);
+              rows.push(collectRow(step.collect, list[i], inner, i + 1));
+            }
+          }
+          if (rows) {
+            results[step.id] = { count: list.length, rows };
+            checkSize(step, rows, 'Lignes récupérées');
+          }
+          return;
+        }
+      }
+      done('success');
+    } catch (e) {
+      if (e instanceof Stop) throw e;
+      const failure = e instanceof StepFailure ? e : new StepFailure(e instanceof CalcError ? e.message : (e as Error).message, step.id);
+      // « En cas d'erreur » : l'échec de l'étape elle-même (jamais une limite) devient son résultat, et l'on poursuit.
+      const onError = 'on_error' in step ? step.on_error : undefined;
+      if (onError && failure.stepId === step.id && !failure.fatal) {
+        output = onError.action === 'fallback' && onError.value ? resolveValue(onError.value, scope) : { error: { kind: failure.kind, message: failure.message } };
+        results[step.id] = output;
+        recovered++;
+        done('recovered', failure.message);
+        return;
+      }
+      if (failure.stepId === step.id) done('failure', failure.message);
+      throw failure;
+    }
+  }
+
+  try {
+    for (const s of plan.steps) await runStep(s, root, []);
+    return { status: 'success', message: recoveredText(recovered), outputs, failedStep: null, stepExecutions, connectorCalls, recovered, dataInChars, dataOutChars };
+  } catch (e) {
+    if (e instanceof Stop)
+      return {
+        status: e.outcome,
+        message: e.message ?? (e.outcome === 'success' ? recoveredText(recovered) : null),
+        outputs,
+        failedStep: e.outcome === 'failure' ? e.stepId : null,
+        stepExecutions,
+        connectorCalls,
+        recovered,
+        dataInChars,
+        dataOutChars,
+      };
+    const f = e as StepFailure;
+    return { status: 'failure', message: f.message, outputs, failedStep: f.stepId ?? null, stepExecutions, connectorCalls, recovered, dataInChars, dataOutChars };
+  }
+}
+
+function recoveredText(n: number): string | null {
+  return n ? `Terminé, avec ${n} erreur${n > 1 ? 's' : ''} contournée${n > 1 ? 's' : ''} (« En cas d'erreur : continuer ») : voir les étapes marquées en orange.` : null;
+}
+
+/** Ligne d'un passage de boucle : l'élément (copié, s'il s'agit d'une ligne) puis les colonnes calculées. */
+function collectRow(collect: Collect, item: unknown, scope: Scope, position: number): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  if (collect.item && item !== null && typeof item === 'object' && !Array.isArray(item))
+    for (const [k, v] of Object.entries(item)) setField(row, k, v);
+  else if (collect.item) setField(row, 'valeur', item);
+  for (const [column, value] of Object.entries(collect.columns)) {
+    try {
+      setField(row, column, resolveValue(value, scope));
+    } catch (e) {
+      if (e instanceof CalcError) throw new CalcError(`Passage ${position}, colonne « ${column} » : ${e.message}`);
+      throw e;
+    }
+  }
+  return row;
+}
+
+type ReadStep = Extract<Step, { type: 'read_file' }>;
+type WriteStep = Extract<Step, { type: 'write_file' }>;
+
+/** Contenu d'un fichier lu, selon le format demandé. Les bibliothèques ne sont chargées que si le plan en a besoin. */
+async function readFormat(step: ReadStep, bytes: Uint8Array, head: { name: string; path: string; size: number }, sheet: string | undefined, path: string) {
+  const fail = (m: string): never => {
+    throw new StepFailure(m, step.id);
+  };
+  switch (step.as) {
+    case 'text': {
+      const { text, encoding } = decodeText(bytes);
+      return { ...head, encoding, content: text };
+    }
+    case 'json': {
+      const { text } = decodeText(bytes);
+      try {
+        return { ...head, content: JSON.parse(text) as unknown };
+      } catch {
+        return fail(`Le fichier « ${path} » n'est pas du JSON valide`);
+      }
+    }
+    case 'csv': {
+      const { parseCsv, guessDelimiter } = await import('../formats/csv.ts');
+      const { text, encoding } = decodeText(bytes);
+      const delimiter = step.delimiter ?? guessDelimiter(text);
+      const t = parseCsv(text, { delimiter, header: step.header });
+      return { ...head, encoding, delimiter, columns: t.columns, rowCount: t.rows.length, content: t.rows };
+    }
+    case 'excel': {
+      const { readWorkbook } = await import('../formats/excel.ts');
+      try {
+        const w = readWorkbook(bytes, { sheet, header: step.header });
+        return { ...head, sheet: w.sheet, sheets: w.sheets, columns: w.columns, rowCount: w.rows.length, content: w.rows };
+      } catch (e) {
+        return fail(`Classeur « ${path} » illisible : ${(e as Error).message}`);
+      }
+    }
+    case 'pdf': {
+      const { readPdf } = await import('../formats/pdf.ts');
+      try {
+        const p = await readPdf(bytes);
+        return { ...head, pageCount: p.pageCount, pages: p.pages, content: p.text };
+      } catch (e) {
+        return fail(`PDF « ${path} » illisible : ${(e as Error).message}`);
+      }
+    }
+  }
+}
+
+/** Octets à déposer, selon le format demandé. */
+async function writeFormat(step: WriteStep, value: unknown, ext: string, heading: string | undefined): Promise<Uint8Array> {
+  const fail = (m: string): never => {
+    throw new StepFailure(m, step.id);
+  };
+  switch (step.as) {
+    case 'text':
+      return encodeText(asText(value));
+    case 'json':
+      return encodeText(JSON.stringify(value, null, 2) ?? 'null');
+    case 'csv': {
+      const { toCsv } = await import('../formats/csv.ts');
+      if (!Array.isArray(value)) return fail('Le contenu d’un CSV doit être une liste de lignes');
+      return encodeText(toCsv(value, { delimiter: step.delimiter ?? (ext === '.tsv' ? '\t' : ';') }));
+    }
+    case 'excel': {
+      const { writeWorkbook } = await import('../formats/excel.ts');
+      try {
+        return writeWorkbook(value, ext, { sheet: step.sheet });
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+    }
+    case 'pdf': {
+      const { createPdf } = await import('../formats/pdf.ts');
+      try {
+        return await createPdf(value, { heading, orientation: step.orientation });
+      } catch (e) {
+        return fail(`PDF impossible à produire : ${(e as Error).message}`);
+      }
+    }
+  }
+}

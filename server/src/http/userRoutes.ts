@@ -1,3 +1,4 @@
+import { workflowCard } from '../workflows/assistant.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
@@ -118,9 +119,12 @@ export function userRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- Cartes (types d'outils)
   app.get('/api/cards', async (req) => {
     requireUser(req);
-    return enabledModules().flatMap((m) =>
-      m.manifest.cards.map((c) => ({ ...c, moduleId: m.manifest.id, acceptedFiles: m.manifest.inputs.acceptedFiles, filesRequired: m.manifest.inputs.filesRequired })),
+    const cards: object[] = enabledModules().flatMap((m) =>
+      m.manifest.cards.map((c) => ({ ...c, kind: 'tool', moduleId: m.manifest.id, acceptedFiles: m.manifest.inputs.acceptedFiles, filesRequired: m.manifest.inputs.filesRequired })),
     );
+    // Les workflows (exécutés par la Forge, pas un module générateur) : une carte de plus, s'ils sont ouverts.
+    const workflow = workflowCard();
+    return workflow ? [...cards, workflow] : cards;
   });
 
   // ---------------------------------------------------------------- Sessions de génération

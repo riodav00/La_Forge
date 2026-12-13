@@ -19,6 +19,7 @@ import { contextRoutes } from './contextRoutes.ts';
 import { capabilityAdminRoutes } from './capabilityAdminRoutes.ts';
 import { connectorRoutes } from './connectorRoutes.ts';
 import { userRoutes } from './userRoutes.ts';
+import { workflowRoutes } from './workflowRoutes.ts';
 
 /** Application principale : API + interface (web/dist si construite). */
 export async function buildApp(): Promise<FastifyInstance> {
@@ -44,6 +45,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   adminRoutes(app);
   capabilityAdminRoutes(app);
   connectorRoutes(app);
+  workflowRoutes(app);
 
   const dist = resolve(ROOT, 'web', 'dist');
   if (existsSync(dist)) {

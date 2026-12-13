@@ -28,6 +28,8 @@ export interface CallContext {
   userId: number | null;
   toolId?: string | null;
   sessionId?: string | null;
+  /** Exécution de workflow à l'origine de l'appel (ADR-002). */
+  workflowRunId?: number | null;
   /** Opérations déclarées par l'outil (lues côté serveur). null : test depuis la console d'administration. */
   declared: readonly string[] | null;
   /**
@@ -35,6 +37,33 @@ export interface CallContext {
    * ou connecteur coupé avant son activation. L'état et l'interrupteur général sont alors ignorés ; l'authentification non.
    */
   test?: { connector?: Connector };
+  /** Réglages d'un appel (carte de workflow) : délai et nouvelles tentatives, à la place de ceux du connecteur. */
+  timeoutMs?: number;
+  retries?: number;
+}
+
+/** Bornes des réglages par appel (carte de workflow). */
+export const CALL_TIMEOUT_MS = { min: 1000, max: 60_000 };
+export const CALL_RETRIES_MAX = 3;
+
+/** Panne passagère : une nouvelle tentative a des chances d'aboutir. Un refus (4xx) n'est jamais réessayé. */
+function transient(e: ConnectorError & { httpStatus?: number }): boolean {
+  if (e.code === 'timeout' || e.code === 'network') return true;
+  return e.code === 'upstream' && (e.httpStatus === 429 || (e.httpStatus ?? 0) >= 500);
+}
+
+/** Nature d'un échec, pour les workflows qui continuent malgré l'erreur (steps.<id>.error.kind). */
+export function errorKind(e: unknown): string {
+  if (!(e instanceof ConnectorError)) return 'error';
+  const http = (e as { httpStatus?: number }).httpStatus ?? 0;
+  if (e.code === 'timeout') return 'timeout';
+  if (e.code === 'network') return 'network';
+  if (e.code === 'quota_day') return 'daily_quota';
+  if (e.code === 'quota' || e.code === 'throttle' || http === 429) return 'quota';
+  if (e.code === 'upstream') return http === 404 ? 'not_found' : http >= 500 ? 'unavailable' : 'refused';
+  if (e.code === 'size' || e.code === 'format') return 'invalid_response';
+  if (e.code === 'input') return 'invalid_input';
+  return 'error';
 }
 
 export interface CallResult {
@@ -42,11 +71,13 @@ export interface CallResult {
   status: number;
   durationMs: number;
   bytes: number;
+  /** Essais faits (plus de 1 : le service a été réessayé). */
+  attempts?: number;
 }
 
 // ------------------------------------------------------------------ Entrées
 
-function checkField(name: string, f: InputField, v: unknown): string {
+export function checkField(name: string, f: InputField, v: unknown): string {
   const bad = (why: string) => new ConnectorError(`Paramètre « ${name} » (${f.label}) : ${why}`, 400, 'input');
   let text: string;
   switch (f.type) {
@@ -169,21 +200,60 @@ async function throttle(c: Connector): Promise<void> {
   if (at > now) await new Promise((r) => setTimeout(r, at - now));
 }
 
-function checkQuota(c: Connector, userId: number | null) {
+const countCalls = (c: Connector, userId: number, since: string) =>
+  one<{ n: number }>(`SELECT COUNT(*) AS n FROM connector_calls WHERE user_id = ? AND connector = ? AND at >= datetime('now', ?)`, [userId, c.id, since])!.n;
+
+/** Message du quota journalier épuisé : il dit d'où vient la limite et quoi faire. */
+export function dailyQuotaMessage(c: Pick<Connector, 'name' | 'limits'>): string {
+  return `Quota atteint : le service « ${c.name} » accepte ${c.limits.perUserPerDay} appels par jour et par agent (fiche du connecteur). Réessayez demain, ou demandez à l'administration de relever ce quota.`;
+}
+
+/**
+ * Quotas de l'agent. pace (workflows) : au lieu de refuser, attendre qu'une place se libère dans la minute ;
+ * un traitement par lots est ainsi cadencé au rythme permis. Le quota du jour, lui, n'attend jamais.
+ */
+async function checkQuota(c: Connector, userId: number | null, pace: boolean) {
   if (userId === null) return;
-  const count = (since: string) =>
-    one<{ n: number }>(`SELECT COUNT(*) AS n FROM connector_calls WHERE user_id = ? AND connector = ? AND at >= datetime('now', ?)`, [userId, c.id, since])!.n;
-  if (count('-1 minute') >= c.limits.perUserPerMinute)
-    throw new ConnectorError(`Limite atteinte : ${c.limits.perUserPerMinute} appels par minute au service « ${c.name} ». Patientez un instant.`, 429, 'quota');
-  if (count('-1 day') >= c.limits.perUserPerDay)
-    throw new ConnectorError(`Limite atteinte : ${c.limits.perUserPerDay} appels par jour au service « ${c.name} ».`, 429, 'quota');
+  if (countCalls(c, userId, '-1 day') >= c.limits.perUserPerDay) throw new ConnectorError(dailyQuotaMessage(c), 429, 'quota_day');
+  for (;;) {
+    if (countCalls(c, userId, '-1 minute') < c.limits.perUserPerMinute) return;
+    if (!pace) throw new ConnectorError(`Limite atteinte : ${c.limits.perUserPerMinute} appels par minute au service « ${c.name} ». Patientez un instant.`, 429, 'quota');
+    // Le plus ancien appel de la fenêtre en sort dans (60 s - son âge).
+    const age = one<{ ms: number | null }>(
+      `SELECT (julianday('now') - julianday(MIN(at))) * 86400000 AS ms FROM connector_calls WHERE user_id = ? AND connector = ? AND at >= datetime('now', '-1 minute')`,
+      [userId, c.id],
+    )!.ms;
+    await new Promise((r) => setTimeout(r, Math.min(60_000, Math.max(250, 60_000 - (age ?? 0) + 100))));
+  }
+}
+
+/** Quotas d'un connecteur pour un agent : fixés par la fiche, et consommés sur les dernières 24 h. */
+export interface ConnectorQuota {
+  connector: string;
+  name: string;
+  perUserPerDay: number;
+  perUserPerMinute: number;
+  usedToday: number;
+  remainingToday: number;
+}
+
+export function connectorQuota(c: Connector, userId: number): ConnectorQuota {
+  const usedToday = countCalls(c, userId, '-1 day');
+  return {
+    connector: c.id,
+    name: c.name,
+    perUserPerDay: c.limits.perUserPerDay,
+    perUserPerMinute: c.limits.perUserPerMinute,
+    usedToday,
+    remainingToday: Math.max(0, c.limits.perUserPerDay - usedToday),
+  };
 }
 
 function trace(ctx: CallContext, c: string, op: string, r: { ok: boolean; status?: number; ms?: number; bytes?: number; error?: string }) {
   run(
-    `INSERT INTO connector_calls (user_id, tool_id, session_id, connector, operation, ok, http_status, duration_ms, bytes, error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [ctx.userId, ctx.toolId ?? null, ctx.sessionId ?? null, c, op, r.ok ? 1 : 0, r.status ?? null, r.ms ?? null, r.bytes ?? null, r.error?.slice(0, 200) ?? null],
+    `INSERT INTO connector_calls (user_id, tool_id, session_id, workflow_run_id, connector, operation, ok, http_status, duration_ms, bytes, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [ctx.userId, ctx.toolId ?? null, ctx.sessionId ?? null, ctx.workflowRunId ?? null, c, op, r.ok ? 1 : 0, r.status ?? null, r.ms ?? null, r.bytes ?? null, r.error?.slice(0, 200) ?? null],
   );
 }
 
@@ -235,7 +305,6 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
   const started = Date.now();
   try {
     const values = validateInput(op, rawInput);
-    checkQuota(c, ctx.userId);
     const url = buildUrl(c, op, values);
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'La-Forge/1.0' };
     if (c.auth.type === 'api-key') {
@@ -245,45 +314,81 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
     } else if (c.auth.type === 'bearer') {
       headers.Authorization = `Bearer ${readSecret(c.auth.secret)}`;
     }
-    await throttle(c);
+    const timeoutMs = clamp(ctx.timeoutMs ?? c.timeoutMs, CALL_TIMEOUT_MS.min, CALL_TIMEOUT_MS.max);
+    const attempts = 1 + clamp(ctx.retries ?? c.retry.attempts, 0, CALL_RETRIES_MAX);
 
-    let res: Response;
-    try {
-      res = await fetch(url, { method: op.method, headers, redirect: 'error', signal: AbortSignal.timeout(c.timeoutMs) });
-    } catch (e) {
-      const timeout = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
-      throw new ConnectorError(timeout ? `Le service « ${c.name} » n'a pas répondu à temps.` : `Service « ${c.name} » injoignable.`, 504, timeout ? 'timeout' : 'network');
+    for (let attempt = 1; ; attempt++) {
+      const t0 = Date.now();
+      let retryAfterMs: number | null = null;
+      try {
+        await checkQuota(c, ctx.userId, Boolean(ctx.workflowRunId));
+        await throttle(c);
+        let res: Response;
+        try {
+          res = await fetch(url, { method: op.method, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+        } catch (e) {
+          const timeout = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
+          throw new ConnectorError(
+            timeout ? `Le service « ${c.name} » n'a pas répondu à temps (${Math.round(timeoutMs / 1000)} s).` : `Service « ${c.name} » injoignable.`,
+            504,
+            timeout ? 'timeout' : 'network',
+          );
+        }
+        retryAfterMs = retryAfter(res.headers.get('retry-after'));
+        const body = await readLimited(res, c.maxResponseKb * 1024);
+        let data: unknown = null;
+        try {
+          data = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : null;
+        } catch {
+          if (res.ok) throw new ConnectorError(`Réponse illisible du service « ${c.name} ».`, 502, 'format');
+        }
+        if (!res.ok) {
+          const detail = upstreamMessage(data);
+          const status = res.status === 429 ? 429 : res.status >= 500 ? 502 : 400;
+          throw Object.assign(
+            new ConnectorError(
+              res.status >= 500 ? `Le service « ${c.name} » est indisponible (erreur ${res.status}).` : `Le service « ${c.name} » a refusé la demande${detail ? ` : ${detail}` : ` (erreur ${res.status})`}.`,
+              status,
+              'upstream',
+            ),
+            { httpStatus: res.status },
+          );
+        }
+        const value = op.output.pick ? pickFields(data, op.output.pick) : data;
+        const result = { value, status: res.status, durationMs: Date.now() - started, bytes: body.byteLength, attempts: attempt };
+        trace(ctx, c.id, op.id, { ok: true, status: res.status, ms: Date.now() - t0, bytes: result.bytes });
+        return result;
+      } catch (e) {
+        if (!(e instanceof ConnectorError) || !transient(e) || attempt >= attempts) {
+          // Échec définitif : après plusieurs essais, le message le dit.
+          if (e instanceof ConnectorError && attempt > 1) e.message = `${e.message.replace(/\.$/, '')}, après ${attempt} essais.`;
+          throw e;
+        }
+        // Essai perdu, tracé à part ; puis attente croissante avant le suivant.
+        trace(ctx, c.id, op.id, { ok: false, status: (e as { httpStatus?: number }).httpStatus, ms: Date.now() - t0, error: `${e.code}: ${e.message} (essai ${attempt}, nouvel essai)` });
+        await new Promise((r) => setTimeout(r, Math.min(10_000, retryAfterMs ?? c.retry.backoffMs * 2 ** (attempt - 1))));
+      }
     }
-    const body = await readLimited(res, c.maxResponseKb * 1024);
-    let data: unknown = null;
-    try {
-      data = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : null;
-    } catch {
-      if (res.ok) throw new ConnectorError(`Réponse illisible du service « ${c.name} ».`, 502, 'format');
-    }
-    if (!res.ok) {
-      const detail = upstreamMessage(data);
-      const status = res.status === 429 ? 429 : res.status >= 500 ? 502 : 400;
-      throw Object.assign(
-        new ConnectorError(
-          res.status >= 500 ? `Le service « ${c.name} » est indisponible (erreur ${res.status}).` : `Le service « ${c.name} » a refusé la demande${detail ? ` : ${detail}` : ` (erreur ${res.status})`}.`,
-          status,
-          'upstream',
-        ),
-        { httpStatus: res.status },
-      );
-    }
-    const value = op.output.pick ? pickFields(data, op.output.pick) : data;
-    const result = { value, status: res.status, durationMs: Date.now() - started, bytes: body.byteLength };
-    trace(ctx, c.id, op.id, { ok: true, status: res.status, ms: result.durationMs, bytes: result.bytes });
-    return result;
   } catch (e) {
     const err = e instanceof ConnectorError ? e : new ConnectorError((e as Error).message, 500, 'internal');
     // Les refus de quota ne sont pas comptés : ils ne doivent pas prolonger le blocage.
-    if (err.code !== 'quota' && err.code !== 'throttle')
+    if (err.code !== 'quota' && err.code !== 'quota_day' && err.code !== 'throttle')
       trace(ctx, c.id, op.id, { ok: false, status: (e as { httpStatus?: number }).httpStatus, ms: Date.now() - started, error: `${err.code}: ${err.message}` });
     throw err;
   }
+}
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** En-tête Retry-After (secondes ou date HTTP), en millisecondes. */
+function retryAfter(h: string | null): number | null {
+  if (!h) return null;
+  const s = Number(h);
+  if (Number.isFinite(s)) return Math.max(0, s * 1000);
+  const at = Date.parse(h);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
 }
 
 /** Statistiques des 30 derniers jours, par opération (console d'administration). */

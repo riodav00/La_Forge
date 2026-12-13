@@ -70,6 +70,7 @@ export class GeminiProvider implements LlmProvider {
       text,
       provider: this.id,
       model: this.model,
+      ...(cand?.finishReason === 'MAX_TOKENS' ? { truncated: true } : {}),
       usage: { inputTokens: data.usageMetadata?.promptTokenCount, outputTokens: data.usageMetadata?.candidatesTokenCount },
     };
   }

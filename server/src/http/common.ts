@@ -33,7 +33,15 @@ export function isAdvanced(req: FastifyRequest): boolean {
 export function sendError(reply: FastifyReply, e: unknown) {
   if (e instanceof UserError) return reply.status(e.status).send({ error: e.message });
   const err = e as { statusCode?: number; message?: string; name?: string; issues?: unknown };
-  if (err?.name === 'ZodError') return reply.status(400).send({ error: 'Données invalides', details: err.issues });
+  if (err?.name === 'ZodError') {
+    // Le message nomme les champs refusés et la règle attendue (sinon l'utilisateur ne sait pas quoi corriger).
+    const issues = (err.issues as { path?: (string | number)[]; message?: string }[] | undefined) ?? [];
+    const why = issues
+      .slice(0, 3)
+      .map((i) => `${i.path?.length ? `${i.path.join('.')} : ` : ''}${i.message ?? ''}`)
+      .join(' ; ');
+    return reply.status(400).send({ error: why ? `Données invalides — ${why}` : 'Données invalides', details: err.issues });
+  }
   if (err?.statusCode && err.statusCode < 500) return reply.status(err.statusCode).send({ error: err.message });
   console.error(e);
   return reply.status(500).send({ error: "Une erreur inattendue s'est produite." });

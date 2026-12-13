@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type UsageDashboard } from '../api.ts';
 import { ErrorMsg, formatCo2, formatDate, formatTokens, formatUsd, Spinner, STATUS_LABEL } from '../components.tsx';
+import { sum } from '../usage.tsx';
+import { Podiums } from '../podiums.tsx';
 import { CardIcon, IconLeaf } from '../icons.tsx';
 import { BudgetGauge, dateOnly, DailyBars, last30Days, periodLabel, Tile } from '../usage.tsx';
 
@@ -20,7 +22,14 @@ export function DashboardPage() {
   const runsByDay = new Map(d.runs.daily.map((x) => [x.day, x.n]));
   const days = last30Days();
   const tt = d.toolTotals;
-  const savedPositive = tt.saved.tokens > 0;
+  const wt = d.workflowTotals;
+  const flowRunsByDay = new Map(wt.daily.map((x) => [x.day, x.n]));
+  // Outils et workflows : même logique (fabriqués une fois avec l'IA, puis utilisés sans elle).
+  const avoided = sum([tt.avoided, wt.avoided]);
+  const creation = sum([tt.creation, wt.creation]);
+  const saved = sum([tt.saved, wt.saved]);
+  const savedPositive = saved.tokens > 0;
+  const plural = (n: number, s: string) => `${n} ${s}${n > 1 ? 's' : ''}`;
 
   return (
     <div>
@@ -30,37 +39,49 @@ export function DashboardPage() {
       {/* ------------------------------------------------ Économies */}
       <section className="carte bandeau-economie">
         <div>
-          <div className="libelle"><IconLeaf /> IA évitée grâce à vos outils</div>
+          <div className="libelle"><IconLeaf /> IA évitée grâce à vos outils{wt.count > 0 ? ' et workflows' : ''}</div>
           <div className="montants">
             <div>
-              <div className="montant positif">{tt.avoided.costUsd !== null ? formatUsd(tt.avoided.costUsd) : `${formatTokens(tt.avoided.tokens)} Tokens`}</div>
-              <div className="unite">{tt.avoided.costUsd !== null ? 'économisés' : 'évités'}</div>
+              <div className="montant positif">{avoided.costUsd !== null ? formatUsd(avoided.costUsd) : `${formatTokens(avoided.tokens)} Tokens`}</div>
+              <div className="unite">{avoided.costUsd !== null ? 'économisés' : 'évités'}</div>
             </div>
             <div>
-              <div className="montant positif">{formatCo2(tt.avoided.co2g)}</div>
+              <div className="montant positif">{formatCo2(avoided.co2g)}</div>
               <div className="unite">de CO2e évités</div>
             </div>
           </div>
-          <span className="mesure">{formatTokens(tt.avoided.tokens)} Tokens non consommés</span>
+          <span className="mesure">{formatTokens(avoided.tokens)} Tokens non consommés</span>
         </div>
         <div>
           <p style={{ marginTop: 0 }}>
-            {tt.uses} utilisation{tt.uses > 1 ? 's' : ''} de vos {tt.count} outil{tt.count > 1 ? 's' : ''}, sans appel à l'IA. Les traiter une à une avec l'IA aurait
-            demandé environ <strong>{formatTokens(tt.avoided.tokens)} Tokens</strong>.
+            {[
+              (tt.count > 0 || wt.count === 0) && `${plural(tt.uses, 'utilisation')} de vos ${plural(tt.count, 'outil')}`,
+              wt.count > 0 && `${plural(wt.runs, 'exécution')} de vos ${plural(wt.count, 'workflow')}`,
+            ]
+              .filter(Boolean)
+              .join(' et ')}
+            , sans appel à l'IA. Les traiter une à une avec
+            l'IA aurait demandé environ <strong>{formatTokens(avoided.tokens)} Tokens</strong>.
           </p>
           <dl className="bilan-net">
-            <div><dt>Investissement de fabrication</dt><dd>{formatTokens(tt.creation.tokens)} Tokens · {formatUsd(tt.creation.costUsd)}</dd></div>
+            <div><dt>Investissement de fabrication</dt><dd>{formatTokens(creation.tokens)} Tokens · {formatUsd(creation.costUsd)}</dd></div>
             <div>
               <dt>Bilan net</dt>
               <dd className={savedPositive ? 'positif' : ''}>
-                {tt.saved.costUsd !== null ? formatUsd(tt.saved.costUsd) : `${formatTokens(tt.saved.tokens)} Tokens`}
-                {' · '}{tt.profitable}/{tt.count} outil{tt.count > 1 ? 's' : ''} rentabilisé{tt.profitable > 1 ? 's' : ''}
+                {saved.costUsd !== null ? formatUsd(saved.costUsd) : `${formatTokens(saved.tokens)} Tokens`}
+                {(tt.count > 0 || wt.count === 0) && <>{' · '}{tt.profitable}/{plural(tt.count, 'outil')} rentabilisé{tt.profitable > 1 ? 's' : ''}</>}
+                {wt.count > 0 && <>{' · '}{wt.profitable}/{plural(wt.count, 'workflow')} rentabilisé{wt.profitable > 1 ? 's' : ''}</>}
               </dd>
             </div>
           </dl>
-          <p className="aide" style={{ marginBottom: 0 }}>Chaque nouvelle utilisation augmente l'économie : un outil est fabriqué une fois, puis réutilisé gratuitement.</p>
+          <p className="aide" style={{ marginBottom: 0 }}>
+            Chaque nouvelle utilisation ou exécution augmente l'économie : un outil ou un workflow est fabriqué une fois, puis réutilisé sans IA.
+          </p>
         </div>
       </section>
+
+      {/* ------------------------------------------------ Podiums */}
+      <Podiums podiums={d.podiums} />
 
       {/* ------------------------------------------------ Budget et consommation */}
       <h2>Consommation de l'IA</h2>
@@ -86,6 +107,9 @@ export function DashboardPage() {
           label="Dont demandes non publiées"
           detail={`${formatTokens(d.unpublished.tokens)} Tokens (essais, abandons)`}
         />
+        {d.workflowDesign.calls > 0 && (
+          <Tile value={formatUsd(d.workflowDesign.costUsd)} label="Dont conception de workflows" detail={`${formatTokens(d.workflowDesign.tokens)} Tokens · ${d.workflowDesign.calls} appels`} />
+        )}
       </div>
       <div className="deux-colonnes" style={{ marginTop: 16 }}>
         <div className="carte">
@@ -101,11 +125,12 @@ export function DashboardPage() {
         </div>
         <div className="carte">
           <DailyBars
-            title="Utilisations d’outils par jour (30 jours)"
+            title={wt.count > 0 ? 'Utilisations d’outils et exécutions de workflows par jour (30 jours)' : 'Utilisations d’outils par jour (30 jours)'}
             unit="utilisations"
             points={days.map((day) => {
               const n = runsByDay.get(day) ?? 0;
-              return { day, value: n, label: `${n} utilisation${n > 1 ? 's' : ''}` };
+              const r = flowRunsByDay.get(day) ?? 0;
+              return { day, value: n + r, label: `${plural(n, 'utilisation')}${r ? ` · ${plural(r, 'exécution')}` : ''}` };
             })}
           />
         </div>
@@ -152,6 +177,52 @@ export function DashboardPage() {
         </div>
       )}
 
+      {/* ------------------------------------------------ Mes workflows */}
+      {wt.count > 0 && (
+        <>
+          <h2>Mes workflows ({wt.count})</h2>
+          <div className="carte tableau">
+            <table>
+              <thead>
+                <tr>
+                  <th>Workflow</th>
+                  <th className="nombre">Conception</th>
+                  <th className="nombre">Exécutions réelles</th>
+                  <th className="nombre">IA évitée</th>
+                  <th className="nombre">Bilan net</th>
+                  <th className="nombre">CO2e évité</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.workflows.map((w) => {
+                  const u = w.usage;
+                  return (
+                    <tr key={w.id}>
+                      <td>
+                        <Link to={`/workflows/${w.id}`} className="lien-outil"><CardIcon id="workflow" /> {w.name}</Link>
+                        {w.archived && <span className="badge archived"> archivé</span>}
+                      </td>
+                      <td className="nombre">{formatTokens(u.creation.tokens)}<div className="aide">{formatUsd(u.creation.costUsd)}</div></td>
+                      <td className="nombre">{u.runs}<div className="aide">{u.simulations} simulation{u.simulations > 1 ? 's' : ''}</div></td>
+                      <td className="nombre">{u.runs ? <>{formatTokens(u.avoided.tokens)}<div className="aide">{formatUsd(u.avoided.costUsd)}</div></> : '–'}</td>
+                      <td className={`nombre ${u.saved && u.saved.tokens > 0 ? 'positif' : ''}`}>
+                        {u.saved ? (
+                          <>
+                            {u.saved.costUsd !== null ? formatUsd(u.saved.costUsd) : `${formatTokens(u.saved.tokens)} Tokens`}
+                            <div className="aide">{u.saved.tokens > 0 ? 'rentabilisé' : `rentable à ${u.breakEvenRuns} exéc.`}</div>
+                          </>
+                        ) : '–'}
+                      </td>
+                      <td className="nombre">{u.runs ? formatCo2(u.avoided.co2g) : '–'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
       {/* ------------------------------------------------ Mes utilisations */}
       <h2>Mes utilisations d'outils</h2>
       <div className="deux-colonnes">
@@ -186,7 +257,9 @@ export function DashboardPage() {
 
       <p className="aide note" style={{ marginTop: 24 }}>
         Méthode : les Tokens et le coût proviennent du service d'IA (LiteLLM) quand il les fournit, sinon ils sont estimés. Une utilisation d'outil
-        représente l'équivalent d'une génération (× {d.settings.perUseFactor}). CO2e : {d.settings.co2InputGPer1k} g par millier de Tokens envoyés,{' '}
+        représente l'équivalent d'une génération (× {d.settings.perUseFactor}). Une exécution réelle réussie de workflow représente ce qu'une IA
+        aurait dû lire (le plan et les données lues) et produire (les fichiers déposés), à 4 caractères par Token (× {d.settings.perRunFactor}) ; la
+        conception d'un workflow (son assistant) est son coût de fabrication. CO2e : {d.settings.co2InputGPer1k} g par millier de Tokens envoyés,{' '}
         {d.settings.co2OutputGPer1k} g par millier de Tokens produits — ordre de grandeur, réglable par l'administrateur.
       </p>
     </div>

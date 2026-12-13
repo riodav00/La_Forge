@@ -105,6 +105,17 @@ const ConnectorSchema = z
     /** Skills autorisés à utiliser ce connecteur (absent : tous ceux qui ouvrent l'accès « connector »). */
     skills: z.array(z.string()).optional(),
     timeoutMs: z.number().int().min(1000).max(60_000).default(10_000),
+    /**
+     * Nouvelles tentatives après un délai dépassé, une coupure réseau, un service saturé (429) ou en erreur (5xx) ;
+     * jamais après un refus (4xx). L'attente double à chaque essai (respecte Retry-After, 10 s au plus).
+     */
+    retry: z
+      .object({
+        attempts: z.number().int().min(0).max(3).default(1),
+        backoffMs: z.number().int().min(100).max(10_000).default(1000),
+      })
+      .strict()
+      .default({}),
     maxResponseKb: z.number().int().min(1).max(10_240).default(1024),
     limits: z
       .object({

@@ -1,0 +1,39 @@
+id: workflow-enrichissement
+name: Compléter un fichier avec un connecteur
+module: workflows
+description: Workflows qui complètent chaque ligne d'un fichier (adresse, entreprise, coordonnées…) en interrogeant un connecteur de la Forge, puis déposent le fichier complété.
+
+scope: |
+  Pour : lire un fichier (Excel, CSV), interroger pour chaque ligne une opération de connecteur du catalogue (Annuaire des
+  entreprises, géocodage…), ajouter des colonnes au fichier, signaler les lignes non trouvées ou en erreur, déposer le
+  fichier complété.
+  Pas pour : interroger une API absente du catalogue, écrire dans une application, dépasser les quotas des connecteurs.
+
+instructions: |
+  - Pour compléter chaque ligne : for_each sur les lignes lues, l'étape connector dans la boucle, et "collect" avec
+    "item": true et les colonnes ajoutées (ex. "Adresse complète": steps.geo.features.0.properties.label). Puis
+    write_file excel avec content = steps.<boucle>.rows.
+  - Un appel par ligne ne doit pas faire échouer tout le fichier : mets "on_error": { "action": "continue" } sur l'étape
+    connector dans la boucle, et une colonne « Statut » (de sorte "cases") qui lit steps.<id>.error (kind "timeout" :
+    « service trop lent, à relancer » ; sinon le message). Garde l'arrêt (pas de on_error) quand la suite n'a pas de sens
+    sans le résultat.
+  - Service lent : "timeout_s" plus long (20 à 30) et "retries" 2 sur l'étape connector, plutôt qu'une boucle de reprise.
+  - Valeur de secours : calcul if_empty (première valeur non vide) ; choix selon des conditions : valeur "cases".
+    N'empile PAS des étapes if + set pour cela ; une étape "if" ne sert qu'à décider s'il faut appeler un connecteur.
+  - Les résultats d'une étape dans une boucle valent pour le passage en cours : une étape sautée par un "if" est vide,
+    elle ne garde pas la valeur de la ligne précédente. Inutile de remettre des variables à zéro à chaque ligne.
+  - Nettoie la valeur envoyée au service (trim, replace des parenthèses ou guillemets) quand il refuse certains caractères.
+  - QUOTAS : chaque connecteur a un quota d'appels par jour et par agent, et un rythme par minute (donnés avec le
+    catalogue). Une exécution s'arrête quand le quota du jour est atteint, et ses appels sont cadencés au rythme permis.
+    Si le fichier risque de dépasser le quota du jour, dis-le dans les hypothèses du scénario (ex. « 500 appels par jour :
+    au-delà de 500 lignes, relancer le lendemain sur la suite ») et propose de traiter une partie du fichier (filtre,
+    limite de lignes avec transform "limit").
+  - Limites ("limits" du plan) : estime le nombre d'appels (lignes × appels par ligne), mets "connector_calls" un peu
+    au-dessus, jamais au-dessus du quota du jour du connecteur ; "timeout_min" au moins appels ÷ rythme par minute, avec
+    de la marge pour les délais du service ; "iterations" un peu au-dessus du nombre de lignes attendu. Explique ces
+    choix en une hypothèse. Si des exécutions passées existent, ajuste d'après leur durée et leurs appels réels.
+
+examples:
+  - title: Compléter chaque adresse avec le géocodage (utilise l’opération et les champs de réponse du catalogue fourni)
+    request: Dans entreprises.xlsx, compléter chaque adresse avec le géocodage (adresse complète, code postal, commune) et déposer un classeur complété à côté.
+    file: examples/geocodage.json

@@ -196,13 +196,13 @@ export function ProgressPanel({ log, offset, fallback, onStop }: { log: Progress
 }
 
 /** Journal replié, attaché au message de résultat. */
-function LogSummary({ log }: { log: ProgressStep[] }) {
+export function LogSummary({ log, work = 'fabrication' }: { log: ProgressStep[]; /** Ce que les essais produisent (« fabrication », « construction »). */ work?: string }) {
   const end = Math.max(...log.map((st) => st.endedAt ?? st.startedAt));
   const attempts = new Set(log.map((st) => st.group).filter(Boolean)).size;
   return (
     <details className="carte bloc-bulle journal-replie">
       <summary>
-        {attempts ? 'Détail de la fabrication' : "Détail de l'analyse"} <span className="aide">· {formatDuration(end - log[0].startedAt)}{attempts > 1 ? ` · ${attempts} essais` : ''}</span>
+        {attempts ? `Détail de la ${work}` : "Détail de l'analyse"} <span className="aide">· {formatDuration(end - log[0].startedAt)}{attempts > 1 ? ` · ${attempts} essais` : ''}</span>
       </summary>
       <StepList log={log} />
     </details>

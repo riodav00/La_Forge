@@ -3,7 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type Card, type ConversationSession } from '../api.ts';
 import { ErrorMsg, Spinner } from '../components.tsx';
 import { Composer, History, useScrollToBottom } from '../chat.tsx';
-import { CardIcon, IconLock, Logo } from '../icons.tsx';
+import { CardIcon, IconLock, IconPlus, Logo } from '../icons.tsx';
+import { emptyPlan } from './workflows/model.ts';
+import { ImportWorkflowButton } from './workflows/WorkflowActions.tsx';
 
 export function NewToolPage() {
   const [params] = useSearchParams();
@@ -49,8 +51,32 @@ export function NewToolPage() {
     addFiles(e.dataTransfer.files);
   };
 
+  const isWorkflow = card?.kind === 'workflow';
+
+  /** Workflow : l'assistant crée le workflow et poursuit la conversation dans son éditeur. */
+  const startWorkflow = async (blank: boolean) => {
+    setSending(true);
+    setError(null);
+    try {
+      let r: { id: string };
+      if (blank) r = await api<{ id: string }>('/api/workflows', { body: { plan: emptyPlan() } });
+      else {
+        // Même envoi que pour un outil : la demande et ses fichiers d'exemple.
+        const form = new FormData();
+        form.append('message', description);
+        for (const f of files) form.append('files', f, f.name);
+        r = await api<{ id: string }>('/api/workflows/assistant', { form });
+      }
+      navigate(`/workflows/${r.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setSending(false);
+    }
+  };
+
   const submit = async () => {
     if (!card) return;
+    if (isWorkflow) return startWorkflow(false);
     if (card.filesRequired && !files.length) {
       setError("Joignez au moins un fichier d'exemple.");
       return;
@@ -80,7 +106,7 @@ export function NewToolPage() {
         <h1>{mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter un outil' : 'Créer un outil'}</h1>
         <p className="sous-titre">Choisissez le type d'outil, puis décrivez votre besoin comme à un collègue : la Forge fabrique l'outil, le contrôle et vous le fait essayer.</p>
         <div className="grille">
-          {cards.filter((c) => !c.hidden).map((c) => (
+          {cards.filter((c) => !c.hidden && (!baseToolId || c.kind !== 'workflow')).map((c) => (
             <button key={c.id} className="carte carte-choix" onClick={() => setCard(c)}>
               <div className="icone"><CardIcon id={c.id} icon={c.icon} /></div>
               <h3>{c.title}</h3>
@@ -91,8 +117,9 @@ export function NewToolPage() {
       </div>
     );
 
-  const greeting =
-    mode === 'version'
+  const greeting = isWorkflow
+    ? 'Bonjour ! Quel traitement voulez-vous automatiser ? Dites-moi de quels fichiers ou de quelles données partir, ce qu’il faut en faire, et où déposer le résultat. Joignez si possible un exemple de fichier à traiter : je verrai ses vraies colonnes. Je vous propose un scénario à valider, puis les cartes du workflow, que vous testerez en simulation.'
+    : mode === 'version'
       ? 'Que souhaitez-vous changer dans cet outil ? Je repars de la version actuelle et je garde tout le reste. Vous pouvez aussi me poser une question sur son fonctionnement (un calcul, une règle…) : je vous réponds sans rien modifier.'
       : mode === 'duplicate'
         ? 'Je pars d\'une copie de cet outil. Que faut-il adapter ?'
@@ -108,7 +135,7 @@ export function NewToolPage() {
       <div className="chat-entete">
         <CardIcon id={card.id} icon={card.icon} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h1>{mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter' : 'Nouvel outil'}</h1>
+          <h1>{isWorkflow ? 'Nouveau workflow' : mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter' : 'Nouvel outil'}</h1>
           <div className="aide">{card.title}</div>
         </div>
         {!baseToolId && <button className="btn secondaire petit" onClick={() => setCard(null)}>Changer de type</button>}
@@ -131,6 +158,15 @@ export function NewToolPage() {
                 </div>
               </div>
             )}
+            {isWorkflow && (
+              <div className="actions-wf">
+                <span className="aide">Ou bien :</span>
+                <button type="button" className="btn secondaire petit" disabled={sending} onClick={() => void startWorkflow(true)}>
+                  <IconPlus /> Partir d’une page blanche
+                </button>
+                <ImportWorkflowButton onError={setError} small />
+              </div>
+            )}
             {card.acceptedFiles.length > 0 && (
               <p className="aide note-bulle">
                 <IconLock /> Selon le modèle choisi dans vos préférences, vos fichiers sont transmis à l'IA ou seulement résumés (structure et quelques
@@ -149,7 +185,13 @@ export function NewToolPage() {
         onSend={submit}
         sending={sending}
         minLength={5}
-        placeholder={mode === 'version' ? 'Décrivez la modification souhaitée…' : 'Par exemple : fusionne les fichiers en dédoublonnant les factures…'}
+        placeholder={
+          isWorkflow
+            ? 'Par exemple : chaque mois, prendre les CSV de ventes du dossier partagé, faire le total par client dans un Excel, puis archiver les CSV.'
+            : mode === 'version'
+              ? 'Décrivez la modification souhaitée…'
+              : 'Par exemple : fusionne les fichiers en dédoublonnant les factures…'
+        }
         files={card.acceptedFiles.length ? files : undefined}
         onFiles={card.acceptedFiles.length ? addFiles : undefined}
         onRemoveFile={(i) => setFiles(files.filter((_, j) => j !== i))}

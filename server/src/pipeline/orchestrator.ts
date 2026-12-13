@@ -40,6 +40,7 @@ import { canEdit, canView, getTool } from '../catalog/access.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest } from './prompts.ts';
 import { isTable, profileFile, type FileProfile } from './profile.ts';
 import { prepareFiles, profileOnly, type SharedFiles } from './sharing.ts';
+import { closeStep, estimate, openStep, plural, type ProgressStep, type StepOptions } from './progress.ts';
 
 export class UserError extends Error {
   constructor(
@@ -214,17 +215,7 @@ function progress(id: string, text: string) {
 
 // ------------------------------------------------------------------ Journal d'avancement
 
-export interface ProgressStep {
-  label: string;
-  state: 'running' | 'done' | 'failed' | 'warning' | 'skipped';
-  startedAt: number;
-  endedAt?: number;
-  /** Durée habituelle de l'étape (moyenne des derniers appels au même modèle). */
-  estimateMs?: number;
-  /** Regroupement (« Essai 2 ») et commentaires affichés sous l'étape. */
-  group?: string;
-  details?: string[];
-}
+export type { ProgressStep } from './progress.ts';
 
 function readLog(id: string): ProgressStep[] {
   return json.parse<ProgressStep[]>(one<{ progress_log: string | null }>('SELECT progress_log FROM gen_sessions WHERE id = ?', [id])?.progress_log, []);
@@ -241,35 +232,16 @@ function resetLog(id: string) {
 }
 
 /** Ouvre une étape (et clôt celle en cours). */
-function startStep(id: string, label: string, opts: { estimateMs?: number; group?: string; details?: string[] } = {}) {
-  const log = readLog(id);
-  const now = Date.now();
-  for (const st of log) if (st.state === 'running') Object.assign(st, { state: 'done', endedAt: now });
-  log.push({ label, state: 'running', startedAt: now, ...opts });
-  writeLog(id, log);
+function startStep(id: string, label: string, opts: StepOptions = {}) {
+  writeLog(id, openStep(readLog(id), label, opts));
   progress(id, `${label}…`);
 }
 
 /** Clôt l'étape en cours, avec d'éventuels commentaires. */
 function endStep(id: string, state: ProgressStep['state'] = 'done', details?: string[]) {
   const log = readLog(id);
-  const st = [...log].reverse().find((x) => x.state === 'running');
-  if (!st) return;
-  st.state = state;
-  st.endedAt = Date.now();
-  if (details?.length) st.details = [...(st.details ?? []), ...details];
-  writeLog(id, log);
-}
-
-/** Durée moyenne des 10 derniers appels réussis pour cet usage et ce modèle. */
-function estimate(purpose: string, model: string | undefined): number | undefined {
-  if (!model) return undefined;
-  const r = one<{ avg: number | null; n: number }>(
-    `SELECT AVG(duration_ms) AS avg, COUNT(*) AS n FROM (
-       SELECT duration_ms FROM llm_calls WHERE purpose = ? AND model = ? AND ok = 1 ORDER BY id DESC LIMIT 10)`,
-    [purpose, model],
-  );
-  return r?.avg && r.n >= 1 ? Math.round(r.avg) : undefined;
+  if (!log.some((x) => x.state === 'running')) return;
+  writeLog(id, closeStep(log, state, details));
 }
 
 function failureLines(results: CheckResult[]): string[] {
@@ -287,10 +259,6 @@ function codeFailureLines(results: CheckResult[]): string[] {
       const more = r.findings.length > 1 ? ` (et ${r.findings.length - 1} autre${r.findings.length > 2 ? 's' : ''})` : '';
       return f ? `${r.title} : ${f.message}${f.location ? `, ${f.location}` : ''}${more}` : r.title;
     });
-}
-
-function plural(n: number, word: string) {
-  return `${n} ${word}${n > 1 ? 's' : ''}`;
 }
 
 function samplesDir(id: string) {

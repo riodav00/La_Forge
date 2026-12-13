@@ -1,0 +1,35 @@
+id: workflow-fichiers
+name: Traiter des fichiers (lire, calculer, déposer, archiver)
+module: workflows
+description: Workflows qui lisent des fichiers CSV, Excel, JSON, texte ou PDF dans des dossiers ouverts par l'administration, les traitent et déposent le résultat.
+
+# Cadre présenté à l'IA pour choisir ce savoir-faire et analyser la demande
+scope: |
+  Pour : lister des fichiers dans un emplacement, les lire (CSV, Excel, JSON, texte, PDF), filtrer, calculer, regrouper,
+  trier, renommer des colonnes, produire un classeur Excel, un CSV ou un PDF, archiver les fichiers traités.
+  Pas pour : compléter chaque ligne avec une API (voir « Compléter un fichier avec un connecteur »), supprimer ou écraser
+  un fichier, envoyer un courriel, écrire dans une application.
+
+# Savoir-faire donné à l'IA (analyse et construction). La liste des étapes, calculs et connecteurs est fournie par la Forge.
+instructions: |
+  - Les données tabulaires restent des LISTES DE LIGNES du début à la fin : lecture csv/excel → transform → write_file
+    "excel" (ou "csv"/"pdf") avec content = une référence à la liste.
+  - N'assemble JAMAIS un fichier à la main en concaténant du texte (concat, set qui accumule des « ; » ou des retours à
+    la ligne) : un séparateur présent dans une donnée décalerait les colonnes.
+  - Calculs, filtres, regroupements et renommages sur une liste : une étape transform, pas une boucle.
+  - Un for_each ne sert qu'à répéter des étapes par fichier (lire, traiter, déposer, archiver) ou par ligne quand il faut
+    appeler un connecteur.
+  - Préfère le format Excel en sortie quand l'agent manipule des tableaux, sauf demande contraire.
+  - Valeur de secours : calcul if_empty (première valeur non vide) ; choix selon des conditions : valeur "cases".
+    N'empile PAS des étapes if + set pour cela.
+  - Lire, déposer ou déplacer un fichier peut échouer (fichier verrouillé, illisible) : quand un fichier en erreur ne doit
+    pas bloquer les autres, mets "on_error": { "action": "continue" } sur l'étape et note l'erreur dans le résultat.
+  - Archive les fichiers traités (move_file) seulement après avoir déposé le résultat.
+  - Limites ("limits" du plan) : propose-les d'après le traitement, sous les plafonds de la Forge. Un traitement de
+    quelques fichiers : "timeout_min" 5 et "iterations" un peu au-dessus du nombre de fichiers attendu. Dis-le dans les
+    hypothèses du scénario ; si des exécutions passées existent, ajuste d'après leur durée réelle (environ le double).
+
+examples:
+  - title: Total par client de chaque fichier de ventes, puis archivage
+    request: Pour chaque CSV de ventes de l'emplacement Entrée, calculer le total par client, déposer un classeur Excel dans Sortie, puis archiver le CSV.
+    file: examples/totaux-ventes.json

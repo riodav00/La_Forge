@@ -65,7 +65,7 @@ export function providerInfo(): { provider: string; type: string; model: string;
 }
 
 /** Appel journalisé (table llm_calls : Tokens, coût), avec une nouvelle tentative si l'erreur est transitoire. */
-export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?: string, userId?: number): Promise<LlmResponse> {
+export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?: string, userId?: number, workflowId?: string): Promise<LlmResponse> {
   const textChars = req.system.length + req.messages.reduce((n, m) => n + m.content.length, 0);
   const promptChars = textChars + (req.attachments ?? []).reduce((n, a) => n + a.data.length, 0);
   // Demande manifestement trop longue pour le modèle (limite publiée par le fournisseur) : on ne l'envoie pas.
@@ -74,7 +74,7 @@ export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?
   const limit = caps?.maxInputTokens;
   const estimated = Math.ceil(textChars / 4);
   if (caps?.pricing) saveModelPrice(provider.model, caps.pricing);
-  const base = { sessionId, userId, purpose: req.purpose, provider, promptChars, estimatedInput: estimated, pricing: caps?.pricing };
+  const base = { sessionId, userId, workflowId, purpose: req.purpose, provider, promptChars, estimatedInput: estimated, pricing: caps?.pricing };
   if (limit && estimated > limit) {
     const e = new LlmContextError(`Demande estimée à ${estimated} tokens, limite du modèle : ${limit}`, estimated, limit);
     log({ ...base, ms: 0, ok: false, error: e.message });
@@ -101,6 +101,8 @@ interface LogEntry {
   sessionId?: string;
   /** Utilisateur, pour un appel hors demande de fabrication (ex. assistant des connecteurs de la console). */
   userId?: number;
+  /** Workflow dont l'assistant a fait l'appel (coût de fabrication du workflow). */
+  workflowId?: string;
   purpose: string;
   provider: LlmProvider;
   promptChars: number;
@@ -132,10 +134,11 @@ function log(l: LogEntry) {
     clearBudgetCache();
   }
   run(
-    `INSERT INTO llm_calls (session_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd)
-     VALUES (?, COALESCE(?, (SELECT user_id FROM gen_sessions WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd)
+     VALUES (?, ?, COALESCE(?, (SELECT user_id FROM gen_sessions WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       l.sessionId ?? null,
+      l.workflowId ?? null,
       l.userId ?? null,
       l.sessionId ?? null,
       l.purpose,

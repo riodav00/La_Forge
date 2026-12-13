@@ -18,7 +18,7 @@ import {
   setConnectorStatus,
   type ConnectorsDoc,
 } from '../src/core/connectors.ts';
-import { getDb, one, run } from '../src/core/db.ts';
+import { all, getDb, one, run } from '../src/core/db.ts';
 import { currentDependencies, sha256 } from '../src/core/dependencies.ts';
 import { currentPolicy, resolveRules } from '../src/core/policy.ts';
 import { loadSkillFromDisk } from '../src/core/skills.ts';
@@ -180,10 +180,46 @@ describe('passerelle', () => {
 
     fetchMock.mockResolvedValueOnce(json({ erreur: '3 caractères minimum' }, 400));
     await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/a refusé la demande : 3 caractères minimum/);
+    // Sans nouvelle tentative (retries: 0) : l'échec est relayé tel quel.
     fetchMock.mockResolvedValueOnce(json({}, 503));
-    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/indisponible \(erreur 503\)/);
+    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH], retries: 0 })).rejects.toThrow(/indisponible \(erreur 503\)/);
     fetchMock.mockRejectedValueOnce(Object.assign(new Error('t'), { name: 'TimeoutError' }));
-    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/pas répondu à temps/);
+    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH], retries: 0 })).rejects.toThrow(/pas répondu à temps \(10 s\)/);
+  });
+
+  it('réessaie une panne passagère (délai, 5xx, 429), jamais un refus, avec le délai et les essais demandés', async () => {
+    catalog((d) => (d.connectors[0].retry = { attempts: 2, backoffMs: 100 }));
+    const ctx = { userId: alice.id, declared: [SEARCH] };
+    // Délai dépassé, puis 503, puis réponse : 3 essais, les deux premiers tracés à part.
+    fetchMock
+      .mockRejectedValueOnce(Object.assign(new Error('t'), { name: 'TimeoutError' }))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json(API_ANSWER));
+    const r = await callOperation(SEARCH, { q: 'la poste' }, ctx);
+    expect(r).toMatchObject({ value: API_ANSWER, attempts: 3 });
+    const traces = all<{ ok: number; error: string | null }>('SELECT ok, error FROM connector_calls ORDER BY id');
+    expect(traces.map((t) => t.ok)).toEqual([0, 0, 1]);
+    expect(traces[0].error).toMatch(/^timeout: .*\(essai 1, nouvel essai\)$/);
+
+    // Un refus (4xx) n'est jamais réessayé.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json({ erreur: 'Failed parsing query' }, 400));
+    await expect(callOperation(SEARCH, { q: 'abc' }, ctx)).rejects.toThrow(/Failed parsing query/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Toujours en échec : le message dit combien d'essais ; le réglage de l'appel remplace celui du connecteur.
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => json({}, 502));
+    await expect(callOperation(SEARCH, { q: 'abc' }, { ...ctx, retries: 1 })).rejects.toThrow(/indisponible \(erreur 502\), après 2 essais\.$/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (_u, init) => {
+      await new Promise((resolve, reject) => init!.signal!.addEventListener('abort', () => reject(Object.assign(new Error('t'), { name: 'TimeoutError' }))));
+      return json({});
+    });
+    const t0 = Date.now();
+    await expect(callOperation(SEARCH, { q: 'abc' }, { ...ctx, retries: 0, timeoutMs: 1000 })).rejects.toThrow(/pas répondu à temps \(1 s\)/);
+    expect(Date.now() - t0).toBeLessThan(3000);
   });
 
   it('la DSI peut restreindre la réponse d\'une opération (output.pick)', async () => {

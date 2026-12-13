@@ -43,3 +43,26 @@ capabilities:
 secrets:
   provider: env
   keyVaultUrl: null       # ex. https://forge-secrets.vault.azure.net
+
+# Workflows (ADR-002, voir docs/WORKFLOWS.md) : conçus dans la Forge, exécutés à la demande de l'agent
+# dans un processus séparé du serveur. Planification et exécution sur Rundeck : étapes suivantes.
+workflows:               # valeurs de départ : l'administration les règle ensuite dans la console (onglet « Workflows », versionné)
+  enabled: true           # interrupteur général : coupé, aucun workflow ne s'exécute
+  maxSteps: 100           # étapes au plus dans un plan
+  maxDepth: 4             # imbrication maximale (boucles, conditions)
+  concurrentPerUser: 2    # exécutions simultanées par agent
+  concurrentTotal: 6      # exécutions simultanées pour toute la Forge
+  previewKb: 8            # aperçu conservé par étape (entrée, sortie) pour l'affichage du déroulé
+  retentionDays: 90       # conservation de l'historique des exécutions
+  files:                  # dossiers ouverts aux workflows : console, onglet « Dossiers des workflows »
+    maxReadMb: 20         # taille maximale d'un fichier lu
+    maxWriteMb: 20        # taille maximale d'un fichier déposé
+    maxListEntries: 1000  # fichiers au plus dans une liste (au-delà : préciser un motif ou un sous-dossier)
+  limits:                 # plafonds : chaque workflow peut se donner des limites plus basses (plan.limits)
+    timeoutMs: 900000     # durée maximale d'une exécution (15 min)
+    memoryMb: 256         # mémoire du processus d'exécution
+    maxIterations: 1000   # éléments au plus par boucle
+    maxStepExecutions: 20000
+    maxConnectorCalls: 1000  # au plus, aussi, ce qui reste du quota journalier de chaque connecteur appelé
+    maxValueKb: 512       # taille maximale d'une valeur retenue ou affichée
+    maxRows: 100000       # lignes au plus dans une liste traitée (étape « Traiter »)

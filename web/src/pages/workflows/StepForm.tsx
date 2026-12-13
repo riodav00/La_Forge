@@ -1,0 +1,748 @@
+import { createContext, useContext, useId } from 'react';
+import { FolderBinding, type Binding, type RootOption } from './PlanSettings.tsx';
+import { IconPlus, IconX } from '../../icons.tsx';
+import { ConditionInput, ValueInput, type ValueCtx } from './ValueInput.tsx';
+import {
+  AGGREGATE_LABEL,
+  FORMAT_LABEL,
+  OPERATION_LABEL,
+  RECOVERABLE,
+  lit,
+  ref,
+  type Aggregate,
+  type OnError,
+  type Catalog,
+  type FileFormat,
+  type Location,
+  type Operation,
+  type Plan,
+  type Step,
+  type StepOf,
+  type Value,
+} from './model.ts';
+
+interface FormProps<T extends Step> {
+  step: T;
+  plan: Plan;
+  catalog: Catalog;
+  ctx: ValueCtx;
+  /** Contexte des opérations d'un traitement (la ligne en cours est connue). */
+  rowCtx?: ValueCtx;
+  /** Colonnes connues de la liste traitée (exécution passée). */
+  columns?: string[];
+  /** Boucle : références visibles à la fin d'un passage (colonnes récupérées). */
+  loopEndCtx?: ValueCtx;
+  onChange: (s: Step) => void;
+}
+
+const Field = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
+  <div className="champ">
+    <span>{label}</span>
+    {children}
+    {hint && <span className="indication aide">{hint}</span>}
+  </div>
+);
+
+/** Dossiers réels : de quoi relier, depuis une carte, l'emplacement choisi à un dossier ouvert par l'administration. */
+export interface Places {
+  workflowId: string;
+  bindings: Binding[];
+  roots: RootOption[];
+  /** Emplacements enregistrés (seuls ceux-là peuvent être reliés). */
+  saved: string[];
+  onBound: () => void;
+  /** Ouvre l'onglet Réglages (créer, renommer un emplacement). */
+  openSettings?: () => void;
+}
+export const PlacesContext = createContext<Places | null>(null);
+
+function LocationSelect({ plan, value, onChange, need }: { plan: Plan; value: string; onChange: (id: string) => void; need: 'read' | 'write' | 'read_write' }) {
+  const places = useContext(PlacesContext);
+  const fits = (l: Location) => (need === 'read' ? l.access !== 'write' : need === 'write' ? l.access !== 'read' : l.access === 'read_write');
+  const location = plan.locations.find((l) => l.id === value);
+  return (
+    <>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {!location && <option value={value}>{value} (non déclaré)</option>}
+        {plan.locations.map((l) => (
+          <option key={l.id} value={l.id} disabled={!fits(l)}>
+            {l.label}{fits(l) ? '' : ' (droits insuffisants)'}
+          </option>
+        ))}
+      </select>
+      {location && places && (
+        places.saved.includes(location.id) ? (
+          <FolderBinding
+            key={location.id}
+            location={location}
+            binding={places.bindings.find((b) => b.location.id === location.id) ?? null}
+            roots={places.roots}
+            workflowId={places.workflowId}
+            onBound={places.onBound}
+          />
+        ) : (
+          <span className="aide">Enregistrez le workflow pour relier cet emplacement à un dossier.</span>
+        )
+      )}
+      {places?.openSettings && (
+        <button type="button" className="btn lien petit lien-reglages" onClick={places.openSettings}>
+          Créer ou renommer un emplacement (Réglages)
+        </button>
+      )}
+    </>
+  );
+}
+
+const READ_FORMATS: FileFormat[] = ['text', 'json', 'csv', 'excel', 'pdf'];
+
+/** Formulaire du volet latéral pour l'étape choisie. */
+export function StepForm(p: FormProps<Step>) {
+  const { step, onChange, ctx } = p;
+  const common = (
+    <Field label="Titre de la carte" hint={`Identifiant : ${step.id} (sert dans les références steps.${step.id}…)`}>
+      <input type="text" value={step.title ?? ''} maxLength={120} placeholder="(titre automatique)" onChange={(e) => onChange({ ...step, title: e.target.value || undefined })} />
+    </Field>
+  );
+  let body: React.ReactNode = null;
+  switch (step.type) {
+    case 'connector':
+      body = <ConnectorForm {...(p as FormProps<StepOf<'connector'>>)} />;
+      break;
+    case 'for_each':
+      body = (
+        <>
+          <Field label="Liste parcourue" hint="Une référence vers une liste : fichiers listés, lignes lues, résultats d’un connecteur…">
+            <ValueInput value={step.items} onChange={(items) => onChange({ ...step, items })} ctx={ctx} kinds={['ref', 'calc']} />
+          </Field>
+          <Field label="Nom de l’élément" hint={`Dans la boucle : ${step.as}, ${step.as}.champ, ${step.as}_position`}>
+            <input type="text" value={step.as} pattern="[a-z][a-z0-9_]{0,31}" onChange={(e) => onChange({ ...step, as: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32) || 'element' })} />
+          </Field>
+          <label className="interrupteur">
+            <input
+              type="checkbox"
+              checked={Boolean(step.collect)}
+              onChange={(e) => onChange({ ...step, collect: e.target.checked ? { item: true, columns: {} } : undefined })}
+            />{' '}
+            Récupérer une ligne par passage
+          </label>
+          {step.collect && (
+            <div className="bloc-reglage">
+              <label className="interrupteur">
+                <input type="checkbox" checked={step.collect.item} onChange={(e) => onChange({ ...step, collect: { ...step.collect!, item: e.target.checked } })} /> Partir de l’élément parcouru (ses colonnes sont gardées)
+              </label>
+              <Field
+                label="Colonnes ajoutées"
+                hint={`Calculées à la fin de chaque passage : elles peuvent utiliser « ${step.as} » et les résultats des étapes de la boucle. Résultat : steps.${step.id}.rows, à déposer dans un Excel ou à traiter.`}
+              >
+                <PairsInput
+                  values={step.collect.columns}
+                  onChange={(columns) => onChange({ ...step, collect: { ...step.collect!, columns } })}
+                  ctx={p.loopEndCtx ?? ctx}
+                  columns
+                />
+              </Field>
+            </div>
+          )}
+        </>
+      );
+      break;
+    case 'if':
+      body = (
+        <Field label="Condition" hint="Les étapes « oui » s’exécutent si elle est remplie, les étapes « non » sinon.">
+          <ConditionInput value={step.condition} onChange={(condition) => onChange({ ...step, condition })} ctx={ctx} />
+        </Field>
+      );
+      break;
+    case 'set':
+      body = (
+        <Field label="Valeurs retenues" hint="Lisibles ensuite par vars.nom ; une nouvelle valeur remplace l’ancienne.">
+          <PairsInput values={step.values} onChange={(values) => onChange({ ...step, values })} ctx={ctx} />
+        </Field>
+      );
+      break;
+    case 'output':
+      body = (
+        <>
+          <Field label="Libellé">
+            <input type="text" value={step.label} maxLength={120} onChange={(e) => onChange({ ...step, label: e.target.value || 'Résultat' })} />
+          </Field>
+          <Field label="Valeur affichée">
+            <ValueInput value={step.value} onChange={(value) => onChange({ ...step, value })} ctx={ctx} multiline />
+          </Field>
+        </>
+      );
+      break;
+    case 'stop':
+      body = (
+        <>
+          <Field label="Issue">
+            <select value={step.outcome} onChange={(e) => onChange({ ...step, outcome: e.target.value as 'success' | 'failure' })}>
+              <option value="success">Arrêter en succès</option>
+              <option value="failure">Arrêter en échec</option>
+            </select>
+          </Field>
+          <Field label="Message (facultatif)">
+            <ValueInput value={step.message} onChange={(message) => onChange({ ...step, message })} ctx={ctx} />
+          </Field>
+        </>
+      );
+      break;
+    case 'list_files':
+      body = (
+        <>
+          <Field label="Emplacement">
+            <LocationSelect plan={p.plan} value={step.location} need="read" onChange={(location) => onChange({ ...step, location })} />
+          </Field>
+          <Field label="Motif" hint="« * » et « ? », plusieurs motifs séparés par « ; » (ex. *.csv;*.xlsx). Vide : tous les fichiers.">
+            <input type="text" value={step.pattern ?? ''} onChange={(e) => onChange({ ...step, pattern: e.target.value.replace(/[\\/]/g, '') || undefined })} />
+          </Field>
+          <Field label="Sous-dossier (facultatif)">
+            <ValueInput value={step.folder} onChange={(folder) => onChange({ ...step, folder })} ctx={ctx} />
+          </Field>
+          <label className="interrupteur">
+            <input type="checkbox" checked={step.recursive} onChange={(e) => onChange({ ...step, recursive: e.target.checked })} /> Inclure les sous-dossiers
+          </label>
+        </>
+      );
+      break;
+    case 'read_file':
+      body = (
+        <>
+          <Field label="Emplacement">
+            <LocationSelect plan={p.plan} value={step.location} need="read" onChange={(location) => onChange({ ...step, location })} />
+          </Field>
+          <Field label="Fichier" hint="Chemin dans l’emplacement ; dans une boucle sur des fichiers listés : la référence element.path.">
+            <ValueInput value={step.path} onChange={(path) => onChange({ ...step, path })} ctx={ctx} />
+          </Field>
+          <Field label="Format">
+            <select value={step.as} onChange={(e) => onChange({ ...step, as: e.target.value as FileFormat, delimiter: undefined, sheet: undefined, header: true })}>
+              {READ_FORMATS.map((f) => <option key={f} value={f}>{FORMAT_LABEL[f]}</option>)}
+            </select>
+          </Field>
+          {step.as === 'csv' && (
+            <Field label="Séparateur">
+              <select value={step.delimiter ?? ''} onChange={(e) => onChange({ ...step, delimiter: e.target.value || undefined })}>
+                <option value="">Deviné</option>
+                <option value=";">Point-virgule</option>
+                <option value=",">Virgule</option>
+                <option value={'\t'}>Tabulation</option>
+                <option value="|">Barre verticale</option>
+              </select>
+            </Field>
+          )}
+          {step.as === 'excel' && (
+            <Field label="Feuille (facultatif)" hint="Vide : la première feuille.">
+              <ValueInput value={step.sheet} onChange={(sheet) => onChange({ ...step, sheet })} ctx={ctx} />
+            </Field>
+          )}
+          {(step.as === 'csv' || step.as === 'excel') && (
+            <label className="interrupteur">
+              <input type="checkbox" checked={step.header} onChange={(e) => onChange({ ...step, header: e.target.checked })} /> La première ligne donne les noms de colonnes
+            </label>
+          )}
+          <p className="aide">
+            Résultat : steps.{step.id}.content
+            {step.as === 'csv' || step.as === 'excel' ? ' (la liste des lignes), .columns, .rowCount' : step.as === 'pdf' ? ' (le texte), .pages, .pageCount' : ''}, .name, .path.
+          </p>
+        </>
+      );
+      break;
+    case 'write_file':
+      body = <WriteForm {...(p as FormProps<StepOf<'write_file'>>)} />;
+      break;
+    case 'move_file':
+      body = (
+        <>
+          <Field label="Depuis l’emplacement" hint="Il doit être en lecture et écriture.">
+            <LocationSelect plan={p.plan} value={step.from} need="read_write" onChange={(from) => onChange({ ...step, from })} />
+          </Field>
+          <Field label="Fichier">
+            <ValueInput value={step.path} onChange={(path) => onChange({ ...step, path })} ctx={ctx} />
+          </Field>
+          <Field label="Vers l’emplacement">
+            <LocationSelect plan={p.plan} value={step.to} need="write" onChange={(to) => onChange({ ...step, to })} />
+          </Field>
+          <Field label="Sous-dossier d’arrivée (facultatif)">
+            <ValueInput value={step.folder} onChange={(folder) => onChange({ ...step, folder })} ctx={ctx} />
+          </Field>
+          <IfExistsField value={step.if_exists} onChange={(if_exists) => onChange({ ...step, if_exists })} />
+        </>
+      );
+      break;
+    case 'transform':
+      body = <TransformForm {...(p as FormProps<StepOf<'transform'>>)} />;
+      break;
+  }
+  return (
+    <div className="formulaire-etape">
+      {common}
+      {body}
+      {step.type === 'connector' && <CallSettings step={step} catalog={p.catalog} onChange={onChange} />}
+      {RECOVERABLE.includes(step.type) && <OnErrorField step={step as RecoverableStep} ctx={ctx} onChange={onChange} />}
+    </div>
+  );
+}
+
+type RecoverableStep = Extract<Step, { on_error?: OnError }>;
+
+/** Délai de réponse et nouvelles tentatives : par défaut ceux du connecteur, réglables pour cette carte. */
+function CallSettings({ step, catalog, onChange }: { step: StepOf<'connector'>; catalog: Catalog; onChange: (s: Step) => void }) {
+  const op = catalog.operations.find((o) => o.ref === step.operation);
+  const num = (raw: string, min: number, max: number) => (raw === '' ? undefined : Math.min(max, Math.max(min, Math.round(Number(raw)))));
+  return (
+    <div className="bloc-reglage">
+      <Field label="Délai de réponse (secondes)" hint={`Vide : réglage du connecteur${op?.timeoutS ? ` (${op.timeoutS} s)` : ''}. De 1 à 60 s.`}>
+        <input type="number" min={1} max={60} value={step.timeout_s ?? ''} placeholder={op?.timeoutS ? String(op.timeoutS) : ''} onChange={(e) => onChange({ ...step, timeout_s: num(e.target.value, 1, 60) })} />
+      </Field>
+      <Field
+        label="Nouvelles tentatives"
+        hint={`Si le service ne répond pas à temps ou est momentanément indisponible ; jamais pour un refus. Vide : réglage du connecteur${op?.retries !== undefined ? ` (${op.retries})` : ''}.`}
+      >
+        <input type="number" min={0} max={3} value={step.retries ?? ''} placeholder={op?.retries !== undefined ? String(op.retries) : ''} onChange={(e) => onChange({ ...step, retries: num(e.target.value, 0, 3) })} />
+      </Field>
+    </div>
+  );
+}
+
+/** En cas d'erreur : arrêter (par défaut), continuer, ou continuer avec une valeur de repli. */
+function OnErrorField({ step, ctx, onChange }: { step: RecoverableStep; ctx: ValueCtx; onChange: (s: Step) => void }) {
+  const mode = step.on_error?.action ?? 'stop';
+  return (
+    <div className="bloc-reglage">
+      <Field
+        label="En cas d’erreur"
+        hint={
+          mode === 'continue'
+            ? `Le workflow poursuit ; steps.${step.id}.error.message et steps.${step.id}.error.kind (timeout, network, refused…) décrivent l’erreur, sinon steps.${step.id}.error est vide.`
+            : mode === 'fallback'
+              ? `Le workflow poursuit, et le résultat de l’étape devient la valeur ci-dessous.`
+              : 'Le workflow s’arrête en échec. Les limites d’exécution arrêtent toujours le workflow.'
+        }
+      >
+        <select
+          value={mode}
+          onChange={(e) => {
+            const v = e.target.value;
+            const { on_error: _drop, ...rest } = step;
+            onChange(v === 'stop' ? (rest as Step) : ({ ...rest, on_error: v === 'fallback' ? { action: 'fallback', value: step.on_error?.value ?? lit('') } : { action: 'continue' } } as Step));
+          }}
+        >
+          <option value="stop">Arrêter le workflow</option>
+          <option value="continue">Continuer (l’erreur est notée dans le résultat)</option>
+          <option value="fallback">Continuer avec une valeur de repli</option>
+        </select>
+      </Field>
+      {mode === 'fallback' && (
+        <Field label="Valeur de repli">
+          <ValueInput value={step.on_error?.value} onChange={(value) => onChange({ ...step, on_error: { action: 'fallback', value } } as Step)} ctx={ctx} />
+        </Field>
+      )}
+    </div>
+  );
+}
+
+function IfExistsField({ value, onChange }: { value: 'fail' | 'rename'; onChange: (v: 'fail' | 'rename') => void }) {
+  return (
+    <Field label="Si un fichier porte déjà ce nom" hint="Jamais d’écrasement.">
+      <select value={value} onChange={(e) => onChange(e.target.value as 'fail' | 'rename')}>
+        <option value="rename">Nouveau nom (« rapport (2).csv »)</option>
+        <option value="fail">Échec de l’étape</option>
+      </select>
+    </Field>
+  );
+}
+
+function ConnectorForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'connector'>>) {
+  const op = catalog.operations.find((o) => o.ref === step.operation);
+  const connectors = [...new Set(catalog.operations.map((o) => o.connector))];
+  return (
+    <>
+      <Field label="Opération">
+        <select value={step.operation} onChange={(e) => onChange({ ...step, operation: e.target.value, input: {} })}>
+          {!op && <option value={step.operation}>{step.operation} (absente du catalogue)</option>}
+          {connectors.map((c) => (
+            <optgroup key={c} label={c}>
+              {catalog.operations.filter((o) => o.connector === c).map((o) => (
+                <option key={o.ref} value={o.ref} disabled={!o.available}>
+                  {o.label}{o.available ? '' : ` — ${o.reason ?? 'indisponible'}`}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        {op?.description && <span className="indication aide">{op.description}</span>}
+      </Field>
+      {op &&
+        Object.entries(op.input).map(([name, f]) => (
+          <Field key={name} label={`${f.label}${f.required ? ' *' : ''}`}>
+            <ValueInput
+              value={step.input[name]}
+              field={f}
+              ctx={ctx}
+              onChange={(v) => {
+                const input = { ...step.input };
+                if (v.kind === 'literal' && (v.value === null || v.value === '')) delete input[name];
+                else input[name] = v;
+                onChange({ ...step, input });
+              }}
+            />
+          </Field>
+        ))}
+      {op && op.fields.length > 0 && <p className="aide">Champs du résultat : {op.fields.map((f) => `steps.${step.id}.${f}`).join(', ')}</p>}
+    </>
+  );
+}
+
+function WriteForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'write_file'>>) {
+  const formats = catalog.formats;
+  const setFormat = (as: FileFormat) => {
+    const exts = formats.find((f) => f.format === as)?.write ?? [];
+    let path = step.path;
+    // Nom fixe : son extension suit le format choisi.
+    if (path.kind === 'literal' && typeof path.value === 'string' && exts.length && !exts.some((e) => (path as { value: string }).value.toLowerCase().endsWith(e)))
+      path = lit(`${path.value.replace(/\.[^./\\]*$/, '') || 'resultat'}${exts[0]}`);
+    onChange({ ...step, as, path, delimiter: undefined, sheet: undefined, heading: undefined, orientation: undefined });
+  };
+  const hint: Record<FileFormat, string> = {
+    text: 'Un texte (texte à trous, ou résultat d’une étape).',
+    json: 'Une valeur quelconque, écrite en JSON lisible.',
+    csv: 'Une liste de lignes (résultat d’un traitement, lignes lues…). Écrit pour Excel : « ; », décimales à virgule.',
+    excel: 'Une liste de lignes (une feuille).',
+    pdf: 'Un texte, une liste de lignes (tableau), ou un document { title, blocks }.',
+  };
+  return (
+    <>
+      <Field label="Emplacement">
+        <LocationSelect plan={plan} value={step.location} need="write" onChange={(location) => onChange({ ...step, location })} />
+      </Field>
+      <Field label="Format">
+        <select value={step.as} onChange={(e) => setFormat(e.target.value as FileFormat)}>
+          {formats.map((f) => <option key={f.format} value={f.format}>{FORMAT_LABEL[f.format]} ({f.write.join(' ')})</option>)}
+        </select>
+      </Field>
+      <Field label="Nom du fichier" hint="Fixe, ou texte à trous : synthese-{{steps.lecture_1.name}}.xlsx">
+        <ValueInput value={step.path} onChange={(path) => onChange({ ...step, path })} ctx={ctx} kinds={['literal', 'template', 'ref', 'calc']} />
+      </Field>
+      <Field label="Contenu" hint={hint[step.as]}>
+        <ValueInput value={step.content} onChange={(content) => onChange({ ...step, content })} ctx={ctx} multiline={step.as === 'text'} />
+      </Field>
+      {step.as === 'csv' && (
+        <Field label="Séparateur">
+          <select value={step.delimiter ?? ''} onChange={(e) => onChange({ ...step, delimiter: e.target.value || undefined })}>
+            <option value="">Point-virgule (Excel en France)</option>
+            <option value=",">Virgule</option>
+            <option value={'\t'}>Tabulation</option>
+            <option value="|">Barre verticale</option>
+          </select>
+        </Field>
+      )}
+      {step.as === 'excel' && (
+        <Field label="Nom de la feuille (facultatif)">
+          <input type="text" maxLength={31} value={step.sheet ?? ''} onChange={(e) => onChange({ ...step, sheet: e.target.value || undefined })} />
+        </Field>
+      )}
+      {step.as === 'pdf' && (
+        <>
+          <Field label="Titre du document (facultatif)">
+            <ValueInput value={step.heading} onChange={(heading) => onChange({ ...step, heading })} ctx={ctx} />
+          </Field>
+          <Field label="Orientation">
+            <select value={step.orientation ?? 'portrait'} onChange={(e) => onChange({ ...step, orientation: e.target.value === 'landscape' ? 'landscape' : undefined })}>
+              <option value="portrait">Portrait</option>
+              <option value="landscape">Paysage</option>
+            </select>
+          </Field>
+        </>
+      )}
+      <IfExistsField value={step.if_exists} onChange={(if_exists) => onChange({ ...step, if_exists })} />
+    </>
+  );
+}
+
+/**
+ * Paires nom → valeur. columns : noms de colonnes en texte libre (« Adresse complète »), liste vide permise ;
+ * sinon noms techniques (valeurs retenues : minuscules, chiffres, _).
+ */
+function PairsInput({ values, onChange, ctx, columns = false }: { values: Record<string, Value>; onChange: (v: Record<string, Value>) => void; ctx: ValueCtx; columns?: boolean }) {
+  const entries = Object.entries(values);
+  const RESERVED = ['__proto__', 'constructor', 'prototype'];
+  const rename = (from: string, to: string) => {
+    const clean = columns ? to.trim().slice(0, 64) : to.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32);
+    if (!clean || (!columns && !/^[a-z]/.test(clean)) || RESERVED.includes(clean) || (clean !== from && clean in values)) return;
+    onChange(Object.fromEntries(entries.map(([k, v]) => [k === from ? clean : k, v])));
+  };
+  return (
+    <div className="paires">
+      {entries.map(([k, v]) => (
+        <div className="paire paire-valeur" key={k}>
+          <input type="text" className="mono" defaultValue={k} onBlur={(e) => rename(k, e.target.value)} aria-label="Nom" />
+          <ValueInput value={v} onChange={(x) => onChange({ ...values, [k]: x })} ctx={ctx} />
+          {(columns || entries.length > 1) && (
+            <button type="button" className="btn lien" title="Retirer" onClick={() => onChange(Object.fromEntries(entries.filter(([x]) => x !== k)))}>
+              <IconX />
+            </button>
+          )}
+        </div>
+      ))}
+      <button
+        type="button"
+        className="btn lien"
+        onClick={() => {
+          let i = entries.length + 1;
+          const base = columns ? 'Colonne ' : 'valeur_';
+          while (`${base}${i}` in values) i++;
+          onChange({ ...values, [`${base}${i}`]: lit('') });
+        }}
+      >
+        <IconPlus /> {columns ? 'colonne' : 'valeur'}
+      </button>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Traitement
+
+const NEW_OP: Record<Operation['op'], (as: string, cols: string[]) => Operation> = {
+  filter: (as) => ({ op: 'filter', condition: { match: 'all', rules: [{ left: ref(as), op: 'not_empty' }] } }),
+  compute: (as) => ({ op: 'compute', column: 'Nouvelle colonne', value: ref(as) }),
+  select: (_a, c) => ({ op: 'select', columns: c.slice(0, 1).length ? c.slice(0, 1) : ['Colonne'] }),
+  remove: (_a, c) => ({ op: 'remove', columns: c.slice(0, 1).length ? c.slice(0, 1) : ['Colonne'] }),
+  rename: (_a, c) => ({ op: 'rename', columns: [{ from: c[0] ?? 'Colonne', to: 'Nouveau nom' }] }),
+  sort: (_a, c) => ({ op: 'sort', by: [{ column: c[0] ?? 'Colonne', order: 'asc' }] }),
+  group: (_a, c) => ({ op: 'group', by: c.slice(0, 1), aggregates: [{ fn: 'count', as: 'Nombre' }] }),
+  distinct: () => ({ op: 'distinct', columns: [] }),
+  limit: () => ({ op: 'limit', count: 10, offset: 0 }),
+};
+
+/** Colonnes connues avant chaque opération : celles de la liste, puis celles que les opérations créent. */
+function columnsBefore(initial: string[], ops: Operation[], index: number): string[] {
+  let cols = [...initial];
+  for (const o of ops.slice(0, index)) {
+    if (o.op === 'compute' && !cols.includes(o.column)) cols.push(o.column);
+    if (o.op === 'select') cols = [...o.columns];
+    if (o.op === 'remove') cols = cols.filter((c) => !o.columns.includes(c));
+    if (o.op === 'rename') cols = cols.map((c) => o.columns.find((r) => r.from === c)?.to ?? c);
+    if (o.op === 'group') cols = [...o.by, ...o.aggregates.map((a) => a.as)];
+  }
+  return cols;
+}
+
+function ColumnsInput({ value, onChange, listId }: { value: string[]; onChange: (v: string[]) => void; listId: string }) {
+  return (
+    <div className="colonnes">
+      {value.map((c, i) => (
+        <span className="colonne" key={i}>
+          <input type="text" list={listId} value={c} onChange={(e) => onChange(value.map((x, j) => (j === i ? e.target.value : x)))} />
+          {value.length > 1 && (
+            <button type="button" className="btn lien" title="Retirer" onClick={() => onChange(value.filter((_, j) => j !== i))}>
+              <IconX />
+            </button>
+          )}
+        </span>
+      ))}
+      <button type="button" className="btn lien" onClick={() => onChange([...value, ''])}>
+        <IconPlus />
+      </button>
+    </div>
+  );
+}
+
+function TransformForm({ step, ctx, rowCtx, columns = [], onChange, catalog }: FormProps<StepOf<'transform'>>) {
+  const listId = useId();
+  const setOp = (i: number, o: Operation) => onChange({ ...step, operations: step.operations.map((x, j) => (j === i ? o : x)) });
+  const moveOp = (i: number, d: -1 | 1) => {
+    const ops = [...step.operations];
+    const j = i + d;
+    if (j < 0 || j >= ops.length) return;
+    [ops[i], ops[j]] = [ops[j], ops[i]];
+    onChange({ ...step, operations: ops });
+  };
+  const rc = rowCtx ?? ctx;
+  return (
+    <>
+      <Field label="Liste traitée" hint="Une liste de lignes : steps.lecture.content (CSV, Excel), résultats d’un connecteur, fichiers listés…">
+        <ValueInput value={step.items} onChange={(items) => onChange({ ...step, items })} ctx={ctx} kinds={['ref', 'calc']} />
+      </Field>
+      <Field label="Nom de la ligne en cours" hint={`Dans les opérations : ${step.as}.Colonne (espaces et accents permis : ${step.as}.Montant HT)`}>
+        <input type="text" value={step.as} onChange={(e) => onChange({ ...step, as: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32) || 'ligne' })} />
+      </Field>
+      <div className="operations">
+        {step.operations.map((o, i) => {
+          const cols = columnsBefore(columns, step.operations, i);
+          const colList = `${listId}-${i}`;
+          return (
+            <div className="operation" key={i}>
+              <datalist id={colList}>{cols.map((c) => <option key={c} value={c} />)}</datalist>
+              <div className="operation-entete">
+                <span className="numero">{i + 1}</span>
+                <select value={o.op} onChange={(e) => setOp(i, NEW_OP[e.target.value as Operation['op']](step.as, cols))}>
+                  {(Object.keys(OPERATION_LABEL) as Operation['op'][]).map((k) => <option key={k} value={k}>{OPERATION_LABEL[k]}</option>)}
+                </select>
+                <span className="espace" />
+                <button type="button" className="btn lien" title="Monter" disabled={i === 0} onClick={() => moveOp(i, -1)}>↑</button>
+                <button type="button" className="btn lien" title="Descendre" disabled={i === step.operations.length - 1} onClick={() => moveOp(i, 1)}>↓</button>
+                {step.operations.length > 1 && (
+                  <button type="button" className="btn lien" title="Retirer l’opération" onClick={() => onChange({ ...step, operations: step.operations.filter((_, j) => j !== i) })}>
+                    <IconX />
+                  </button>
+                )}
+              </div>
+              {o.op === 'filter' && <ConditionInput value={o.condition} onChange={(condition) => setOp(i, { ...o, condition })} ctx={rc} />}
+              {o.op === 'compute' && (
+                <>
+                  <Field label="Colonne">
+                    <input type="text" list={colList} value={o.column} onChange={(e) => setOp(i, { ...o, column: e.target.value })} />
+                  </Field>
+                  <label className="interrupteur">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(o.cases)}
+                      onChange={(e) =>
+                        setOp(
+                          i,
+                          e.target.checked
+                            ? { op: 'compute', column: o.column, cases: [{ condition: { match: 'all', rules: [{ left: ref(step.as), op: 'not_empty' }] }, value: lit('') }], otherwise: lit('') }
+                            : { op: 'compute', column: o.column, value: lit('') },
+                        )
+                      }
+                    />{' '}
+                    Selon des cas (si… alors…)
+                  </label>
+                  {o.value && <ValueInput value={o.value} onChange={(value) => setOp(i, { ...o, value })} ctx={rc} />}
+                  {o.cases?.map((c, k) => (
+                    <div className="cas" key={k}>
+                      <span className="aide">Si</span>
+                      <ConditionInput value={c.condition} onChange={(condition) => setOp(i, { ...o, cases: o.cases!.map((x, j) => (j === k ? { ...x, condition } : x)) })} ctx={rc} />
+                      <span className="aide">alors</span>
+                      <ValueInput value={c.value} onChange={(value) => setOp(i, { ...o, cases: o.cases!.map((x, j) => (j === k ? { ...x, value } : x)) })} ctx={rc} />
+                      {o.cases!.length > 1 && (
+                        <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, cases: o.cases!.filter((_, j) => j !== k) })}>
+                          <IconX /> retirer ce cas
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {o.cases && (
+                    <>
+                      <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, cases: [...o.cases!, { condition: o.cases![0].condition, value: lit('') }] })}>
+                        <IconPlus /> cas
+                      </button>
+                      <div className="cas">
+                        <span className="aide">Sinon</span>
+                        <ValueInput value={o.otherwise} onChange={(otherwise) => setOp(i, { ...o, otherwise })} ctx={rc} />
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+              {(o.op === 'select' || o.op === 'remove') && <ColumnsInput value={o.columns} onChange={(columns) => setOp(i, { ...o, columns })} listId={colList} />}
+              {o.op === 'distinct' && (
+                <>
+                  <span className="aide">Une seule ligne par valeur de (aucune colonne : lignes identiques) :</span>
+                  {o.columns.length ? (
+                    <ColumnsInput value={o.columns} onChange={(columns) => setOp(i, { ...o, columns })} listId={colList} />
+                  ) : (
+                    <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, columns: [cols[0] ?? ''] })}>
+                      <IconPlus /> colonne
+                    </button>
+                  )}
+                </>
+              )}
+              {o.op === 'rename' &&
+                o.columns.map((r, k) => (
+                  <div className="paire" key={k}>
+                    <input type="text" list={colList} value={r.from} onChange={(e) => setOp(i, { ...o, columns: o.columns.map((x, j) => (j === k ? { ...x, from: e.target.value } : x)) })} />
+                    <span>→</span>
+                    <input type="text" value={r.to} onChange={(e) => setOp(i, { ...o, columns: o.columns.map((x, j) => (j === k ? { ...x, to: e.target.value } : x)) })} />
+                    <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, columns: o.columns.length > 1 ? o.columns.filter((_, j) => j !== k) : o.columns })}>
+                      <IconX />
+                    </button>
+                  </div>
+                ))}
+              {o.op === 'rename' && (
+                <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, columns: [...o.columns, { from: cols[0] ?? '', to: '' }] })}>
+                  <IconPlus /> colonne
+                </button>
+              )}
+              {o.op === 'sort' && (
+                <>
+                  {o.by.map((b, k) => (
+                    <div className="paire" key={k}>
+                      <input type="text" list={colList} value={b.column} onChange={(e) => setOp(i, { ...o, by: o.by.map((x, j) => (j === k ? { ...x, column: e.target.value } : x)) })} />
+                      <select value={b.order} onChange={(e) => setOp(i, { ...o, by: o.by.map((x, j) => (j === k ? { ...x, order: e.target.value as 'asc' | 'desc' } : x)) })}>
+                        <option value="asc">croissant</option>
+                        <option value="desc">décroissant</option>
+                      </select>
+                      {o.by.length > 1 && (
+                        <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, by: o.by.filter((_, j) => j !== k) })}>
+                          <IconX />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {o.by.length < 5 && (
+                    <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, by: [...o.by, { column: cols[0] ?? '', order: 'asc' }] })}>
+                      <IconPlus /> puis par
+                    </button>
+                  )}
+                </>
+              )}
+              {o.op === 'group' && (
+                <>
+                  <span className="aide">Regrouper par (aucune colonne : résumer toute la liste) :</span>
+                  {o.by.length ? (
+                    <ColumnsInput value={o.by} onChange={(by) => setOp(i, { ...o, by })} listId={colList} />
+                  ) : (
+                    <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, by: [cols[0] ?? ''] })}>
+                      <IconPlus /> colonne
+                    </button>
+                  )}
+                  <span className="aide">Calculs par groupe :</span>
+                  {o.aggregates.map((a, k) => (
+                    <div className="paire" key={k}>
+                      <select
+                        value={a.fn}
+                        onChange={(e) => setOp(i, { ...o, aggregates: o.aggregates.map((x, j) => (j === k ? { ...x, fn: e.target.value as Aggregate } : x)) })}
+                      >
+                        {catalog.aggregates.map((f) => <option key={f} value={f}>{AGGREGATE_LABEL[f]}</option>)}
+                      </select>
+                      <input
+                        type="text"
+                        list={colList}
+                        placeholder={a.fn === 'count' ? '(toutes les lignes)' : 'colonne'}
+                        value={a.column ?? ''}
+                        onChange={(e) => setOp(i, { ...o, aggregates: o.aggregates.map((x, j) => (j === k ? { ...x, column: e.target.value || undefined } : x)) })}
+                      />
+                      <span>→</span>
+                      <input type="text" value={a.as} onChange={(e) => setOp(i, { ...o, aggregates: o.aggregates.map((x, j) => (j === k ? { ...x, as: e.target.value } : x)) })} />
+                      <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, aggregates: o.aggregates.filter((_, j) => j !== k) })}>
+                        <IconX />
+                      </button>
+                    </div>
+                  ))}
+                  <button type="button" className="btn lien" onClick={() => setOp(i, { ...o, aggregates: [...o.aggregates, { fn: 'sum', column: cols[1] ?? cols[0], as: 'Total' }] })}>
+                    <IconPlus /> calcul
+                  </button>
+                </>
+              )}
+              {o.op === 'limit' && (
+                <div className="paire">
+                  <span className="aide">Sauter</span>
+                  <input type="number" min={0} value={o.offset} onChange={(e) => setOp(i, { ...o, offset: Math.max(0, Math.trunc(Number(e.target.value) || 0)) })} />
+                  <span className="aide">puis garder</span>
+                  <input type="number" min={0} value={o.count} onChange={(e) => setOp(i, { ...o, count: Math.max(0, Math.trunc(Number(e.target.value) || 0)) })} />
+                  <span className="aide">ligne(s)</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {step.operations.length < 20 && (
+        <button type="button" className="btn secondaire petit" onClick={() => onChange({ ...step, operations: [...step.operations, NEW_OP.filter(step.as, columns)] })}>
+          <IconPlus /> Ajouter une opération
+        </button>
+      )}
+    </>
+  );
+}

@@ -10,11 +10,11 @@ import { enabledModules, findCard, loadModules, registryStatus } from '../src/mo
 beforeAll(() => getDb());
 
 describe('registre de modules', () => {
-  it('le module web-app est actif, le squelette workflow est chargé mais inactif', async () => {
+  it('le module web-app est le seul module livré, et il est actif', async () => {
     await loadModules();
     const s = registryStatus();
     expect(s.enabled.map((m) => m.id)).toEqual(['web-app']);
-    expect(s.disabled.map((m) => m.id)).toEqual(['workflow']);
+    expect(s.disabled).toEqual([]); // les workflows ne sont pas un module générateur (docs/WORKFLOWS.md)
     expect(s.errors).toEqual([]);
   });
 

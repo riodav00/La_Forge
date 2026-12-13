@@ -69,6 +69,17 @@ export const IconArrowUp = make('ArrowUp', <><path d="m5 12 7-7 7 7" /><path d="
 export const IconCheck = make('Check', <path d="M20 6 9 17l-5-5" />);
 export const IconPlay = make('Play', <path d="M6 3l14 9-14 9V3z" />);
 export const IconChevronDown = make('ChevronDown', <path d="m6 9 6 6 6-6" />);
+export const IconWorkflow = make('Workflow', <><rect width="8" height="8" x="3" y="3" rx="2" /><path d="M7 11v4a2 2 0 0 0 2 2h4" /><rect width="8" height="8" x="13" y="13" rx="2" /></>);
+export const IconFolder = make('Folder', <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />);
+export const IconFileIn = make('FileIn', <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M12 18v-6" /><path d="m9 15 3 3 3-3" /></>);
+export const IconFileOut = make('FileOut', <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M12 12v6" /><path d="m15 15-3-3-3 3" /></>);
+export const IconMove = make('Move', <><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>);
+export const IconFilter = make('Filter', <path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z" />);
+export const IconBranch = make('Branch', <><path d="M6 3v12" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></>);
+export const IconFlag = make('Flag', <><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><path d="M4 22v-7" /></>);
+export const IconEye = make('Eye', <><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></>);
+export const IconPin = make('Pin', <><path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" /></>);
+export const IconPlug = make('Plug', <><path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" /><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" /></>);
 
 /** Les cartes des modules déclarent un emoji (ou un identifiant) : on le traduit en icône fine. */
 const CARD_ICONS: Record<string, ReturnType<typeof make>> = {
@@ -76,7 +87,7 @@ const CARD_ICONS: Record<string, ReturnType<typeof make>> = {
   '📊': IconSheet,
   'mini-app': IconCalculator,
   '🧮': IconCalculator,
-  workflow: IconRepeat,
+  workflow: IconWorkflow,
   '🔁': IconRepeat,
   import: IconUpload,
 };

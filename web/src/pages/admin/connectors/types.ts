@@ -45,6 +45,8 @@ export interface ConnectorDef {
   auth: AuthDef;
   skills?: string[];
   timeoutMs?: number;
+  /** Nouvelles tentatives sur panne passagère (délai dépassé, réseau, 429, 5xx) : jamais sur un refus. */
+  retry?: { attempts?: number; backoffMs?: number };
   maxResponseKb?: number;
   limits?: { perUserPerMinute?: number; perUserPerDay?: number; maxPerSecond?: number };
   operations: OperationDef[];
@@ -103,6 +105,7 @@ export function emptyConnector(): ConnectorDef {
     baseUrl: 'https://',
     auth: { type: 'none' },
     timeoutMs: 10000,
+    retry: { attempts: 1, backoffMs: 1000 },
     maxResponseKb: 1024,
     limits: { perUserPerMinute: 30, perUserPerDay: 500, maxPerSecond: 5 },
     operations: [emptyOperation(1)],

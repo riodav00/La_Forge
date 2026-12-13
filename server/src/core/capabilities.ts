@@ -28,8 +28,9 @@ export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   connector: 'connecteurs du catalogue (API interrogées par la Forge)',
 };
 
-/** Extensions que l'hôte accepte d'ÉCRIRE dans un dossier (jamais d'exécutable, de script ni de page web). */
-export const WRITE_EXTENSIONS = ['.xlsx', '.xls', '.ods', '.csv', '.tsv', '.txt', '.md', '.json', '.xml', '.pdf', '.docx', '.pptx', '.png', '.jpg', '.jpeg'];
+/** Extensions que l'hôte accepte d'ÉCRIRE dans un dossier (jamais d'exécutable, de script ni de page web) : mêmes règles pour les workflows. */
+export { WRITE_EXTENSIONS } from '../workflows/plan.ts';
+import { WRITE_EXTENSIONS } from '../workflows/plan.ts';
 
 const ext = z
   .string()

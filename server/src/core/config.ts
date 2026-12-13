@@ -20,6 +20,11 @@ export interface AppConfig {
   capabilities?: { localFolders: boolean; settings: boolean; settingsMaxKb: number; connectors?: boolean };
   /** Secrets des connecteurs (core/secrets.ts) : variables d'environnement, ou Azure Key Vault (à venir). */
   secrets?: { provider: 'env' | 'azure-keyvault'; keyVaultUrl?: string };
+  /** Workflows (ADR-002) : interrupteur général et limites d'exécution (workflows/settings.ts). */
+  workflows?: Partial<Omit<import('../workflows/settings.ts').WorkflowSettings, 'limits' | 'files'>> & {
+    limits?: Partial<import('../workflows/settings.ts').WorkflowSettings['limits']>;
+    files?: Partial<import('../workflows/settings.ts').WorkflowSettings['files']>;
+  };
 }
 
 export interface LlmProviderConfig {

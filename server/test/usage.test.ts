@@ -4,7 +4,7 @@ import { createUser } from '../src/core/auth.ts';
 import { getDb, one, run } from '../src/core/db.ts';
 import { callLlm, providerForUser } from '../src/llm/gateway.ts';
 import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey, setUserModel } from '../src/llm/litellm.ts';
-import { saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
+import { leaderboards, saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
 
 let alice: number;
 let bob: number;
@@ -189,5 +189,52 @@ describe('Économies réalisées grâce aux outils', () => {
     const db = await userDashboard(bob);
     expect(db.runs.tools.find((t) => t.id === 't-eco')).toMatchObject({ mine: false, uses: 2 });
     expect(db.runs.avoided.tokens).toBe(24_000);
+  });
+});
+
+describe('Podiums du tableau de bord', () => {
+  it('classe les usagers par CO2e évité et les concepteurs par exécutions de leurs créations utilisées par d’autres', async () => {
+    const maker = createUser('podium-maker', 'Marie', 'pass', 'user');
+    const solo = createUser('podium-solo', 'Sam', 'pass', 'user');
+    const fan = createUser('podium-fan', 'Fanny', 'pass', 'user');
+    const casual = createUser('podium-casual', 'Paul', 'pass', 'user');
+    session('s-pod-1', maker);
+    call('s-pod-1', maker, 'generate', 10_000, 2000, 0.05);
+    tool('t-pod-1', maker, 's-pod-1');
+    session('s-pod-2', solo);
+    call('s-pod-2', solo, 'generate', 5000, 1000, 0.02);
+    tool('t-pod-2', solo, 's-pod-2');
+
+    const ago = (days: number, hour = 0) => new Date(Date.now() - days * 86_400_000 - hour * 3_600_000).toISOString().replace('T', ' ').slice(0, 19);
+    // Fanny ouvre 3 fois l'outil de Marie ce mois-ci (heures différentes), et 1 fois le mois précédent ; Paul une fois.
+    for (const h of [1, 3, 5]) open('t-pod-1', fan, ago(2, h));
+    open('t-pod-1', fan, ago(40));
+    open('t-pod-1', casual, ago(1));
+    // Sam n'utilise que son propre outil : il n'est pas classé parmi les concepteurs.
+    open('t-pod-2', solo, ago(1));
+    open('t-pod-2', solo, ago(3));
+
+    const perUse = toolUsage('t-pod-1').perUse!;
+    const forFan = leaderboards(fan);
+    expect(forFan.savers.me.score).toBeCloseTo(4 * perUse.co2g, 3);
+    expect(forFan.savers.me.recent).toBeCloseTo(3 * perUse.co2g, 3);
+    expect(forFan.savers.me.previous).toBeCloseTo(perUse.co2g, 3);
+    expect(forFan.savers.me.entry?.avoided?.costUsd).toBeCloseTo(4 * perUse.costUsd!, 6);
+    const rank = (uid: number) => leaderboards(uid).savers.me.rank!;
+    expect(rank(fan)).toBeLessThan(rank(casual));
+    expect(forFan.savers.top.length).toBeLessThanOrEqual(3);
+
+    const forMaker = leaderboards(maker);
+    expect(forMaker.makers.me).toMatchObject({ score: 5, recent: 4, previous: 1 });
+    expect(forMaker.makers.me.entry).toMatchObject({ name: 'Marie', executions: 5, people: 2 });
+    expect(forMaker.makers.meServesOthers).toBe(true);
+    const forSolo = leaderboards(solo);
+    expect(forSolo.makers.me.rank).toBeNull();
+    expect(forSolo.makers).toMatchObject({ meExecutions: 2, meServesOthers: false });
+
+    // L'en-tête : IA évitée grâce aux créations de Marie (5 utilisations de son outil).
+    const head = await userBudget(maker);
+    expect(head.avoided.tokens).toBe(5 * perUse.tokens);
+    expect((await userDashboard(maker)).podiums.makers.me.rank).toBe(forMaker.makers.me.rank);
   });
 });

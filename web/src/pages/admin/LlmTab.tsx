@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '../../api.ts';
+import { api, type UsageSettings } from '../../api.ts';
 import { ErrorMsg, Spinner } from '../../components.tsx';
 
 interface Settings {
@@ -117,11 +117,6 @@ export function LlmTab() {
   );
 }
 
-interface UsageSettings {
-  co2InputGPer1k: number;
-  co2OutputGPer1k: number;
-  perUseFactor: number;
-}
 
 /** Facteurs utilisés pour estimer les économies (équivalent IA d'une utilisation, CO2). */
 function UsageSettingsCard() {
@@ -162,6 +157,14 @@ function UsageSettingsCard() {
         Équivalent IA d'une utilisation (en générations)
         <input type="text" inputMode="decimal" defaultValue={u.perUseFactor} onChange={num('perUseFactor')} />
         <span className="aide">1 = chaque utilisation aurait demandé un échange comparable à la génération de l'outil. 0,5 = moitié moins.</span>
+      </label>
+      <label className="champ">
+        Équivalent IA d'une exécution de workflow (multiplicateur)
+        <input type="text" inputMode="decimal" defaultValue={u.perRunFactor} onChange={num('perRunFactor')} />
+        <span className="aide">
+          1 = une IA aurait lu le plan et toutes les données traitées par l'exécution (fichiers lus, réponses des connecteurs) et produit les fichiers
+          déposés, à 4 caractères par Token. Seules les exécutions réelles réussies comptent.
+        </span>
       </label>
       {msg && <div className={`message ${msg.ok ? 'ok' : 'erreur'}`}>{msg.text}</div>}
       <div className="actions"><button className="btn" type="submit">Enregistrer</button></div>

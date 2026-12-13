@@ -11,6 +11,14 @@
  * - Économie nette = utilisations × équivalent IA − coût de fabrication (négative tant que l'outil n'est pas rentabilisé).
  * - CO2 : ordre de grandeur, d'après des facteurs par millier de Tokens réglables en administration. L'exécution d'un outil
  *   dans le navigateur est considérée comme négligeable.
+ *
+ * Workflows, même logique :
+ * - Coût de fabrication = les appels de son assistant (llm_calls.workflow_id).
+ * - Une utilisation = une exécution réelle réussie (les simulations sont des essais).
+ * - Équivalent IA d'une exécution = ce qu'une IA aurait dû lire (le plan comme consigne, les données lues dans les
+ *   fichiers et les réponses des connecteurs) et produire (les données déposées), à 4 caractères par Token, au prix du
+ *   modèle qui a construit le workflow ; multiplié par un facteur réglable en administration.
+ * - Économie nette = Σ équivalents IA des exécutions − coût de fabrication.
  */
 import { all, json, one, run } from '../core/db.ts';
 import { getUserKey, keyBudget, liteLlmEnabled, type KeyBudget } from '../llm/litellm.ts';
@@ -24,9 +32,11 @@ export interface UsageSettings {
   co2OutputGPer1k: number;
   /** Équivalent IA d'une utilisation, en nombre d'appels de génération (1 = un appel comparable à la fabrication). */
   perUseFactor: number;
+  /** Équivalent IA d'une exécution de workflow : multiplicateur des Tokens estimés d'après les données traitées. */
+  perRunFactor: number;
 }
 
-export const USAGE_DEFAULTS: UsageSettings = { co2InputGPer1k: 0.1, co2OutputGPer1k: 1, perUseFactor: 1 };
+export const USAGE_DEFAULTS: UsageSettings = { co2InputGPer1k: 0.1, co2OutputGPer1k: 1, perUseFactor: 1, perRunFactor: 1 };
 
 export function getUsageSettings(): UsageSettings {
   const row = one<{ value: string }>("SELECT value FROM app_settings WHERE key = 'usage'");
@@ -188,6 +198,118 @@ export function toolUsage(toolId: string): ToolUsage {
   return toolsUsage([toolId]).get(toolId)!;
 }
 
+// ------------------------------------------------------------------ Workflows
+
+export interface WorkflowUsage {
+  workflowId: string;
+  /** Fabrication : les appels de l'assistant du workflow. */
+  creation: Measure & { calls: number; estimated: boolean; costPartial: boolean };
+  /** Exécutions réelles réussies. */
+  runs: number;
+  users: number;
+  /** Simulations (essais) : non comptées. */
+  simulations: number;
+  /** Équivalent IA moyen d'une exécution ; null tant qu'aucune exécution n'est comptée. */
+  perRun: Measure | null;
+  /** Ce que les exécutions auraient coûté avec l'IA. */
+  avoided: Measure;
+  /** Économie nette (avoided − creation) ; null tant qu'aucune exécution n'est comptée. */
+  saved: Measure | null;
+  breakEvenRuns: number | null;
+  lastRunAt: string | null;
+}
+
+/** Tokens d'une exécution si une IA avait fait le travail : consigne (le plan) et données lues ; données produites. */
+const CHARS_PER_TOKEN = 4;
+export function runTokens(planChars: number, dataIn: number, dataOut: number): { input: number; output: number } {
+  return { input: Math.ceil((planChars + dataIn) / CHARS_PER_TOKEN), output: Math.ceil(dataOut / CHARS_PER_TOKEN) };
+}
+
+/** Prix du modèle qui a construit le workflow (dernier appel réussi au prix connu) ; à défaut, null : Tokens seuls. */
+function workflowPrices(ids: string[]): Map<string, { input: number; output: number }> {
+  const rows = all<{ workflow_id: string; input: number; output: number }>(
+    `SELECT c.workflow_id, mp.input_per_token AS input, mp.output_per_token AS output
+       FROM llm_calls c JOIN model_prices mp ON mp.model = c.model
+      WHERE c.ok = 1 AND c.workflow_id IN (${placeholders(ids.length)}) ORDER BY c.id`,
+    ids,
+  );
+  return new Map(rows.map((r) => [r.workflow_id, { input: r.input, output: r.output }]));
+}
+
+/** Équivalent IA d'une exécution (avec le facteur de l'administration). */
+export function runEquivalent(workflowId: string, planChars: number, dataIn: number, dataOut: number): Measure {
+  const s = getUsageSettings();
+  const t = runTokens(planChars, dataIn, dataOut);
+  const p = workflowPrices([workflowId]).get(workflowId);
+  return scale(measure(t.input, t.output, p ? t.input * p.input + t.output * p.output : null, s), s.perRunFactor);
+}
+
+export function workflowsUsage(ids: string[]): Map<string, WorkflowUsage> {
+  const out = new Map<string, WorkflowUsage>();
+  if (!ids.length) return out;
+  const s = getUsageSettings();
+  const ph = placeholders(ids.length);
+  const calls = all<CallRow & { workflow_id: string }>(
+    `SELECT c.workflow_id, c.workflow_id AS tool_id, c.id, c.purpose, c.ok, c.input_tokens, c.output_tokens, c.tokens_estimated, ${COST} AS cost_usd
+       FROM llm_calls c ${PRICES} WHERE c.workflow_id IN (${ph}) ORDER BY c.id`,
+    ids,
+  );
+  // Exécutions réelles réussies, avec la taille du plan exécuté (la consigne qu'il aurait fallu donner à une IA).
+  const runs = all<{ workflow_id: string; user_id: number | null; plan_chars: number; data_in: number; data_out: number; at: string }>(
+    `SELECT r.workflow_id, r.user_id, length(v.plan) AS plan_chars, r.data_in_chars AS data_in, r.data_out_chars AS data_out, r.started_at AS at
+       FROM workflow_runs r JOIN workflow_versions v ON v.workflow_id = r.workflow_id AND v.version = r.version
+      WHERE r.workflow_id IN (${ph}) AND r.mode = 'real' AND r.status = 'success'`,
+    ids,
+  );
+  const sims = all<{ workflow_id: string; n: number }>(
+    `SELECT workflow_id, COUNT(*) AS n FROM workflow_runs WHERE workflow_id IN (${ph}) AND mode = 'simulation' GROUP BY workflow_id`,
+    ids,
+  );
+  const prices = workflowPrices(ids);
+
+  for (const id of ids) {
+    const own = calls.filter((c) => c.workflow_id === id);
+    const okCalls = own.filter((c) => c.ok === 1);
+    const priced = okCalls.filter((c) => c.cost_usd !== null);
+    const creation = {
+      ...measure(
+        okCalls.reduce((n, c) => n + (c.input_tokens ?? 0), 0),
+        okCalls.reduce((n, c) => n + (c.output_tokens ?? 0), 0),
+        priced.length ? priced.reduce((n, c) => n + (c.cost_usd ?? 0), 0) : null,
+        s,
+      ),
+      calls: own.length,
+      estimated: okCalls.some((c) => c.tokens_estimated === 1),
+      costPartial: priced.length > 0 && priced.length < okCalls.length,
+    };
+    const mine = runs.filter((r) => r.workflow_id === id);
+    const p = prices.get(id);
+    const each = mine.map((r) => {
+      const t = runTokens(r.plan_chars, r.data_in, r.data_out);
+      return scale(measure(t.input, t.output, p ? t.input * p.input + t.output * p.output : null, s), s.perRunFactor);
+    });
+    const avoided = sum(each);
+    const perRun = each.length ? scale(avoided, 1 / each.length) : null;
+    out.set(id, {
+      workflowId: id,
+      creation,
+      runs: mine.length,
+      users: new Set(mine.map((r) => r.user_id)).size,
+      simulations: sims.find((x) => x.workflow_id === id)?.n ?? 0,
+      perRun,
+      avoided,
+      saved: each.length ? minus(avoided, creation) : null,
+      breakEvenRuns: perRun && perRun.tokens > 0 ? Math.max(1, Math.ceil(creation.tokens / perRun.tokens)) : null,
+      lastRunAt: mine.map((r) => r.at).sort().at(-1) ?? null,
+    });
+  }
+  return out;
+}
+
+export function workflowUsage(id: string): WorkflowUsage {
+  return workflowsUsage([id]).get(id)!;
+}
+
 // ------------------------------------------------------------------ Utilisateur
 
 interface Agg {
@@ -211,15 +333,25 @@ export interface UserBudgetView {
   budget: KeyBudget | null;
   today: Measure & { calls: number };
   month: Measure & { calls: number };
+  /** Ce que l'IA aurait coûté sans les outils et workflows de l'utilisateur (leurs utilisations par tous). */
+  avoided: Measure;
 }
 
 /** Indicateur léger (en-tête de l'application) : budget de la clé et consommation du jour et du mois. */
+/** IA évitée par les créations de l'utilisateur (même chiffre que le bandeau du tableau de bord). */
+function ownAvoided(userId: number): Measure {
+  const tools = [...toolsUsage(all<{ id: string }>('SELECT id FROM tools WHERE owner_id = ?', [userId]).map((t) => t.id)).values()];
+  const flows = [...workflowsUsage(all<{ id: string }>('SELECT id FROM workflows WHERE owner_id = ?', [userId]).map((w) => w.id)).values()];
+  return sum([...tools.filter((u) => u.saved).map((u) => u.avoided!), ...flows.map((u) => u.avoided)]);
+}
+
 export async function userBudget(userId: number): Promise<UserBudgetView> {
   const key = liteLlmEnabled() ? getUserKey(userId) : null;
   return {
     budget: key ? await keyBudget(key) : null,
     today: consumption(userId, "AND date(c.at, 'localtime') = date('now', 'localtime')"),
     month: consumption(userId, "AND strftime('%Y-%m', c.at, 'localtime') = strftime('%Y-%m', 'now', 'localtime')"),
+    avoided: ownAvoided(userId),
   };
 }
 
@@ -227,7 +359,9 @@ export async function userDashboard(userId: number) {
   const s = getUsageSettings();
   const head = await userBudget(userId);
   const total = consumption(userId, '');
-  const unpublished = consumption(userId, `AND (c.session_id IS NULL OR c.session_id NOT IN (SELECT sid FROM (${TOOL_SESSIONS})))`);
+  // Essais et abandons : appels qui n'ont produit ni un outil publié, ni un workflow (celui-ci a son propre bilan).
+  const unpublished = consumption(userId, `AND c.workflow_id IS NULL AND (c.session_id IS NULL OR c.session_id NOT IN (SELECT sid FROM (${TOOL_SESSIONS})))`);
+  const workflowDesign = consumption(userId, 'AND c.workflow_id IS NOT NULL');
 
   const daily = all<{ day: string; calls: number; input: number; output: number; cost: number | null }>(
     `SELECT date(c.at, 'localtime') AS day, COUNT(*) AS calls, SUM(c.input_tokens) AS input, SUM(c.output_tokens) AS output, SUM(${COST}) AS cost
@@ -269,10 +403,25 @@ export async function userDashboard(userId: number) {
   const myAvoided = sum(used.map((u) => (usedUsage.get(u.id)?.perUse ? scale(usedUsage.get(u.id)!.perUse!, u.uses) : ZERO)));
 
   const measured = toolRows.map((t) => t.usage).filter((u) => u.saved);
+
+  // Mes workflows : coût de conception, exécutions réelles, économies.
+  const flows = all<{ id: string; name: string; archived_at: string | null; created_at: string }>(
+    'SELECT id, name, archived_at, created_at FROM workflows WHERE owner_id = ? ORDER BY updated_at DESC',
+    [userId],
+  );
+  const flowUsage = workflowsUsage(flows.map((w) => w.id));
+  const flowRows = flows.map((w) => ({ id: w.id, name: w.name, archived: Boolean(w.archived_at), createdAt: w.created_at, usage: flowUsage.get(w.id)! }));
+  const flowMeasured = flowRows.map((w) => w.usage).filter((u) => u.saved);
+  const flowDaily = all<{ day: string; n: number }>(
+    `SELECT date(r.started_at, 'localtime') AS day, COUNT(*) AS n FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+      WHERE w.owner_id = ? AND r.mode = 'real' AND r.status = 'success' AND r.started_at >= datetime('now', '-30 days') GROUP BY day ORDER BY day`,
+    [userId],
+  );
   return {
     ...head,
     total,
     unpublished,
+    workflowDesign,
     daily,
     settings: s,
     tools: toolRows,
@@ -286,6 +435,17 @@ export async function userDashboard(userId: number) {
       profitable: measured.filter((u) => (u.saved?.tokens ?? 0) > 0).length,
     },
     runs: { total: myRuns, daily: runs, tools: used.map((u) => ({ ...u, mine: Boolean(u.mine) })), avoided: myAvoided },
+    podiums: leaderboards(userId),
+    workflows: flowRows,
+    workflowTotals: {
+      count: flows.length,
+      runs: flowRows.reduce((n, w) => n + w.usage.runs, 0),
+      daily: flowDaily,
+      creation: sum(flowRows.map((w) => w.usage.creation)),
+      avoided: sum(flowRows.map((w) => w.usage.avoided)),
+      saved: sum(flowMeasured.map((u) => u.saved!)),
+      profitable: flowMeasured.filter((u) => (u.saved?.tokens ?? 0) > 0).length,
+    },
   };
 }
 
@@ -297,10 +457,147 @@ export function platformUsage() {
   const ids = all<{ id: string }>('SELECT id FROM tools').map((t) => t.id);
   const usage = [...toolsUsage(ids).values()];
   const measured = usage.filter((u) => u.saved);
+  const flows = [...workflowsUsage(all<{ id: string }>('SELECT id FROM workflows').map((w) => w.id)).values()];
+  const flowMeasured = flows.filter((u) => u.saved);
   return {
     consumption: { ...measure(r?.input ?? 0, r?.output ?? 0, r?.cost ?? null, s), calls: r?.calls ?? 0 },
     uses: usage.reduce((n, u) => n + u.uses, 0),
-    avoided: sum(measured.map((u) => u.avoided!)),
-    saved: sum(measured.map((u) => u.saved!)),
+    // Outils et workflows ensemble : l'IA évitée par la Forge.
+    avoided: sum([...measured.map((u) => u.avoided!), ...flows.map((u) => u.avoided)]),
+    saved: sum([...measured.map((u) => u.saved!), ...flowMeasured.map((u) => u.saved!)]),
+    workflowRuns: flows.reduce((n, u) => n + u.runs, 0),
+  };
+}
+
+// ------------------------------------------------------------------ Podiums (tableau de bord)
+
+/** Période de comparaison pour la progression : 30 derniers jours contre les 30 précédents. */
+type Period = 'recent' | 'previous' | 'older';
+const periodOf = (at: string): Period => {
+  const age = Date.now() - Date.parse(at.replace(' ', 'T') + 'Z');
+  const day = 86_400_000;
+  return age <= 30 * day ? 'recent' : age <= 60 * day ? 'previous' : 'older';
+};
+
+export interface PodiumEntry {
+  userId: number;
+  name: string;
+  rank: number;
+  /** Valeur de classement (grammes de CO2e évités, ou nombre d'exécutions). */
+  score: number;
+  /** IA évitée (podium des usagers) ; nombre de personnes servies (podium des concepteurs). */
+  avoided?: Measure;
+  executions?: number;
+  people?: number;
+}
+
+export interface Podium {
+  /** Les trois premiers. */
+  top: PodiumEntry[];
+  /** Nombre de participants classés. */
+  count: number;
+  /** L'utilisateur en cours : son rang (null s'il n'est pas classé), sa valeur, et celle des 30 jours, comparée aux 30 précédents. */
+  me: { rank: number | null; score: number; recent: number; previous: number; entry: PodiumEntry | null };
+}
+
+function podium(scores: Map<number, { score: number; recent: number; previous: number } & Partial<PodiumEntry>>, names: Map<number, string>, userId: number): Podium {
+  const ranked = [...scores.entries()]
+    .filter(([id, v]) => v.score > 0 && names.has(id))
+    .sort((a, b) => b[1].score - a[1].score || (names.get(a[0]) ?? '').localeCompare(names.get(b[0]) ?? ''))
+    .map(([id, v], i): PodiumEntry & { recent: number; previous: number } => ({
+      ...v,
+      userId: id,
+      name: names.get(id) ?? '?',
+      rank: i + 1,
+      score: v.score,
+      recent: v.recent,
+      previous: v.previous,
+    }));
+  const strip = ({ recent: _r, previous: _p, ...e }: PodiumEntry & { recent: number; previous: number }): PodiumEntry => e;
+  const mine = ranked.find((e) => e.userId === userId);
+  const own = scores.get(userId);
+  return {
+    top: ranked.slice(0, 3).map(strip),
+    count: ranked.length,
+    me: { rank: mine?.rank ?? null, score: own?.score ?? 0, recent: own?.recent ?? 0, previous: own?.previous ?? 0, entry: mine ? strip(mine) : null },
+  };
+}
+
+/**
+ * Deux podiums :
+ * - les usagers qui évitent le plus d'IA par leurs utilisations (outils ouverts, de n'importe qui, et exécutions réelles
+ *   réussies de leurs workflows), classés en grammes de CO2e évités (toujours connus, contrairement aux dollars) ;
+ * - les concepteurs dont les créations servent : classés par nombre total d'exécutions (ouvertures de leurs outils, par
+ *   tous, et exécutions réelles réussies de leurs workflows), parmi ceux dont au moins un outil sert à quelqu'un d'autre.
+ */
+export function leaderboards(userId: number) {
+  const s = getUsageSettings();
+  const names = new Map(all<{ id: number; display_name: string }>('SELECT id, display_name FROM users WHERE active = 1').map((u) => [u.id, u.display_name]));
+  const owners = new Map(all<{ id: string; owner_id: number }>('SELECT id, owner_id FROM tools').map((t) => [t.id, t.owner_id]));
+  const usage = toolsUsage([...owners.keys()]);
+
+  // Ouvertures d'outils : au plus une par personne, outil et heure (même règle que le bilan des outils).
+  const opens = all<{ user_id: number; tool_id: string; at: string }>(
+    `SELECT user_id, target_id AS tool_id, MIN(at) AS at FROM audit_log
+      WHERE action = 'tool.open' AND user_id IS NOT NULL GROUP BY user_id, target_id, strftime('%Y-%m-%d %H', at)`,
+  );
+  // Exécutions réelles réussies des workflows, avec leur équivalent IA.
+  const runs = all<{ user_id: number; owner_id: number; workflow_id: string; plan_chars: number; data_in: number; data_out: number; at: string }>(
+    `SELECT r.user_id, w.owner_id, r.workflow_id, length(v.plan) AS plan_chars, r.data_in_chars AS data_in, r.data_out_chars AS data_out, r.started_at AS at
+       FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id JOIN workflow_versions v ON v.workflow_id = r.workflow_id AND v.version = r.version
+      WHERE r.mode = 'real' AND r.status = 'success' AND r.user_id IS NOT NULL`,
+  );
+  const prices = runs.length ? workflowPrices([...new Set(runs.map((r) => r.workflow_id))]) : new Map();
+  const runMeasure = (r: (typeof runs)[number]) => {
+    const t = runTokens(r.plan_chars, r.data_in, r.data_out);
+    const p = prices.get(r.workflow_id);
+    return scale(measure(t.input, t.output, p ? t.input * p.input + t.output * p.output : null, s), s.perRunFactor);
+  };
+
+  // Usagers : IA évitée par leurs propres utilisations.
+  const savers = new Map<number, { score: number; recent: number; previous: number; parts: Measure[] }>();
+  const addSaving = (uid: number, m: Measure, at: string) => {
+    const e = savers.get(uid) ?? { score: 0, recent: 0, previous: 0, parts: [] };
+    e.score += m.co2g;
+    e.parts.push(m);
+    const p = periodOf(at);
+    if (p === 'recent') e.recent += m.co2g;
+    if (p === 'previous') e.previous += m.co2g;
+    savers.set(uid, e);
+  };
+  for (const o of opens) {
+    const perUse = usage.get(o.tool_id)?.perUse;
+    if (perUse) addSaving(o.user_id, perUse, o.at);
+  }
+  for (const r of runs) addSaving(r.user_id, runMeasure(r), r.at);
+
+  // Concepteurs : exécutions de leurs créations, par tous ; classés s'ils servent à au moins une autre personne.
+  const makers = new Map<number, { score: number; recent: number; previous: number; people: Set<number>; others: boolean }>();
+  const addExecution = (owner: number, uid: number, at: string) => {
+    const e = makers.get(owner) ?? { score: 0, recent: 0, previous: 0, people: new Set<number>(), others: false };
+    e.score++;
+    e.people.add(uid);
+    if (uid !== owner) e.others = true;
+    const p = periodOf(at);
+    if (p === 'recent') e.recent++;
+    if (p === 'previous') e.previous++;
+    makers.set(owner, e);
+  };
+  for (const o of opens) {
+    const owner = owners.get(o.tool_id);
+    if (owner !== undefined) addExecution(owner, o.user_id, o.at);
+  }
+  for (const r of runs) addExecution(r.owner_id, r.user_id, r.at);
+
+  const saverScores = new Map(
+    [...savers.entries()].map(([id, e]) => [id, { score: Math.round(e.score * 1000) / 1000, recent: e.recent, previous: e.previous, avoided: sum(e.parts) }]),
+  );
+  const makerScores = new Map(
+    [...makers.entries()].map(([id, e]) => [id, { score: e.others ? e.score : 0, recent: e.recent, previous: e.previous, executions: e.score, people: e.people.size }]),
+  );
+  const me = makers.get(userId);
+  return {
+    savers: podium(saverScores, names, userId),
+    makers: { ...podium(makerScores, names, userId), meExecutions: me?.score ?? 0, meServesOthers: me?.others ?? false },
   };
 }

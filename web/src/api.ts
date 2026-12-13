@@ -47,6 +47,8 @@ export interface User {
 
 export interface Card {
   id: string;
+  /** « tool » : un outil HTML fabriqué par un module ; « workflow » : un workflow exécuté par la Forge. */
+  kind?: 'tool' | 'workflow';
   title: string;
   description: string;
   icon: string;
@@ -227,6 +229,24 @@ export interface BudgetView {
   budget: KeyBudget | null;
   today: Measure & { calls: number };
   month: Measure & { calls: number };
+  /** IA évitée grâce aux outils et workflows de l'utilisateur. */
+  avoided?: Measure;
+}
+
+export interface PodiumEntry {
+  userId: number;
+  name: string;
+  rank: number;
+  score: number;
+  avoided?: Measure;
+  executions?: number;
+  people?: number;
+}
+
+export interface Podium {
+  top: PodiumEntry[];
+  count: number;
+  me: { rank: number | null; score: number; recent: number; previous: number; entry: PodiumEntry | null };
 }
 
 export interface ToolUsage {
@@ -242,11 +262,36 @@ export interface ToolUsage {
   lastUsedAt: string | null;
 }
 
+export interface UsageSettings {
+  co2InputGPer1k: number;
+  co2OutputGPer1k: number;
+  perUseFactor: number;
+  perRunFactor: number;
+}
+
+/** Bilan IA d'un workflow : conception (une fois), exécutions réelles réussies, IA évitée. */
+export interface WorkflowUsage {
+  workflowId: string;
+  creation: Measure & { calls: number; estimated: boolean; costPartial: boolean };
+  runs: number;
+  users: number;
+  simulations: number;
+  perRun: Measure | null;
+  avoided: Measure;
+  saved: Measure | null;
+  breakEvenRuns: number | null;
+  lastRunAt: string | null;
+}
+
 export interface UsageDashboard extends BudgetView {
   total: Measure & { calls: number };
   unpublished: Measure & { calls: number };
+  workflowDesign: Measure & { calls: number };
+  podiums: { savers: Podium; makers: Podium & { meExecutions: number; meServesOthers: boolean } };
   daily: (Measure & { day: string; calls: number })[];
-  settings: { co2InputGPer1k: number; co2OutputGPer1k: number; perUseFactor: number };
+  settings: UsageSettings;
+  workflows: { id: string; name: string; archived: boolean; createdAt: string; usage: WorkflowUsage }[];
+  workflowTotals: { count: number; runs: number; daily: { day: string; n: number }[]; creation: Measure; avoided: Measure; saved: Measure; profitable: number };
   tools: { id: string; name: string; card_id: string; status: string; visibility: string; created_at: string; usage: ToolUsage }[];
   toolTotals: { count: number; published: number; uses: number; creation: Measure; avoided: Measure; saved: Measure; profitable: number };
   runs: {

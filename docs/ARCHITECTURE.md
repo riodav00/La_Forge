@@ -116,7 +116,7 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 `users`, `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Consommation de l'IA et économies (`usage/usage.ts`)
@@ -132,5 +132,18 @@ sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaqu
 - **Utilisation** = ouverture de l'outil, au plus une par personne et par heure (les copies téléchargées ne sont pas comptées).
 - **Équivalent IA d'une utilisation** = dernier appel de génération de l'outil × facteur réglable.
 - **Économie nette** = utilisations × équivalent − coût de fabrication ; seuil de rentabilité affiché.
+- **Workflows, même logique** : coût de conception = appels de son assistant (`llm_calls.workflow_id`) ; une utilisation =
+  une exécution **réelle réussie** (les simulations ne comptent pas) ; équivalent IA d'une exécution = ce qu'une IA aurait
+  dû lire (le plan, les données lues dans les fichiers et les réponses des connecteurs) et produire (le contenu des
+  fichiers déposés), à 4 caractères par Token, au prix du modèle qui a conçu le workflow, × facteur réglable. Le moteur
+  compte ces volumes (`workflow_runs.data_in_chars`, `data_out_chars`) sans rien conserver des données.
 - **CO2e** : grammes par millier de Tokens envoyés / produits, réglables (Administration › Service IA). Ordre de grandeur.
-- Écrans : catalogue (coût de chaque outil), volet « Bilan » de l'outil, page **Tableau de bord**, tuiles administrateur.
+- Écrans : catalogue (coût de chaque outil et workflow), volet « Bilan » de l'outil, onglet « Bilan IA » du workflow et
+  ligne « Sans IA » du résultat d'une exécution, page **Tableau de bord** (outils et workflows), tuiles administrateur.
+  Dans l'en-tête, à côté de la consommation, une puce verte rappelle l'IA évitée par les créations de l'utilisateur
+  (dollars et CO2e, comme le bandeau du tableau de bord).
+- **Podiums** (tableau de bord, `leaderboards`) : *économies* = IA évitée par les utilisations de chacun (outils
+  ouverts, de n'importe qui, et exécutions réelles réussies de ses workflows), classée en CO2e (toujours connu,
+  contrairement aux dollars) ; *concepteurs* = exécutions cumulées des outils et workflows de chacun, parmi ceux dont un
+  outil sert à au moins un autre collègue. L'utilisateur y est situé (rang, écart au 3ᵉ), avec un message gradué
+  (sur le podium, tout près, en dessous, loin) et sa progression : 30 derniers jours contre les 30 précédents.

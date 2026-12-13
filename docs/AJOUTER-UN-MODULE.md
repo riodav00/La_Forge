@@ -22,22 +22,13 @@ Le test `server/test/extensibility.test.ts` le vérifie avec un module fictif.
 | `reviewSource` | Partie soumise à la relecture LLM |
 | `serveHeaders` | En-têtes HTTP utilisés par le catalogue |
 
-## Exemple : le module workflow
+## Et les workflows ?
 
-Le squelette `modules/workflow-skeleton/index.ts` est livré **désactivé**. Il montre la cible visée :
-
-1. **Entrées** : description, éventuels fichiers d'exemple (profilés par le noyau comme pour web-app).
-2. **Plan intermédiaire** : le LLM produit un JSON neutre (`WorkflowPlanSchema` : déclencheur, étapes, connecteurs),
-   validé par schéma. Le LLM ne produit jamais directement le format de la cible.
-3. **Renderers par cible** : `renderers['power-automate'].render(plan)` traduit le plan. Ajouter une cible = ajouter
-   un renderer, sans toucher au reste.
-4. **Contrôles** : conformité au schéma, connecteurs autorisés (`ALLOWED_CONNECTORS`) ; à compléter (destinataires
-   internes uniquement, pas de connecteur HTTP générique, fréquence de déclenchement, etc.).
-
-Pour l'activer :
-1. compléter le renderer Power Automate et les contrôles ;
-2. créer `skills/workflow-power-automate/skill.yaml` avec `module: workflow` ;
-3. passer `enabled: true` dans le manifeste et redémarrer.
+Les workflows ne sont pas un module générateur : leur plan est exécuté par la Forge elle-même (voir
+[WORKFLOWS.md](WORKFLOWS.md)). Ils apparaissent pourtant comme une carte de « Créer un outil » (« Automatiser un
+traitement »), ajoutée par le serveur tant que les workflows sont ouverts dans l'administration ; leur savoir-faire est
+porté par les skills du module `workflows`. L'ancien squelette `modules/workflow-skeleton` (export vers Power Automate)
+a été retiré.
 
 Les règles propres au module peuvent être ajoutées dans `config/policies.yaml` (préfixe libre, ex. `workflow.*`) pour
 devenir réglables en console. Le rescan, l'audit, le versionnage et les statistiques s'appliquent sans autre travail.

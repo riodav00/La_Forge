@@ -1,7 +1,7 @@
 /** Interface abstraite de la passerelle LLM : le reste de l'application ne connaît que ce contrat. */
 
-/** connector : assistant de création des connecteurs (console de la DSI). */
-export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'review' | 'answer' | 'connector';
+/** connector : assistant de création des connecteurs (console de la DSI) ; workflow : analyse d'une demande de workflow (scénario) ; workflow_build : construction du plan. */
+export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'review' | 'answer' | 'connector' | 'workflow' | 'workflow_build';
 
 export interface LlmMessage {
   role: 'user' | 'assistant';
@@ -45,6 +45,8 @@ export interface LlmResponse {
   text: string;
   provider: string;
   model: string;
+  /** Réponse coupée à la limite de longueur (max_tokens) : le texte est incomplet. */
+  truncated?: boolean;
   usage?: { inputTokens?: number; outputTokens?: number; /** Coût facturé, en dollars (en-tête x-litellm-response-cost). */ costUsd?: number };
 }
 
