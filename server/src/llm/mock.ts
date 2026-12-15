@@ -13,7 +13,11 @@
  *   [[mock:workflow-broken]]  workflow : plan toujours incohérent (jamais corrigé)
  *   [[mock:workflow-garbage]] workflow : analyse qui n'est jamais du JSON
  *   [[mock:slow]]             réponse après 300 ms (traitement observable, ou arrêté avant la réponse)
+ *   [[mock:refonte]]          import : l'évaluation conclut à une correction risquée, reconstruction possible
+ *   [[mock:coupe]]            fabrication : réponse coupée à la longueur maximale (outil incomplet)
+ *   [[mock:refus]]            import : l'évaluation conclut que ni correction ni reconstruction ne sont réalistes
  */
+import * as acorn from 'acorn';
 import type { LlmProviderConfig } from '../core/config.ts';
 import { loadSkillFromDisk } from '../core/skills.ts';
 import { LlmError, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
@@ -37,7 +41,7 @@ export class MockProvider implements LlmProvider {
 
   async generate(req: LlmRequest): Promise<LlmResponse> {
     const all = req.messages.map((m) => m.content).join('\n');
-    if ((req.purpose === 'generate' || req.purpose === 'repair') && all.includes('[[mock:context]]'))
+    if (['generate', 'repair', 'repair_fragment', 'import_retro'].includes(req.purpose) && all.includes('[[mock:context]]'))
       throw new LlmError(
         'LLM HTTP 400 : {"error":{"message":"litellm.ContextWindowExceededError: litellm.BadRequestError: AnthropicError - {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"invalid_request_error\\",\\"message\\":\\"prompt is too long: 1784988 tokens > 1000000 maximum\\"}}\\nmodel=claude-sonnet-5-5."}}',
       );
@@ -57,6 +61,12 @@ export class MockProvider implements LlmProvider {
             ? `Réponse simulée à « ${question} » : d'après le code de l'outil (${code.length} caractères), le calcul est fait dans la page, sans IA.`
             : `Réponse simulée à « ${question} » : aucun outil n'a encore été fabriqué.`;
         }
+        case 'repair_fragment':
+          return this.repairFragments(all);
+        case 'import_retro':
+          return mockRetro(all);
+        case 'import_eval':
+          return mockEvaluation(all);
         case 'review':
           return JSON.stringify({ concerns: /\beval\s*\(|fetch\s*\(/.test(all) ? [{ severity: 'high', message: 'Appel suspect détecté' }] : [] });
         case 'connector':
@@ -70,6 +80,8 @@ export class MockProvider implements LlmProvider {
         }
       }
     })();
+    if ((req.purpose === 'generate' || req.purpose === 'repair') && all.includes('[[mock:coupe]]') && typeof text === 'string')
+      return { text: text.slice(0, Math.floor(text.length / 2)), truncated: true, provider: this.id, model: this.model, usage: { outputTokens: 32000 } };
     if (typeof text === 'object') return { text: text!.truncated, truncated: true, provider: this.id, model: this.model };
     return { text: text!, provider: this.id, model: this.model };
   }
@@ -268,6 +280,22 @@ export class MockProvider implements LlmProvider {
     });
   }
 
+  /** Correction ciblée simulée : chaque fonction reçue garde sa signature, son corps est remplacé ; une autre instruction ou un élément HTML est retiré. */
+  private repairFragments(all: string): string {
+    const fragments = [...all.matchAll(/### Morceau (M\d+)( \(HTML\))?[\s\S]*?<code>\n([\s\S]*?)\n<\/code>/g)].map(([, id, html, code]) => {
+      if (html) return { id, code: '' };
+      let fixed = '/* morceau retiré (simulation) */';
+      try {
+        const node = (acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true }) as any).body[0];
+        if (node?.type === 'FunctionDeclaration') fixed = `${code.slice(0, node.body.start)}{ console.info('Morceau corrigé (simulation)'); }`;
+      } catch {
+        // morceau illisible : retiré
+      }
+      return { id, code: fixed };
+    });
+    return JSON.stringify({ fragments, settings: false, dependencies: [], changes: ['Correction simulée.'] });
+  }
+
   private generateTool(system: string, user: string, repair: boolean, all: string): string {
     const besoin = section(user, "Besoin de l'utilisateur");
     const excel = system.includes('Traitement de fichiers Excel');
@@ -314,4 +342,49 @@ function mockWorkflowWords(text: string) {
   const output = /\bpdf\b/i.test(text) ? 'pdf' : /\bcsv\b.*(sortie|produi)|produi.*\bcsv\b/i.test(text) ? 'csv' : 'excel';
   const by = text.match(/(?:total|somme|regroup\w*)\s+par\s+([A-Za-zÀ-ÿ]+)/i)?.[1];
   return { source, output, archive: /archiv/i.test(text), column: by ? by[0].toUpperCase() + by.slice(1).toLowerCase() : null };
+}
+
+/** Rétro-ingénierie simulée : une fonction par fonction nommée du code ; mise à jour = précisions intégrées, plus de question. */
+function mockRetro(all: string): string {
+  const code = all.match(/<code_outil>\n([\s\S]*?)\n<\/code_outil>/)?.[1];
+  if (!code) {
+    const current = JSON.parse(all.match(/Analyse actuelle :\n(\{.*\})/)?.[1] ?? '{}');
+    const said = all.split(/Réponses de l'utilisateur :|Correction ou précision de l'utilisateur :/).slice(1).join(' ').trim();
+    return JSON.stringify({ analysis: { ...current, summary: `${current.summary} Précisions : ${said}`.slice(0, 1200), questions: [] } });
+  }
+  const names = [...new Set([...code.matchAll(/function\s+([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))].slice(0, 12);
+  const note = all.match(/Précision de l'utilisateur : (.*)/)?.[1] ?? '';
+  return JSON.stringify({
+    analysis: {
+      toolName: all.match(/Fichier : (.*?)(\.html?)?$/m)?.[1] ?? 'Outil importé',
+      summary: `Outil simulé (${code.length} caractères analysés).${note ? ` ${note}` : ''}`,
+      users: 'Les équipes qui utilisaient ce fichier.',
+      inputs: ['Saisies dans la page'],
+      outputs: ['Résultats affichés à l\'écran'],
+      features: (names.length ? names : ['principal']).map((n, i) => ({
+        id: `F${i + 1}`,
+        title: `Fonction ${n}`,
+        description: `Ce que fait ${n}.`,
+        rules: [`Règle simulée de ${n}`],
+        essential: i < 2,
+      })),
+      dataHandled: ['Données saisies'],
+      questions: [{ id: 'Q1', question: 'Qui utilise cet outil ?', choices: ['Moi seul', 'Mon équipe'] }],
+    },
+    notes: { structure: 'Un script principal.', concerns: ['Gestionnaires dans le HTML'], complexity: 'moyenne' },
+  });
+}
+
+/** Évaluation simulée : confiante, sauf marqueurs [[mock:refonte]] et [[mock:refus]] dans l'analyse. */
+function mockEvaluation(all: string): string {
+  const refus = all.includes('[[mock:refus]]');
+  const refonte = all.includes('[[mock:refonte]]');
+  return JSON.stringify({
+    security: { level: 2, explanation: 'Plusieurs points de sécurité (évaluation simulée).' },
+    design: { level: refus ? 1 : 3, explanation: 'Conception moyenne (évaluation simulée).', strengths: ['Tient en un fichier'], weaknesses: ['Code mêlé au HTML'] },
+    effort: { level: refus || refonte ? 'élevé' : 'moyen', explanation: 'Effort simulé.' },
+    confidence: refus ? 10 : refonte ? 30 : 80,
+    redesign: { feasible: !refus, explanation: refus ? 'Les règles ne suffisent pas à reconstruire cet outil (simulé).' : 'Les règles suffisent (simulé).' },
+    summary: 'Évaluation simulée.',
+  });
 }

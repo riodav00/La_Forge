@@ -1,20 +1,22 @@
-/* La Forge : SDK des capacités, version 2. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
+/* La Forge : SDK des capacités, version 3. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
  * L'outil n'accède à rien lui-même : chaque demande est transmise à l'hôte (l'interface de la Forge), qui la
  * vérifie contre la déclaration de l'outil lue côté serveur. Sans hôte, repli sur le choix de fichiers et le
- * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire. */
+ * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire.
+ * Version 3 : messages et questions (forge.notify, forge.confirm), affichés par la Forge au nom de l'outil. */
 (function () {
   'use strict';
-  var caps = { slots: [], settings: false, connectors: [] };
+  var caps = { slots: [], settings: false, connectors: [], dialogs: false };
   try {
     var el = document.querySelector('script[data-forge-capabilities]');
     if (el) caps = JSON.parse(el.textContent || '{}');
   } catch (e) {
-    caps = { slots: [], settings: false, connectors: [] };
+    caps = { slots: [], settings: false, connectors: [], dialogs: false };
   }
   var slots = Array.isArray(caps.slots) ? caps.slots : [];
   var operations = Array.isArray(caps.connectors) ? caps.connectors : [];
   var MAX_INPUT = 16 * 1024;
   var MAX_SETTINGS = 64 * 1024;
+  var MAX_MESSAGE = 2000;
   var hosted = window.parent !== window;
   var pending = new Map();
   var seq = 0;
@@ -63,14 +65,15 @@
   /** Mode de fonctionnement : dossiers « native » (via l'hôte) ou « browser » (choix de fichiers), réglages « server » ou « memory ». */
   function ready() {
     if (!readyPromise) {
-      var standalone = { hosted: false, folders: 'browser', settings: 'memory' };
+      var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 2 }, 4000).then(
+        ? send('hello', { sdk: 3 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
                 folders: v && v.folders === 'native' ? 'native' : 'browser',
-                settings: v && v.settings === 'server' ? 'server' : 'memory'
+                settings: v && v.settings === 'server' ? 'server' : 'memory',
+                dialogs: v && v.dialogs === 'host' ? 'host' : 'browser'
               };
             },
             function () {
@@ -191,8 +194,52 @@
     });
   }
 
+  /** Texte d'un message : chaîne simple, longueur bornée (jamais de HTML : la Forge l'affiche comme du texte). */
+  function messageText(message) {
+    var text = message === undefined || message === null ? '' : String(message);
+    if (!text.trim()) return null;
+    return text.length > MAX_MESSAGE ? text.slice(0, MAX_MESSAGE - 1) + '…' : text;
+  }
+
+  function label(value, fallback) {
+    return typeof value === 'string' && value.trim() ? value.trim().slice(0, 40) : fallback;
+  }
+
+  /**
+   * Message à l'utilisateur, affiché par la Forge au nom de l'outil. Hors de la Forge : fenêtre du navigateur.
+   * Asynchrone : la promesse est résolue quand l'utilisateur a fermé le message.
+   */
+  function notify(message) {
+    if (!caps.dialogs) return fail('Cet outil n\'a pas déclaré de messages ("dialogs": true).');
+    var text = messageText(message);
+    if (text === null) return fail('Message vide.');
+    return ready().then(function (mode) {
+      if (mode.dialogs === 'host') return send('notify', { message: text }, 3600000).then(function () {});
+      window.alert(text);
+    });
+  }
+
+  /**
+   * Question à l'utilisateur (OK / Annuler), affichée par la Forge au nom de l'outil. Résolue par true ou false.
+   * options : { ok: 'Remplacer', cancel: 'Garder' } (libellés des boutons, facultatifs).
+   */
+  function confirm(message, options) {
+    if (!caps.dialogs) return fail('Cet outil n\'a pas déclaré de messages ("dialogs": true).');
+    var text = messageText(message);
+    if (text === null) return fail('Question vide.');
+    var o = options && typeof options === 'object' ? options : {};
+    return ready().then(function (mode) {
+      if (mode.dialogs === 'host') {
+        return send('confirm', { message: text, ok: label(o.ok, 'OK'), cancel: label(o.cancel, 'Annuler') }, 3600000).then(function (v) {
+          return v === true;
+        });
+      }
+      return window.confirm(text) === true;
+    });
+  }
+
   var forge = Object.freeze({
-    version: 2,
+    version: 3,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);
@@ -224,7 +271,9 @@
       });
     },
     settings: settings,
-    call: call
+    call: call,
+    notify: notify,
+    confirm: confirm
   });
 
   Object.defineProperty(window, 'forge', { value: forge, writable: false, configurable: false, enumerable: false });

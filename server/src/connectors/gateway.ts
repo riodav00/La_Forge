@@ -6,23 +6,19 @@
  * 2. le connecteur est disponible (actif, interrupteur général ouvert, authentification prête) ;
  * 3. les entrées respectent le schéma du catalogue (types, longueurs, motifs, valeurs permises, aucun paramètre en trop) ;
  * 4. quotas par utilisateur (minute, jour) et débit maximal vers le fournisseur ;
- * 5. appel avec l'URL figée du catalogue, sans redirection, avec délai et taille de réponse bornés ;
+ * 5. appel avec l'URL figée du catalogue, sans redirection, avec délai et taille de réponse bornés ; jeton OAuth 2.0
+ *    obtenu par la Forge (connectors/oauth.ts), renouvelé une fois si l'API le refuse (401) ;
  * 6. réponse transmise en entier (lecture), sauf si le catalogue la restreint à certains champs (output.pick) ;
  * 7. trace (connector_calls) : qui, quel outil, quelle opération, résultat, durée, volume — jamais le contenu.
  */
 import { all, one, run } from '../core/db.ts';
 import { connectorAvailability, connectorRecords, currentConnectors, findOperation, type Connector, type InputField, type Operation } from '../core/connectors.ts';
 import { readSecret } from '../core/secrets.ts';
+import { applicationToken, consentMessage, rejectUserAuthorization, userToken } from './oauth.ts';
 
-export class ConnectorError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(message);
-  }
-}
+import { ConnectorError } from './errors.ts';
+
+export { ConnectorError };
 
 export interface CallContext {
   userId: number | null;
@@ -314,6 +310,16 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
     } else if (c.auth.type === 'bearer') {
       headers.Authorization = `Bearer ${readSecret(c.auth.secret)}`;
     }
+    /** Jeton OAuth 2.0 : de l'application (Client Credentials) ou de l'utilisateur (Authorization Code). */
+    const oauthHeader = async (force: boolean) => {
+      if (c.auth.type === 'oauth2-client-credentials') headers.Authorization = `Bearer ${await applicationToken(c, c.auth, force)}`;
+      else if (c.auth.type === 'oauth2-authorization-code') {
+        if (ctx.userId === null) throw new ConnectorError(consentMessage(c), 401, 'consent_required');
+        headers.Authorization = `Bearer ${await userToken(c, ctx.userId, force)}`;
+      }
+    };
+    const oauth = c.auth.type === 'oauth2-client-credentials' || c.auth.type === 'oauth2-authorization-code';
+    let tokenRenewed = false;
     const timeoutMs = clamp(ctx.timeoutMs ?? c.timeoutMs, CALL_TIMEOUT_MS.min, CALL_TIMEOUT_MS.max);
     const attempts = 1 + clamp(ctx.retries ?? c.retry.attempts, 0, CALL_RETRIES_MAX);
 
@@ -323,6 +329,7 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
       try {
         await checkQuota(c, ctx.userId, Boolean(ctx.workflowRunId));
         await throttle(c);
+        if (oauth && !headers.Authorization) await oauthHeader(false);
         let res: Response;
         try {
           res = await fetch(url, { method: op.method, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
@@ -333,6 +340,18 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
             504,
             timeout ? 'timeout' : 'network',
           );
+        }
+        // Jeton refusé (expiré plus tôt qu'annoncé, révoqué) : un seul nouvel essai avec un jeton neuf, sans compter d'essai.
+        if (res.status === 401 && oauth) {
+          await res.body?.cancel().catch(() => undefined);
+          if (!tokenRenewed) {
+            tokenRenewed = true;
+            await oauthHeader(true);
+            attempt--;
+            continue;
+          }
+          if (c.auth.type === 'oauth2-authorization-code' && ctx.userId !== null) throw rejectUserAuthorization(c, ctx.userId);
+          throw Object.assign(new ConnectorError(`Le service « ${c.name} » refuse le jeton de la Forge (erreur 401) : vérifiez le client et ses droits.`, 502, 'upstream'), { httpStatus: 401 });
         }
         retryAfterMs = retryAfter(res.headers.get('retry-after'));
         const body = await readLimited(res, c.maxResponseKb * 1024);

@@ -63,7 +63,8 @@ const manifest: ModuleManifest = {
     filesRequired: false,
     fields: [{ id: 'description', label: 'Décrivez ce que l\'outil doit faire', type: 'textarea' }],
   },
-  skills: ['excel-processing', 'html-app-generic', 'html-import'],
+  // html-redesign : reconstruction d'un outil importé à partir de son analyse fonctionnelle validée.
+  skills: ['excel-processing', 'html-app-generic', 'html-import', 'html-redesign'],
   allowedDependencies: ['xlsx', 'dompurify', 'chart.js'],
   // Ces contrôles restent bloquants même si la politique est assouplie.
   mandatoryChecks: {

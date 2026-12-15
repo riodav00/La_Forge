@@ -3,8 +3,8 @@
  * chaque utilisateur choisit son modèle parmi ceux que sa clé autorise.
  * Les clés sont chiffrées en base (AES-256-GCM, clé dérivée de FORGE_SECRET) et ne sont jamais renvoyées au navigateur.
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { forgeSecret } from '../core/config.ts';
+import { createHash } from 'node:crypto';
+import { seal, unseal } from '../core/crypto.ts';
 import { one, run } from '../core/db.ts';
 import { OpenAiCompatibleProvider } from './openaiCompatible.ts';
 import { LlmConfigError, LlmError, NO_FILES, type LlmCapabilities } from './types.ts';
@@ -19,9 +19,16 @@ export interface LiteLlmSettings {
    * 'off' = jamais (profil uniquement). S'applique aussi aux fournisseurs de config/llm.yaml.
    */
   shareFiles: 'auto' | 'off';
+  /**
+   * Réflexion de l'IA avant d'écrire, pour les modèles qui raisonnent : 'auto' = laissée au modèle (rien n'est envoyé).
+   * 'low' (par défaut) : réflexion courte, transmise au fil de l'eau par le proxy ; elle laisse la place au code dans la
+   * longueur maximale de la réponse. Constaté avec Claude Sonnet via LiteLLM : sans réglage, une demande complexe peut
+   * consommer toute la longueur en réflexion, et le proxy ne transmet rien avant la fin.
+   */
+  reasoningEffort: 'auto' | 'low' | 'medium' | 'high';
 }
 
-const DEFAULTS: LiteLlmSettings = { endpoint: null, defaultModel: null, timeoutMs: 240_000, maxOutputTokens: 32_000, shareFiles: 'auto' };
+const DEFAULTS: LiteLlmSettings = { endpoint: null, defaultModel: null, timeoutMs: 240_000, maxOutputTokens: 32_000, shareFiles: 'auto', reasoningEffort: 'low' };
 
 // ------------------------------------------------------------------ Réglages globaux
 
@@ -54,28 +61,8 @@ export function normalizeEndpoint(url: string): string {
 
 // ------------------------------------------------------------------ Clés virtuelles (chiffrées)
 
-function cipherKey(): Buffer {
-  return createHash('sha256').update(`${forgeSecret()}:litellm-keys`).digest();
-}
-
-function encrypt(plain: string): string {
-  const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', cipherKey(), iv);
-  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
-  return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), data.toString('base64')].join(':');
-}
-
-function decrypt(stored: string): string | null {
-  const [v, iv, tag, data] = stored.split(':');
-  if (v !== 'v1' || !iv || !tag || !data) return null;
-  try {
-    const d = createDecipheriv('aes-256-gcm', cipherKey(), Buffer.from(iv, 'base64'));
-    d.setAuthTag(Buffer.from(tag, 'base64'));
-    return Buffer.concat([d.update(Buffer.from(data, 'base64')), d.final()]).toString('utf8');
-  } catch {
-    return null; // FORGE_SECRET modifié : la clé doit être ressaisie
-  }
-}
+const encrypt = (plain: string) => seal('litellm-keys', plain);
+const decrypt = (stored: string) => unseal('litellm-keys', stored); // null : FORGE_SECRET modifié, la clé doit être ressaisie
 
 interface UserLlmRow {
   user_id: number;
@@ -238,6 +225,7 @@ export function liteLlmProviderFor(userId: number): OpenAiCompatibleProvider {
     temperature: 0.2,
     maxOutputTokens: s.maxOutputTokens,
     timeoutMs: s.timeoutMs,
+    ...(s.reasoningEffort !== 'auto' ? { reasoningEffort: s.reasoningEffort } : {}),
     dropParams: true,
   });
   provider.capabilitiesOverride = () => modelCapabilities(key, model, s.endpoint);

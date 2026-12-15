@@ -68,7 +68,7 @@ function issues(e: unknown): string[] {
   return [(e as Error).message];
 }
 
-function parseDefinition(def: unknown): Connector {
+export function parseDefinition(def: unknown): Connector {
   const r = ConnectorSchema.safeParse(def);
   if (!r.success) throw new UserError(`Connecteur refusé : ${issues(r.error).join(' ; ')}`);
   return r.data;
@@ -96,7 +96,11 @@ async function gatewayCall(ref: string, input: unknown, ctx: CallContext) {
   try {
     return await callOperation(ref, input, ctx);
   } catch (e) {
-    if (e instanceof ConnectorError) throw new UserError(e.message, e.status);
+    if (e instanceof ConnectorError) {
+      // Essai de la console : l'administrateur se connecte depuis la console, pas depuis la zone d'accès d'un outil.
+      const message = ctx.test && e.code === 'consent_required' ? `${e.message.replace(/ : utilisez .*$/, '')} : connectez-vous avec votre compte (« Me connecter pour essayer »), puis relancez l'essai.` : e.message;
+      throw new UserError(message, e.status, e.code);
+    }
     throw e;
   }
 }

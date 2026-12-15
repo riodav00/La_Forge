@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
 
-type Kind = 'local-folder' | 'settings' | 'connector';
+type Kind = 'local-folder' | 'settings' | 'connector' | 'print' | 'dialogs';
 interface Platform {
   localFolders: boolean;
   settings: boolean;
@@ -44,6 +44,8 @@ const KIND_LABEL: Record<Kind, string> = {
   'local-folder': 'Dossiers choisis par l’utilisateur',
   settings: 'Réglages conservés par la Forge',
   connector: 'Connecteurs du catalogue',
+  print: 'Impression (navigateur)',
+  dialogs: 'Messages et questions affichés par la Forge',
 };
 
 /** Accès étendus des outils (ADR-001, niveau N1) : interrupteurs généraux, ouverture par skill, outils concernés. */
@@ -152,6 +154,9 @@ export function CapabilitiesTab() {
         <h3 style={{ marginTop: 0 }}>Accès ouverts par skill</h3>
         <p className="aide">
           L’IA ne propose ces accès que pour les skills cochés. Chaque modification crée une nouvelle version du skill (historique dans l’onglet Skills).
+        </p>
+        <p className="aide">
+          Impression et messages n’ont pas d’interrupteur général : ils ne donnent accès à aucune donnée. Seule l’impression élargit le bac à sable de l’outil qui la déclare (fenêtre d’impression du navigateur).
         </p>
         <table>
           <thead>

@@ -101,6 +101,18 @@ rules:
     identifiers: [open]
     userMessage: "L'outil essayait d'ouvrir d'autres fenêtres, ce qui n'est pas autorisé."
 
+  js.dialogs:
+    title: Fenêtres du navigateur (messages, questions, impression)
+    description: >-
+      alert et confirm sont remplacés par forge.notify / forge.confirm, affichés par la Forge au nom de l'outil
+      (déclaration "dialogs": true) ; prompt est interdit (saisie dans la page). L'impression (print) doit être
+      déclarée ("print": true) : seule cette déclaration ouvre l'impression dans le bac à sable de l'outil.
+      Peut être assoupli en avertissement.
+    enabled: true
+    severity: blocking
+    identifiers: [alert, confirm, prompt, print]
+    userMessage: "L'outil affichait un message, une question ou une impression sans passer par la Forge. Nous allons corriger."
+
   js.postmessage:
     title: Communication avec d'autres pages
     enabled: true

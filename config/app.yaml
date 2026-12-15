@@ -7,6 +7,9 @@ server:
 toolsOrigin:
   host: 127.0.0.1
   port: 3001
+# Adresse publique de la Forge vue par les navigateurs : sert à l'adresse de retour OAuth 2.0
+# (<publicUrl>/api/oauth/callback, à enregistrer chez le fournisseur). Absente : http://host:port du serveur.
+# publicUrl: https://forge.example.fr
 # Origines autorisées à afficher les outils en iframe (frame-ancestors)
 appOrigins:
   - http://localhost:3000

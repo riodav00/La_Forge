@@ -53,7 +53,16 @@ export interface SpecInfo {
   servers: string[];
   /** Schémas d'authentification déclarés, en clair (« apiKey dans l'en-tête X-Api-Key », « jeton Bearer », « OAuth2 »). */
   security: string[];
+  /** Flux OAuth 2.0 déclarés et utilisables par la Forge (Client Credentials, Authorization Code), repris tels quels. */
+  oauth: SpecOAuthFlow[];
   operations: SpecOperation[];
+}
+
+export interface SpecOAuthFlow {
+  flow: 'client-credentials' | 'authorization-code';
+  tokenUrl: string;
+  authorizeUrl?: string;
+  scopes: string[];
 }
 
 type Obj = Record<string, unknown>;
@@ -187,6 +196,7 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
   }
 
   const security: string[] = [];
+  const oauth: SpecOAuthFlow[] = [];
   const schemes = swagger2 ? doc.securityDefinitions : isObj(doc.components) ? doc.components.securitySchemes : undefined;
   if (isObj(schemes)) {
     for (const [name, raw] of Object.entries(schemes)) {
@@ -195,7 +205,15 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
       if (s.type === 'apiKey') security.push(`${name} : clé d'API dans ${s.in === 'query' ? 'le paramètre' : s.in === 'cookie' ? 'le cookie' : "l'en-tête"} « ${String(s.name)} »`);
       else if (s.type === 'http' && String(s.scheme).toLowerCase() === 'bearer') security.push(`${name} : jeton Bearer`);
       else if (s.type === 'http') security.push(`${name} : authentification HTTP ${String(s.scheme)}`);
-      else if (s.type === 'oauth2' || s.type === 'openIdConnect') security.push(`${name} : ${String(s.type)} (Entra ID ou autre fournisseur d'identité)`);
+      else if (s.type === 'oauth2') {
+        const flows = oauthFlows(s);
+        oauth.push(...flows);
+        security.push(
+          flows.length
+            ? `${name} : OAuth 2.0 — ${flows.map((f) => `${f.flow === 'client-credentials' ? 'Client Credentials' : 'Authorization Code'} (jeton : ${f.tokenUrl}${f.authorizeUrl ? ` ; autorisation : ${f.authorizeUrl}` : ''}${f.scopes.length ? ` ; étendues : ${f.scopes.slice(0, 20).join(', ')}` : ''})`).join(' ; ')}`
+            : `${name} : OAuth 2.0 (flux non pris en charge par la Forge : implicit ou password)`,
+        );
+      } else if (s.type === 'openIdConnect') security.push(`${name} : OpenID Connect (${String(s.openIdConnectUrl ?? 'adresse de découverte non indiquée')})`);
       else if (s.type === 'basic') security.push(`${name} : authentification HTTP basic`);
     }
   }
@@ -271,6 +289,7 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
     description: str(info.description, 2000) ?? '',
     servers,
     security,
+    oauth,
     operations,
   };
 }
@@ -351,6 +370,24 @@ export function alignWithSpec(proposed: ProposedOperation, spec: SpecOperation):
     withFolderData: proposed.withFolderData ?? false,
     ...(example && Object.keys(example).length ? { example } : {}),
   };
+}
+
+const httpsUrl = (v: unknown): string | undefined => (typeof v === 'string' && /^https:\/\/\S+$/.test(v) ? v : undefined);
+
+/** Flux OAuth 2.0 d'un schéma : OpenAPI 3 (flows) ou Swagger 2 (flow application / accessCode). */
+function oauthFlows(s: Obj): SpecOAuthFlow[] {
+  const scopes = (v: unknown) => (isObj(v) ? Object.keys(v).slice(0, 50) : []);
+  const out: SpecOAuthFlow[] = [];
+  if (isObj(s.flows)) {
+    const cc = s.flows.clientCredentials;
+    if (isObj(cc) && httpsUrl(cc.tokenUrl)) out.push({ flow: 'client-credentials', tokenUrl: httpsUrl(cc.tokenUrl)!, scopes: scopes(cc.scopes) });
+    const ac = s.flows.authorizationCode;
+    if (isObj(ac) && httpsUrl(ac.tokenUrl) && httpsUrl(ac.authorizationUrl))
+      out.push({ flow: 'authorization-code', tokenUrl: httpsUrl(ac.tokenUrl)!, authorizeUrl: httpsUrl(ac.authorizationUrl), scopes: scopes(ac.scopes) });
+  } else if (s.flow === 'application' && httpsUrl(s.tokenUrl)) out.push({ flow: 'client-credentials', tokenUrl: httpsUrl(s.tokenUrl)!, scopes: scopes(s.scopes) });
+  else if (s.flow === 'accessCode' && httpsUrl(s.tokenUrl) && httpsUrl(s.authorizationUrl))
+    out.push({ flow: 'authorization-code', tokenUrl: httpsUrl(s.tokenUrl)!, authorizeUrl: httpsUrl(s.authorizationUrl), scopes: scopes(s.scopes) });
+  return out;
 }
 
 /** Connecteur déduit de la seule spécification (sans IA) : base du fournisseur simulé et filet de sécurité. */

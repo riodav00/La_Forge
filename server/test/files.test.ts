@@ -117,7 +117,7 @@ describe('transmission au modèle', () => {
   });
 
   it("l'administrateur peut interdire toute transmission", async () => {
-    saveLiteLlmSettings({ endpoint: null, defaultModel: null, timeoutMs: 1000, maxOutputTokens: 1000, shareFiles: 'off' });
+    saveLiteLlmSettings({ endpoint: null, defaultModel: null, timeoutMs: 1000, maxOutputTokens: 1000, shareFiles: 'off', reasoningEffort: 'auto' });
     expect((await prepareFiles(provider({ vision: true, pdf: true }), profiles, files)).mode).toBe('profile');
   });
 

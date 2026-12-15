@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../../../api.ts';
+import { api, ApiError } from '../../../api.ts';
 import { ErrorMsg } from '../../../components.tsx';
 import {
   emptyOperation,
@@ -13,6 +13,7 @@ import {
   type TestResult,
   type Validation,
 } from './types.ts';
+import { AuthChain, connectForTest } from './AuthChain.tsx';
 
 interface SkillInfo {
   id: string;
@@ -143,6 +144,12 @@ export function ConnectorEditor(props: {
               <input type="text" value={value.baseUrl} onChange={(e) => set({ baseUrl: e.target.value.trim() })} />
             </Field>
             <AuthEditor auth={value.auth} connectorId={value.id} onChange={(auth) => set({ auth })} />
+            <AuthChain
+              connector={value}
+              invalidReason={
+                !validation ? 'Vérification de la définition…' : validation.ok ? null : 'Complétez ou corrigez d’abord la définition (problèmes signalés en bas de page) : la chaîne sera alors vérifiée.'
+              }
+            />
             <div className="grille-champs">
               <Field label="Délai maximal (ms)">
                 <NumberInput value={value.timeoutMs} onChange={(timeoutMs) => set({ timeoutMs })} />
@@ -291,16 +298,22 @@ function NumberInput({ value, onChange, placeholder }: { value: number | undefin
 }
 
 function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorId: string; onChange: (a: AuthDef) => void }) {
-  const secret = `CONNECTOR_${(connectorId || 'API').toUpperCase().replace(/-/g, '_')}_KEY`;
+  const prefix = `CONNECTOR_${(connectorId || 'API').toUpperCase().replace(/-/g, '_')}`;
+  const secret = `${prefix}_KEY`;
+  const oauth = { tokenUrl: 'https://', clientId: '', clientAuth: 'basic' as const, scopes: [] as string[] };
   const change = (type: AuthDef['type']) =>
     onChange(
       type === 'api-key'
         ? { type, in: 'header', name: 'X-Api-Key', secret }
         : type === 'bearer'
           ? { type, secret }
-          : type === 'entra-delegated'
-            ? { type, scopes: ['User.Read'] }
-            : { type: 'none' },
+          : type === 'oauth2-client-credentials'
+            ? { type, ...oauth, clientSecret: `${prefix}_CLIENT_SECRET` }
+            : type === 'oauth2-authorization-code'
+              ? { type, ...oauth, authorizeUrl: 'https://', clientSecret: `${prefix}_CLIENT_SECRET` }
+              : type === 'entra-delegated'
+                ? { type, scopes: ['User.Read'] }
+                : { type: 'none' },
     );
   return (
     <div className="grille-champs">
@@ -309,6 +322,8 @@ function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorI
           <option value="none">Aucune (API publique)</option>
           <option value="api-key">Clé d’API</option>
           <option value="bearer">Jeton applicatif (Bearer)</option>
+          <option value="oauth2-client-credentials">OAuth 2.0 — compte de la Forge (Client Credentials)</option>
+          <option value="oauth2-authorization-code">OAuth 2.0 — compte de chaque utilisateur (Authorization Code)</option>
           <option value="entra-delegated">Entra ID, droits délégués (pas encore opérationnel)</option>
         </select>
       </Field>
@@ -330,6 +345,7 @@ function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorI
           <input type="text" value={auth.secret} onChange={(e) => onChange({ ...auth, secret: e.target.value.trim().toUpperCase() })} />
         </Field>
       )}
+      {(auth.type === 'oauth2-client-credentials' || auth.type === 'oauth2-authorization-code') && <OAuthEditor auth={auth} onChange={onChange} />}
       {auth.type === 'entra-delegated' && (
         <Field label="Étendues (scopes)" hint="séparées par des virgules">
           <input type="text" value={auth.scopes.join(', ')} onChange={(e) => onChange({ ...auth, scopes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
@@ -337,6 +353,62 @@ function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorI
       )}
     </div>
   );
+}
+
+type OAuthDef = Extract<AuthDef, { type: 'oauth2-client-credentials' | 'oauth2-authorization-code' }>;
+
+/** OAuth 2.0 : adresses du fournisseur, client (identifiant en clair ou secret), étendues. Les secrets vont dans le .env. */
+function OAuthEditor({ auth, onChange }: { auth: OAuthDef; onChange: (a: AuthDef) => void }) {
+  const code = auth.type === 'oauth2-authorization-code';
+  const set = (patch: Partial<OAuthDef>) => onChange({ ...auth, ...patch } as AuthDef);
+  const opt = (v: string) => (v.trim() ? v.trim() : undefined);
+  return (
+    <>
+      {code && (
+        <Field label="Adresse d’autorisation" hint="page du fournisseur où l’utilisateur se connecte (HTTPS)">
+          <input type="text" inputMode="url" value={auth.authorizeUrl} onChange={(e) => set({ authorizeUrl: e.target.value.trim() })} />
+        </Field>
+      )}
+      <Field label="Adresse du jeton" hint="point de jeton du fournisseur (HTTPS)">
+        <input type="text" inputMode="url" value={auth.tokenUrl} onChange={(e) => set({ tokenUrl: e.target.value.trim() })} />
+      </Field>
+      <Field label="Identifiant du client" hint="en clair, ou nom d’une variable CONNECTOR_… du serveur">
+        <input type="text" value={auth.clientId} onChange={(e) => set({ clientId: e.target.value.trim() })} />
+      </Field>
+      <Field label="Variable d’environnement du secret du client" hint={code ? 'facultatif pour un client public (PKCE seul)' : 'le secret lui-même va dans le .env du serveur, jamais ici'}>
+        <input
+          type="text"
+          value={auth.clientSecret ?? ''}
+          onChange={(e) => set({ clientSecret: code ? opt(e.target.value.toUpperCase()) : e.target.value.trim().toUpperCase() })}
+        />
+      </Field>
+      <Field label="Présentation du client">
+        <select value={auth.clientAuth ?? 'basic'} onChange={(e) => set({ clientAuth: e.target.value as 'basic' | 'body' })}>
+          <option value="basic">en-tête Authorization (Basic, recommandé)</option>
+          <option value="body">dans le corps de la demande</option>
+        </select>
+      </Field>
+      <Field label="Étendues (scopes)" hint="séparées par des virgules ; demandez la lecture seule">
+        <input type="text" value={auth.scopes.join(', ')} onChange={(e) => set({ scopes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+      </Field>
+      <Field label="Audience" hint="facultatif, si le fournisseur l’exige">
+        <input type="text" value={auth.params?.audience ?? ''} onChange={(e) => set({ params: clean({ ...auth.params, audience: opt(e.target.value) }) })} />
+      </Field>
+      <Field label="Ressource (RFC 8707)" hint="facultatif">
+        <input type="text" value={auth.params?.resource ?? ''} onChange={(e) => set({ params: clean({ ...auth.params, resource: opt(e.target.value) }) })} />
+      </Field>
+      {code && (
+        <Field label="Adresse de révocation (RFC 7009)" hint="facultatif : à la déconnexion, l’autorisation est aussi retirée chez le fournisseur">
+          <input type="text" inputMode="url" value={auth.revokeUrl ?? ''} onChange={(e) => set({ revokeUrl: opt(e.target.value) })} />
+        </Field>
+      )}
+    </>
+  );
+}
+
+function clean(p: { audience?: string; resource?: string }) {
+  const out = Object.fromEntries(Object.entries(p).filter(([, v]) => v));
+  return Object.keys(out).length ? out : undefined;
 }
 
 const TYPES: { value: InputType; label: string }[] = [
@@ -434,7 +506,13 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
             />
           </Field>
           {exampleError && <div className="message attention">Exemple : JSON invalide.</div>}
-          <TestPanel operation={`${props.connector.id}.${op.id}`} example={op.example} connector={props.valid ? props.connector : undefined} disabledReason={props.valid ? null : 'Corrigez d’abord la définition.'} />
+          <TestPanel
+            operation={`${props.connector.id}.${op.id}`}
+            example={op.example}
+            connector={props.valid ? props.connector : undefined}
+            definition={props.valid ? props.connector : undefined}
+            disabledReason={props.valid ? null : 'Corrigez d’abord la définition.'}
+          />
           {props.onRemove && (
             <div className="actions">
               <button className="btn secondaire petit" onClick={props.onRemove}>Retirer cette opération</button>
@@ -494,11 +572,22 @@ function InputRow({ name, def, onChange, onRemove }: { name: string; def: InputD
   );
 }
 
-/** Essai réel d'une opération ; avec « connector » : définition telle qu'à l'écran, pas encore enregistrée. */
-export function TestPanel(props: { operation: string; example?: Record<string, unknown>; connector?: ConnectorDef; disabledReason?: string | null }) {
+/**
+ * Essai réel d'une opération ; avec « connector » : définition telle qu'à l'écran, pas encore enregistrée.
+ * « definition » : celle sur laquelle l'administrateur se connecte quand le service demande son compte.
+ */
+export function TestPanel(props: {
+  operation: string;
+  example?: Record<string, unknown>;
+  connector?: ConnectorDef;
+  definition?: ConnectorDef;
+  disabledReason?: string | null;
+}) {
   const [input, setInput] = useState(JSON.stringify(props.example ?? {}, null, 2));
   const [result, setResult] = useState<TestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const exampleKey = JSON.stringify(props.example ?? {});
   useEffect(() => setInput(JSON.stringify(props.example ?? {}, null, 2)), [exampleKey]);
@@ -506,14 +595,32 @@ export function TestPanel(props: { operation: string; example?: Record<string, u
   const test = async () => {
     setError(null);
     setResult(null);
+    setNeedsLogin(false);
+    setNeedsSetup(false);
     setBusy(true);
     try {
       setResult(await api('/api/admin/connectors/test', { body: { operation: props.operation, input: JSON.parse(input || '{}'), ...(props.connector ? { connector: props.connector } : {}) } }));
     } catch (e) {
       setError(e instanceof SyntaxError ? 'Paramètres : JSON invalide.' : (e as Error).message);
+      setNeedsLogin(e instanceof ApiError && e.code === 'consent_required' && Boolean(props.definition));
+      setNeedsSetup(e instanceof ApiError && e.code === 'unavailable' && Boolean(props.definition) && props.definition!.auth.type !== 'none');
     } finally {
       setBusy(false);
     }
+  };
+  // Le service demande le compte de l'administrateur : connexion dans une fenêtre, puis le même essai est relancé.
+  const loginAndRetry = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await connectForTest(props.definition!);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    await test();
   };
 
   return (
@@ -528,6 +635,15 @@ export function TestPanel(props: { operation: string; example?: Record<string, u
         {props.connector && !props.disabledReason && <span className="aide">Essai de la définition affichée, avant enregistrement.</span>}
       </div>
       <ErrorMsg error={error} />
+      {needsSetup && props.definition && (
+        <AuthChain connector={props.definition} intro="L’essai demande d’abord une authentification complète : voici ce qui manque." />
+      )}
+      {needsLogin && (
+        <div className="actions">
+          <button className="btn petit" disabled={busy} onClick={loginAndRetry}>Me connecter et relancer l’essai</button>
+          <span className="aide">Ce service demande votre propre compte : la connexion sert ensuite à tous vos essais et outils.</span>
+        </div>
+      )}
       {result && (
         <>
           <div className="message ok">

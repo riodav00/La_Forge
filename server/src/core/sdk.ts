@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { assertEmbeddable, sha256 } from './dependencies.ts';
 
 export const SDK_ATTR = 'data-forge-sdk';
-export const SDK_VERSION = '2';
+export const SDK_VERSION = '3';
 
 let cached: { content: string; sha256: string } | undefined;
 
@@ -26,12 +26,19 @@ export function forgeSdk(): { content: string; sha256: string } {
 
 let previous: Map<string, number> | undefined;
 
+/** Version du SDK qui a introduit chaque capacité : un outil plus ancien qui la déclare doit être republié. */
+export const SDK_MIN_VERSION = { connectors: 2, dialogs: 3 } as const;
+
 /**
  * Versions antérieures encore acceptées dans les outils publiés (empreinte → version) : un outil packagé avec le SDK 1
- * (dossiers, réglages) reste conforme. Les connecteurs exigent le SDK actuel.
+ * (dossiers, réglages) ou 2 (connecteurs) reste conforme. Chaque capacité exige la version qui l'a introduite
+ * (SDK_MIN_VERSION).
  */
 export function acceptedSdkVersion(hash: string): number | null {
   if (hash === forgeSdk().sha256) return Number(SDK_VERSION);
-  previous ??= new Map([[readSdk('forge-sdk-1.js').sha256, 1]]);
+  previous ??= new Map([
+    [readSdk('forge-sdk-1.js').sha256, 1],
+    [readSdk('forge-sdk-2.js').sha256, 2],
+  ]);
   return previous.get(hash) ?? null;
 }

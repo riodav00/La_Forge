@@ -8,6 +8,7 @@ interface Settings {
   timeoutMs: number;
   maxOutputTokens: number;
   shareFiles: 'auto' | 'off';
+  reasoningEffort: 'auto' | 'low' | 'medium' | 'high';
 }
 
 /** Réglage du proxy LiteLLM. Les clés virtuelles se renseignent par utilisateur (onglet Utilisateurs). */
@@ -82,14 +83,26 @@ export function LlmTab() {
         </label>
         <div className="deux-colonnes">
           <label className="champ">
-            Délai maximal d'une réponse (secondes)
+            Délai maximal sans réponse de l'IA (secondes)
             <input type="text" inputMode="numeric" value={Math.round(s.timeoutMs / 1000)} onChange={(e) => setS({ ...s, timeoutMs: (Number(e.target.value) || 0) * 1000 })} />
+            <span className="aide">Le texte arrive au fil de l'eau : ce délai ne compte que les silences. Une longue rédaction n'est pas interrompue tant que l'IA écrit (20 min au plus).</span>
           </label>
           <label className="champ">
             Longueur maximale d'une réponse (Tokens)
             <input type="text" inputMode="numeric" value={s.maxOutputTokens} onChange={(e) => setS({ ...s, maxOutputTokens: Number(e.target.value) || 0 })} />
+            <span className="aide">Réflexion de l'IA comprise. Un outil important (une dizaine de fonctions) peut demander 40 000 tokens ou plus ; seuls les tokens réellement produits sont facturés.</span>
           </label>
         </div>
+        <label className="champ">
+          Réflexion de l'IA avant d'écrire
+          <select value={s.reasoningEffort} onChange={(e) => setS({ ...s, reasoningEffort: e.target.value as Settings['reasoningEffort'] })}>
+            <option value="low">Courte (recommandé)</option>
+            <option value="medium">Moyenne</option>
+            <option value="high">Longue</option>
+            <option value="auto">Laissée au modèle</option>
+          </select>
+          <span className="aide">Pour les modèles qui réfléchissent avant de répondre. La réflexion prend sur la longueur maximale de la réponse ; « Laissée au modèle » peut la consommer entièrement sur une demande complexe, sans rien transmettre pendant plusieurs minutes. Ignoré par les modèles qui ne réfléchissent pas.</span>
+        </label>
         <label className="champ">
           Fichiers d'exemple
           <select value={s.shareFiles} onChange={(e) => setS({ ...s, shareFiles: e.target.value as Settings['shareFiles'] })}>

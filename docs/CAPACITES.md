@@ -1,16 +1,41 @@
-# Capacités des outils : dossiers choisis et réglages conservés
+# Capacités des outils : dossiers choisis, réglages conservés, impression et messages
 
 Mise en œuvre du niveau **N1** de l'ADR-001 (« Capacités étendues des outils de la forge »).
 
 Un outil fabriqué par la Forge reste par défaut **sans aucun accès** : pas de réseau, pas de disque, pas de stockage.
 Il ne fonctionne qu'avec les fichiers que l'utilisateur dépose. Certains outils peuvent maintenant **déclarer**, dans leur
-manifeste, deux capacités facultatives :
+manifeste, des capacités facultatives :
 
 | Capacité | Ce que l'outil obtient | Où c'est conservé |
 |---|---|---|
 | `local-folder` (emplacement en lecture) | les fichiers du premier niveau d'un dossier **choisi par l'utilisateur** (poste ou lecteur réseau), filtrés par extension | le lien vers le dossier est mémorisé **dans le navigateur de ce poste** (IndexedDB de l'interface), par utilisateur et par outil |
 | `local-folder` (emplacement en enregistrement) | l'enregistrement de fichiers dans un dossier choisi par l'utilisateur, **sans jamais écraser** (`nom (2).xlsx`) | idem |
 | `settings` | un objet JSON (64 Ko au plus) relu à chaque ouverture | **dans la Forge** (table `tool_contexts`) : il suit l'utilisateur sur tous ses postes |
+| `print` | l'impression du navigateur (`window.print()`, papier ou PDF) | rien n'est conservé |
+| `dialogs` | des messages et questions (`forge.notify`, `forge.confirm`) affichés **par la Forge**, au nom de l'outil | rien n'est conservé |
+
+### Impression et messages
+
+Le bac à sable des outils (`sandbox allow-scripts allow-downloads`, iframe et en-tête) bloque sans bruit `window.print()`,
+`alert()`, `confirm()` (qui répond toujours « non ») et `prompt()`. La permission `allow-modals` les ouvrirait toutes
+ensemble. D'où deux capacités distinctes :
+
+- **`print`** : la Forge ajoute `allow-modals` au bac à sable **de cet outil seulement**, dans l'en-tête servi
+  (`toolSandbox`, `server/src/checks/csp.ts`) comme dans l'iframe (`frameSandbox`, `web/src/forgeHost.ts`). Le navigateur
+  ne garde que les permissions accordées des deux côtés : l'en-tête, calculé par le serveur d'après la déclaration
+  embarquée, fait foi. L'impression vers PDF équivaut à un téléchargement, déjà permis.
+- **`dialogs`** : pas de permission du navigateur. Le SDK transmet le texte à l'hôte, qui l'affiche dans une fenêtre de
+  la Forge intitulée « Question de l'outil « … » » : on ne peut pas la confondre avec un message de la Forge ou du
+  navigateur (hameçonnage). Texte seul (2 000 caractères), libellés de boutons limités à 40 caractères, une fenêtre à la
+  fois, 200 par ouverture de l'outil. Échap ou fermeture de l'outil = Annuler.
+- **Règle `js.dialogs`** (politique, bloquante, peut être assouplie en avertissement) : `alert`, `confirm` et `prompt` sont
+  refusés dans le code, ainsi que `print` s'il n'est pas déclaré. Une fonction, une variable ou un paramètre de l'outil
+  portant le même nom n'est pas relevé. `prompt` n'a pas d'équivalent : une saisie se fait dans la page.
+- **Import** : un outil qui appelle `window.print()` reçoit `"print": true` d'office, sans IA ni modification du code.
+  `alert` et `confirm` sont confiés à la correction ciblée par l'IA (`forge.notify`, `await forge.confirm`).
+- Ces deux capacités n'ont pas d'interrupteur général : elles ne donnent accès à aucune donnée. Le skill les ouvre.
+- Un rescan applique `js.dialogs` aux outils déjà publiés : ceux qui utilisent ces fenêtres (qui ne fonctionnaient pas)
+  passent en quarantaine, à corriger par une nouvelle version ou en assouplissant la règle.
 
 La plupart des outils n'en ont pas besoin. Dans ce cas, rien ne change : ni déclaration, ni SDK, ni panneau.
 
@@ -74,13 +99,18 @@ Interface (origine de la Forge)                 iframe sandbox (origine opaque, 
 ## API du SDK (pour le prompt et les relecteurs)
 
 ```js
-await forge.ready();                    // { hosted, folders: 'native'|'browser', settings: 'server'|'memory' }
+await forge.ready();                    // { hosted, folders: 'native'|'browser', settings: 'server'|'memory', dialogs: 'host'|'browser' }
 forge.slot('entree');                   // { id, label, access, accept } ou null
 const fichiers = await forge.files('entree');               // File[], premier niveau, filtré par accept
 const r = await forge.save('sortie', 'resultat.xlsx', data); // Blob | ArrayBuffer | Uint8Array | string → { name, where }
 const reglages = (await forge.settings.get()) || {};
 await forge.settings.set({ ...reglages, remise: 10 });
+await forge.notify('Fichier enregistré.');                   // "dialogs": true ; résolue à la fermeture du message
+const ok = await forge.confirm('Remplacer ?', { ok: 'Remplacer', cancel: 'Garder' }); // true / false
 ```
+
+SDK version 3 (`forge-sdk.js`). Les versions 1 (`forge-sdk-1.js`) et 2 (`forge-sdk-2.js`) restent acceptées par
+empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3).
 
 **Sans hôte**, le SDK se replie sur des mécanismes du navigateur. Cela couvre l'outil téléchargé, Firefox, Safari et l'exécution de test :
 
@@ -89,6 +119,7 @@ await forge.settings.set({ ...reglages, remise: 10 });
 | `files` | sélecteur de dossier du navigateur (`webkitdirectory`) |
 | `save` | téléchargement |
 | `settings` | réglages en mémoire |
+| `notify`, `confirm` | fenêtres du navigateur (`alert`, `confirm`) : elles fonctionnent hors de la Forge |
 
 L'outil fonctionne donc partout.
 
@@ -100,7 +131,8 @@ L'outil fonctionne donc partout.
 | Skill | console « Accès des outils », ou `capabilities: [local-folder, settings]` dans `skill.yaml` | Le LLM n'est informé du SDK que si le skill le permet. La clarification n'écarte plus « dossier » ou « mémoriser » pour ces skills. |
 | Outil | `"capabilities"` dans le manifeste produit par le LLM | Uniquement si la demande validée le justifie. |
 
-Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`.
+Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`, `html-redesign` (dossiers et réglages seulement, comme `html-import`).
+Impression et messages : les quatre mêmes skills (`print`, `dialogs`).
 
 > Seules les capacités écrites dans la version courante du skill s'appliquent. Une version enregistrée en console avant
 > cette évolution n'a pas le champ `capabilities` : elle n'ouvre aucun accès. Il faut alors les ajouter en console, ou

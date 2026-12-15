@@ -10,6 +10,8 @@
  *
  * Types d'emplacements disponibles : « local-folder » (dossier du poste ou lecteur réseau monté).
  * Connecteurs : opérations du catalogue (core/connectors.ts), appelées par la passerelle côté serveur.
+ * Impression (« print ») : la Forge ouvre l'impression du navigateur à CET outil (bac à sable avec allow-modals).
+ * Messages (« dialogs ») : forge.confirm / forge.notify, affichés par la Forge au nom de l'outil (jamais alert/confirm/prompt).
  */
 import { parse } from 'parse5';
 import { z } from 'zod';
@@ -19,14 +21,19 @@ import { sha256 } from './dependencies.ts';
 import type { Skill } from './skills.ts';
 
 /** Capacités qu'un skill (et la plateforme) peut autoriser. */
-export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector'] as const;
+export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs'] as const;
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
 
 export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   'local-folder': 'dossiers choisis par l\'utilisateur',
   settings: 'réglages conservés par la Forge',
   connector: 'connecteurs du catalogue (API interrogées par la Forge)',
+  print: "impression par le navigateur",
+  dialogs: 'messages et questions affichés par la Forge',
 };
+
+/** Capacités sans interrupteur général : sans accès à des données, elles ne dépendent que du skill. */
+const ALWAYS_PERMITTED: readonly CapabilityKind[] = ['print', 'dialogs'];
 
 /** Extensions que l'hôte accepte d'ÉCRIRE dans un dossier (jamais d'exécutable, de script ni de page web) : mêmes règles pour les workflows. */
 export { WRITE_EXTENSIONS } from '../workflows/plan.ts';
@@ -54,6 +61,10 @@ export const CapabilitiesSchema = z
       .array(z.string().regex(/^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9_-]{1,31}$/, 'opération attendue sous la forme "connecteur.operation"'))
       .max(10)
       .default([]),
+    /** Impression par le navigateur (window.print) : seule capacité qui élargit le bac à sable (allow-modals). */
+    print: z.boolean().optional(),
+    /** Messages et questions (forge.notify, forge.confirm), affichés par la Forge. */
+    dialogs: z.boolean().optional(),
   })
   .superRefine((c, ctx) => {
     if (new Set(c.connectors).size !== c.connectors.length) ctx.addIssue({ code: 'custom', message: 'opérations de connecteurs en double' });
@@ -72,7 +83,7 @@ export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false, connectors: [] };
 
 export function isEmpty(c: Capabilities | undefined | null): boolean {
-  return !c || (!c.slots.length && !c.settings && !c.connectors?.length);
+  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs);
 }
 
 /** Forme canonique (ordre des clés fixe) : sert à l'empreinte et à l'insertion dans l'outil. */
@@ -81,12 +92,16 @@ export function canonical(c: Capabilities): Capabilities {
     slots: c.slots.map((s) => ({ id: s.id, kind: s.kind, label: s.label, access: s.access, ...(s.accept?.length ? { accept: [...s.accept] } : {}) })),
     settings: c.settings,
     connectors: [...(c.connectors ?? [])].sort(),
+    // Écrits seulement s'ils sont déclarés : la déclaration des outils antérieurs reste identique.
+    ...(c.print ? { print: true } : {}),
+    ...(c.dialogs ? { dialogs: true } : {}),
   };
 }
 
 /**
  * Empreinte des capacités : un contexte utilisateur est lié à une empreinte (changement = revalidation).
- * Sans connecteur, la liste est omise : l'empreinte des outils antérieurs aux connecteurs reste la même.
+ * Sans connecteur, la liste est omise ; impression et messages ne comptent que s'ils sont déclarés : l'empreinte
+ * des outils antérieurs à ces capacités reste la même (leurs dossiers mémorisés sont conservés).
  */
 export function capabilitiesHash(c: Capabilities): string {
   const { connectors, ...rest } = canonical(c);
@@ -107,6 +122,8 @@ export function usedKinds(c: Capabilities): CapabilityKind[] {
   for (const s of c.slots) out.add(s.kind);
   if (c.settings) out.add('settings');
   if (c.connectors?.length) out.add('connector');
+  if (c.print) out.add('print');
+  if (c.dialogs) out.add('dialogs');
   return [...out];
 }
 
@@ -150,7 +167,9 @@ export function skillCapabilities(skill: Pick<Skill, 'capabilities'> | undefined
 /** Capacités effectivement permises : celles du skill, si la plateforme ne les a pas coupées (interrupteur général). */
 export function allowedCapabilities(skill: Pick<Skill, 'capabilities'> | undefined): CapabilityKind[] {
   const platform = platformCapabilities();
-  return skillCapabilities(skill).filter((k) => (k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors));
+  return skillCapabilities(skill).filter((k) =>
+    ALWAYS_PERMITTED.includes(k) ? true : k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors,
+  );
 }
 
 /** Capacités demandées mais non permises (message prêt à afficher, ou null). */

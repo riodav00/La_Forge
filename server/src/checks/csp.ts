@@ -6,6 +6,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash } from 'node:crypto';
 import { parse as parseHtml } from 'parse5';
+import { extractCapabilities } from '../core/capabilities.ts';
 import { cspString, type PolicyDoc, type RuleSet } from '../core/policy.ts';
 import type { CheckResult, Finding } from './types.ts';
 
@@ -38,11 +39,25 @@ export function buildMetaCsp(policy: PolicyDoc, html: string): string {
   return cspString(cspDirectives(policy, scriptHashes(html)));
 }
 
+/**
+ * Bac à sable de l'outil : celui de la politique, plus allow-modals si l'outil déclare l'impression ("print": true).
+ * allow-modals est la seule permission que le navigateur exige pour window.print() ; elle ouvre aussi alert/confirm/
+ * prompt, que la règle js.dialogs interdit dans le code. Même valeur pour l'iframe de l'interface (ToolFrame).
+ */
+export function toolSandbox(policy: PolicyDoc, html: string): string | undefined {
+  const base = policy.csp.headerOnly?.sandbox;
+  if (base === undefined) return undefined;
+  if (!extractCapabilities(html).capabilities.print || /(^|\s)allow-modals(\s|$)/.test(base)) return base;
+  return `${base} allow-modals`.trim();
+}
+
 /** En-tête HTTP : mêmes directives + sandbox + frame-ancestors (non supportés en balise meta). */
 export function buildHeaderCsp(policy: PolicyDoc, html: string, frameAncestors: string[]): string {
+  const sandbox = toolSandbox(policy, html);
   return cspString({
     ...cspDirectives(policy, scriptHashes(html)),
     ...(policy.csp.headerOnly ?? {}),
+    ...(sandbox !== undefined ? { sandbox } : {}),
     'frame-ancestors': frameAncestors.length ? frameAncestors.join(' ') : "'none'",
   });
 }

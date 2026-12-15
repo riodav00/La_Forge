@@ -15,7 +15,8 @@ import { all, json, one, run, tx } from '../core/db.ts';
 import { currentDependencies, findDependency, type DependenciesDoc } from '../core/dependencies.ts';
 import { currentPolicy, resolveRules, type PolicyDoc, type RuleSet } from '../core/policy.ts';
 import { currentSkill, type Skill } from '../core/skills.ts';
-import { allowedCapabilities, extractCapabilities, isEmpty, type Capabilities } from '../core/capabilities.ts';
+import { allowedCapabilities, extractCapabilities, isEmpty, NO_CAPABILITIES, type Capabilities, type CapabilityKind } from '../core/capabilities.ts';
+import { PRINT_UNDECLARED, staticAnalysis } from '../checks/static.ts';
 import { allowedOperations, describeOperation } from '../core/connectors.ts';
 import { refusalMessage, userReport } from '../core/reportView.ts';
 import { InfraError } from '../checks/runtime.ts';
@@ -35,7 +36,24 @@ import {
   type QA,
   type SampleFile,
 } from '../modules/types.ts';
-import { buildDescribeRequest, decodeImport, fallbackPlan, IMPORT_EXTENSIONS, IMPORT_MAX_BYTES, parseDescription, prepareImport } from './importer.ts';
+import { decodeImport, fallbackPlan, IMPORT_EXTENSIONS, IMPORT_MAX_BYTES, prepareImport } from './importer.ts';
+import { mechanicalFix } from './importFix.ts';
+import { applyFragmentAnswer, buildFragmentRequest, locateFragments } from './importRepair.ts';
+import { buildSecurityReport, type SecurityReport } from './importReport.ts';
+import {
+  analysisPdfContent,
+  buildEvaluationRequest,
+  buildRetroRequest,
+  buildRetroUpdateRequest,
+  computeMetrics,
+  condenseForAnalysis,
+  decide,
+  EvaluationSchema,
+  parseRetro,
+  redesignSpec,
+  type AnalysisState,
+  type Evaluation,
+} from './importAssess.ts';
 import { canEdit, canView, getTool } from '../catalog/access.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest } from './prompts.ts';
 import { isTable, profileFile, type FileProfile } from './profile.ts';
@@ -46,6 +64,8 @@ export class UserError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    /** Code lisible par l'interface (ex. consent_required : proposer « Se connecter »). */
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -73,6 +93,8 @@ interface SessionRow {
   base_attempt_id: number | null;
   import_source: string | null;
   pending_message: string | null;
+  import_analysis: string | null;
+  import_evaluation: string | null;
   user_message: string | null;
   skill_version: number | null;
   policy_version: number | null;
@@ -99,7 +121,7 @@ export interface AttemptRow {
 }
 
 /** Phase d'un traitement en arrière-plan (pour le relancer après un arrêt). */
-type Phase = 'analyze' | 'generate' | 'import';
+type Phase = 'analyze' | 'generate' | 'import' | 'import-fix' | 'retro' | 'evaluate';
 
 /**
  * Traitements en cours. Chacun porte un jeton : l'arrêt demandé par l'utilisateur retire le jeton, et toute
@@ -131,7 +153,7 @@ function background(id: string, phase: Phase, fn: () => Promise<void>) {
       fn().catch((e) => {
         if (e instanceof Cancelled || jobs.get(id)?.token !== token) return;
         console.error(`[session ${id}]`, e);
-        setStatus(id, 'error', { user_message: "Une erreur inattendue s'est produite. Vous pouvez réessayer.", error_detail: String((e as Error).stack ?? e) });
+        unexpectedFailure(id, phase, e);
       }),
     )
     .finally(() => {
@@ -139,6 +161,28 @@ function background(id: string, phase: Phase, fn: () => Promise<void>) {
       if (promises.get(id) === p) promises.delete(id);
     });
   promises.set(id, p);
+}
+
+/**
+ * Erreur imprévue d'un traitement en arrière-plan : la conversation dit à quelle étape et pourquoi, et propose de
+ * relancer l'étape (une cause passagère ou corrigée entre-temps par un administrateur ne demande rien d'autre).
+ */
+function unexpectedFailure(id: string, phase: Phase, e: unknown) {
+  const step = readLog(id).findLast((x) => x.state === 'running')?.label;
+  const reason = String((e as Error)?.message ?? e).replace(/\s+/g, ' ').trim().slice(0, 300);
+  const where = step ? ` pendant l'étape « ${step} »` : '';
+  setStatus(
+    id,
+    'error',
+    {
+      progress: null,
+      user_message:
+        `La Forge a rencontré un problème imprévu${where}${reason ? ` : ${reason}${/[.!?…]$/.test(reason) ? '' : '.'}` : '.'} ` +
+        "Vous pouvez relancer : si le problème revient, signalez-le à l'administrateur de la Forge.",
+      error_detail: String((e as Error)?.stack ?? e),
+    },
+    { phase, retry: true, cause: 'internal' },
+  );
 }
 
 function getSession(id: string): SessionRow {
@@ -601,8 +645,16 @@ export function sendMessage(id: string, user: User, message: string): void {
   if (text.length < 2) throw new UserError('Votre message est vide.');
   if (text.length > 4000) throw new UserError('Votre message est trop long (4 000 caractères maximum).');
 
+  // Analyse fonctionnelle d'un outil importé en attente de validation : le message la corrige (sans renvoyer le code).
+  const analysis = json.parse<AnalysisState | null>(s.import_analysis, null);
+  const lastAssistant = one<{ kind: string }>("SELECT kind FROM session_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1", [id]);
+  if (s.mode === 'import' && s.status === 'nonconforming' && analysis && !analysis.validated && lastAssistant?.kind === 'retro') {
+    answerRetro(id, user, { remark: text });
+    return;
+  }
+
   // Import dont l'analyse n'a pas abouti (arrêtée ou en erreur) : on la relance, avec cette précision.
-  if (s.mode === 'import' && !s.base_attempt_id) {
+  if (s.mode === 'import' && !s.base_attempt_id && !one('SELECT 1 FROM gen_attempts WHERE session_id = ?', [id])) {
     const request = importRequest(id);
     const note = [request.note, text].filter(Boolean).join('\n').slice(0, 2000);
     addMessage(id, 'user', 'message', text);
@@ -694,6 +746,11 @@ interface CheckContext {
   deps: DependenciesDoc;
   skill: Skill;
   samples: SampleFile[];
+  /**
+   * Code soumis à la relecture par une seconde IA : par défaut tout l'outil ; null = pas de relecture (outil importé,
+   * dont le code n'est envoyé à aucune IA sans l'accord de l'utilisateur).
+   */
+  review?: string | null;
 }
 
 /**
@@ -753,7 +810,8 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
     throw e;
   }
   const reviewRule = c.rules.get('review.llm');
-  if (getAppConfig().pipeline.llmReview && reviewRule?.enabled && !results.some((r) => r.verdict === 'fail' && r.severity === 'blocking')) {
+  const reviewSource = c.review === undefined ? c.module.reviewSource(artifact) : c.review;
+  if (reviewSource !== null && getAppConfig().pipeline.llmReview && reviewRule?.enabled && !results.some((r) => r.verdict === 'fail' && r.severity === 'blocking')) {
     let reviewer: LlmProvider | undefined;
     try {
       reviewer = reviewProviderForUser(c.userId);
@@ -762,7 +820,7 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
     }
     if (reviewer) {
       startStep(id, 'Relecture du code par une seconde IA', { group, estimateMs: estimate('review', reviewer.model) });
-      const review = await llmReview(c.module.reviewSource(artifact), id, c.userId, reviewRule);
+      const review = await llmReview(reviewSource, id, c.userId, reviewRule);
       results.push(review);
       endStep(
         id,
@@ -775,11 +833,24 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
 }
 
 /** Accès déclarés par l'outil, en clair pour l'utilisateur (journal d'avancement). */
+/**
+ * Outil importé qui imprime (window.print) : l'impression est déclarée d'office, sans toucher au code. C'est la seule
+ * correction nécessaire, et elle n'ouvre que l'impression du navigateur à cet outil (bac à sable avec allow-modals).
+ */
+function declarePrint(draft: Draft, rules: RuleSet, kinds: readonly CapabilityKind[]): Draft {
+  if (!kinds.includes('print') || draft.manifest.capabilities?.print) return draft;
+  const found = staticAnalysis(draft.source, rules).results.find((r) => r.ruleId === 'js.dialogs');
+  if (!found?.findings.some((f) => f.message === PRINT_UNDECLARED)) return draft;
+  return { ...draft, manifest: { ...draft.manifest, capabilities: { ...(draft.manifest.capabilities ?? NO_CAPABILITIES), print: true } } };
+}
+
 function describeCapabilities(c: Capabilities | undefined): string[] {
   if (!c) return [];
   return [
     ...c.slots.map((s) => `Accès déclaré : « ${s.label} » (${s.access === 'read' ? 'lecture' : 'enregistrement, sans écraser de fichier'}), dossier choisi par l'utilisateur.`),
     ...(c.settings ? ["Accès déclaré : réglages de l'utilisateur conservés par la Forge."] : []),
+    ...(c.print ? ["Accès déclaré : impression par le navigateur (papier ou PDF)."] : []),
+    ...(c.dialogs ? ["Accès déclaré : messages et questions affichés par la Forge, au nom de l'outil."] : []),
     ...(c.connectors ?? []).map((ref) => {
       const d = describeOperation(ref);
       return `Accès déclaré : « ${d?.label ?? ref} » (${d?.connector ?? 'connecteur'}), interrogé par la Forge, en lecture.`;
@@ -887,10 +958,14 @@ async function generate(id: string): Promise<void> {
     const make = (dataBlock: string) => (prev ? module.buildRepairRequest({ ...ctx, dataBlock }, prev, failures) : module.buildGenerationRequest({ ...ctx, dataBlock }));
     let text: string;
     try {
-      text = (await callWithFiles(id, provider, files, make, profiles)).text;
+      const answer = await callWithFiles(id, provider, files, make, profiles);
+      // Un outil coupé en cours d'écriture est inutilisable, et un nouvel essai serait coupé au même endroit.
+      if (answer.truncated) throw new LlmError(`Réponse coupée à la longueur maximale (${answer.usage?.outputTokens ?? '?'} tokens écrits).`, false);
+      text = answer.text;
     } catch (e) {
       if (e instanceof Cancelled) throw e;
-      const situation = s.mode === 'import' ? 'import' : baseSource ? 'conversation' : profiles.length ? 'files' : 'request';
+      const redesign = s.skill_id === 'html-redesign' && !baseSource;
+      const situation = s.mode === 'import' && !redesign ? 'import' : baseSource ? 'conversation' : profiles.length ? 'files' : 'request';
       llmFailed(id, e, prev ? "corriger l'outil" : baseSource ? "modifier l'outil" : "fabriquer l'outil", situation, 'generate');
       return;
     }
@@ -964,7 +1039,9 @@ async function generate(id: string): Promise<void> {
         'result',
         fromImport
           ? 'Voici votre outil corrigé : il passe désormais tous les contrôles bloquants. Essayez-le ci-dessous avant de le publier.'
-          : s.base_attempt_id
+          : s.mode === 'import' && s.skill_id === 'html-redesign' && !s.base_attempt_id
+            ? "Voici votre outil reconstruit à partir de son analyse validée : il a passé les contrôles. Essayez chaque fonction gardée ci-dessous avant de le publier."
+            : s.base_attempt_id
             ? 'Voici la version modifiée. Essayez-la ci-dessous.'
             : 'Votre outil est prêt et a passé les contrôles. Essayez-le ci-dessous.',
         { attemptId, status: report.status, corrections, toolName: plan.toolName, log: readLog(id), ...(initialFailures.length ? { fixed: initialFailures } : {}) },
@@ -1038,30 +1115,19 @@ async function importAnalyze(id: string, fileName: string, note: string): Promis
   const prep = prepareImport(s.import_source ?? '', allowed);
   endStep(id, 'done', [`${plural(prep.stats.lines, 'ligne')}, ${plural(prep.stats.scripts, 'script')}.`, ...prep.notes]);
 
-  // 2. Description de l'outil par l'IA (facultative : les contrôles n'en dépendent pas).
-  let plan = fallbackPlan(prep.title, fileName);
-  let provider: LlmProvider | undefined;
-  try {
-    provider = providerForUser(s.user_id);
-  } catch {
-    // Pas de service d'IA : l'outil est tout de même contrôlé ; seule la correction automatique sera indisponible.
-  }
-  if (provider) {
-    startStep(id, "Analyse du fonctionnement de l'outil par l'IA", { estimateMs: estimate('analyze', provider.model) });
-    try {
-      const res = await callLlm(provider, buildDescribeRequest(prep.source, fileName, note), id);
-      plan = parseDescription(parseJsonObject(res.text));
-      endStep(id, 'done', [plan.summary]);
-    } catch {
-      endStep(id, 'skipped', ['Description automatique indisponible : le nom est repris du titre de la page.']);
-    }
-  }
+  // 2. Aucune IA à ce stade : le code n'est envoyé à personne avant que l'utilisateur ait lu le rapport de sécurité.
+  const plan = fallbackPlan(prep.title, fileName);
+  void note;
 
   // 3. Mise au format de la Forge puis contrôles, exactement comme pour un outil fabriqué.
   // Outil téléchargé depuis la Forge : sa déclaration de capacités est reprise (le packaging réinsère déclaration et SDK).
   const embedded = extractCapabilities(s.import_source ?? '');
   const capabilities = embedded.error || isEmpty(embedded.capabilities) ? undefined : embedded.capabilities;
-  const draft: Draft = { source: prep.source, manifest: { dependencies: prep.dependencies, assertions: [], ...(capabilities ? { capabilities } : {}) } };
+  const draft = declarePrint(
+    { source: prep.source, manifest: { dependencies: prep.dependencies, assertions: [], ...(capabilities ? { capabilities } : {}) } },
+    rules,
+    allowedCapabilities(skill),
+  );
   let artifact: PackagedArtifact | undefined;
   let results: CheckResult[] = [];
   let beforeAfter: BeforeAfter | undefined;
@@ -1077,7 +1143,8 @@ async function importAnalyze(id: string, fileName: string, note: string): Promis
     endStep(id, 'failed', [rule?.title ?? e.message]);
   }
   if (artifact) {
-    const checked = await checkArtifact({ id, userId: s.user_id, module, rules, policy: policy.content, deps: deps.content, skill, samples: [] }, artifact, draft.manifest);
+    // Pas de relecture par une IA : le code importé n'est envoyé à aucune IA avant l'accord de l'utilisateur.
+    const checked = await checkArtifact({ id, userId: s.user_id, module, rules, policy: policy.content, deps: deps.content, skill, samples: [], review: null }, artifact, draft.manifest);
     if (!checked) return;
     results = checked.results;
     beforeAfter = checked.beforeAfter;
@@ -1108,30 +1175,267 @@ async function importAnalyze(id: string, fileName: string, note: string): Promis
     setStatus(id, 'ready', { progress: null, plan: JSON.stringify(plan), final_attempt_id: attemptId, user_message: null });
     return;
   }
-  const failures = codeFailureLines(results);
-  // La correction transmet tout le code au modèle : si la limite publiée par le fournisseur est dépassée,
-  // on le dit tout de suite plutôt que d'échouer après un appel inutile.
-  let tooLarge: string | undefined;
-  if (provider) {
-    const limit = (await provider.capabilities?.().catch(() => undefined))?.maxInputTokens;
-    const estimated = Math.ceil((prep.source.length + 30_000) / 4);
-    if (limit && estimated > limit)
-      tooLarge =
-        `La correction automatique est impossible avec le modèle d'IA choisi : votre outil représente environ ${estimated.toLocaleString('fr-FR')} tokens, ` +
-        `au-delà de sa capacité (${limit.toLocaleString('fr-FR')}). Allégez le fichier (bibliothèques recopiées, données ou images intégrées…) puis importez-le à nouveau, ` +
-        "ou choisissez dans vos préférences un modèle qui accepte des contenus plus longs.";
+  // 4. Rapport de sécurité, sans IA : ce que la Forge corrigera seule, ce qui demandera l'IA (morceaux ciblés).
+  startStep(id, 'Rapport de sécurité (sans IA)');
+  const allowedNames = allowed.map((d) => d.name);
+  const auto = mechanicalFix(draft.source, allowedNames);
+  const autoDraft = withDependencies({ ...draft, source: auto.source }, auto.dependencies);
+  const afterAuto = auto.edits ? await staticResults(module, autoDraft, { rules, policy: policy.content, deps: deps.content, skill, toolName: plan.toolName }) : results;
+  const remaining = afterAuto.filter((r) => r.verdict === 'fail' && r.severity === 'blocking');
+  const located = remaining.length ? locateFragments(autoDraft.source, remaining, rules) : { fragments: [], unlocated: [] };
+  const chars = located.fragments.reduce((n, f) => n + f.code.length, 0);
+  const security = buildSecurityReport({
+    fileName,
+    bytes: Buffer.byteLength(s.import_source ?? '', 'utf8'),
+    lines: prep.stats.lines,
+    original: results,
+    afterAuto: auto.edits ? afterAuto : undefined,
+    autoChanges: auto.changes,
+    ai: { fragments: located.fragments.length, chars, tokens: Math.ceil((chars + 6000) / 4), unlocated: located.unlocated.length },
+  });
+  endStep(id, 'done', [security.headline]);
+  let provider: LlmProvider | undefined;
+  try {
+    provider = providerForUser(s.user_id);
+  } catch {
+    // Pas de service d'IA : seule la correction automatique (sans IA) est possible.
   }
-  addMessage(
-    id,
-    'assistant',
-    'import-report',
+  const failures = codeFailureLines(results);
+  // Tout se corrige sans IA : correction directe. Sinon, l'outil est d'abord analysé puis évalué (lots 2 et 3).
+  const canFix = security.verdict === 'auto';
+  const canAnalyze = security.verdict === 'ai' && !!provider;
+  const retroEstimate = canAnalyze ? await aiEstimate(s.user_id, retroInputTokens(condenseForAnalysis(draft.source).code), RETRO_OUTPUT) : null;
+  const text =
     `Votre outil ne respecte pas encore ${plural(failures.length, 'règle')} de sécurité bloquante${failures.length > 1 ? 's' : ''}. ` +
-      (!provider
-        ? "La correction automatique nécessite un service d'intelligence artificielle, qui n'est pas configuré pour vous."
-        : tooLarge ?? 'Je peux le corriger automatiquement : je modifie uniquement ce qui pose problème, puis je relance tous les contrôles.'),
-    { attemptId, failures, about: plan.summary, canFix: !!provider && !tooLarge, log: readLog(id) },
-  );
+    (security.verdict === 'auto'
+      ? "Bonne nouvelle : la Forge peut tout corriger seule, sans IA, en ne modifiant que les endroits concernés. Lisez le rapport ci-dessous, puis lancez la correction."
+      : !provider
+        ? "Une partie de la correction nécessite un service d'intelligence artificielle, qui n'est pas configuré pour vous."
+        : "Lisez le rapport ci-dessous. Une partie de la correction demande l'IA : je vous propose d'abord d'analyser le fonctionnement de votre outil. " +
+          "Vous validerez cette analyse, puis je vous dirai s'il vaut mieux le corriger ou le reconstruire.");
+  addMessage(id, 'assistant', 'import-report', text, { attemptId, failures, about: plan.summary, canFix, canAnalyze, retroEstimate, security, log: readLog(id) });
   setStatus(id, 'nonconforming', { progress: null, plan: JSON.stringify(plan), final_attempt_id: attemptId, base_attempt_id: attemptId, user_message: null });
+}
+
+const morceaux = (n: number) => `${n} morceau${n > 1 ? 'x' : ''}`;
+
+/** Ajoute des bibliothèques de la liste blanche au manifeste d'un brouillon. */
+function withDependencies(draft: Draft, names: string[]): Draft {
+  const dependencies = [...new Set([...draft.manifest.dependencies, ...names])];
+  return { source: draft.source, manifest: { ...draft.manifest, dependencies } };
+}
+
+/** Contrôles du code seulement (sans test dans le navigateur) : rapide, pour classer les points avant correction. */
+async function staticResults(
+  module: GeneratorModule,
+  draft: Draft,
+  c: { rules: RuleSet; policy: PolicyDoc; deps: DependenciesDoc; skill: Skill; toolName: string },
+): Promise<CheckResult[]> {
+  try {
+    const artifact = module.package(draft, { policy: c.policy, dependencies: c.deps, skill: c.skill, toolName: c.toolName });
+    const out = await module.check(artifact, { rules: c.rules, policy: c.policy, dependencies: c.deps, skill: c.skill, manifest: draft.manifest, samples: [], runtime: false });
+    return out.results;
+  } catch (e) {
+    if (!(e instanceof PackagingError)) throw e;
+    const rule = c.rules.get(e.ruleId);
+    return [{ ...failureResult(e.ruleId, rule?.title ?? e.ruleId, e.message, 'dependencies'), userMessage: rule?.userMessage }];
+  }
+}
+
+/** Rapport de sécurité de la dernière analyse d'un outil importé (téléchargement en PDF). */
+export function importSecurityReport(id: string, user: User): SecurityReport {
+  ownSession(id, user);
+  const m = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND kind = 'import-report' ORDER BY id DESC LIMIT 1", [id]);
+  const security = json.parse<{ security?: SecurityReport }>(m?.data, {}).security;
+  if (!security) throw new UserError('Aucun rapport de sécurité pour cette demande.', 404);
+  return security;
+}
+
+/**
+ * Correction d'un outil importé : d'abord les corrections mécaniques de la Forge (sans IA), puis, s'il reste des
+ * problèmes, une correction CIBLÉE par l'IA des seuls morceaux de code concernés, autant de fois que permis.
+ * Tous les contrôles (dont le test dans le navigateur isolé) sont relancés après chaque étape.
+ */
+async function importRepair(id: string): Promise<void> {
+  const s = getSession(id);
+  const module = getModule(s.module_id);
+  const policy = currentPolicy();
+  const deps = currentDependencies();
+  const skillV = currentSkill(s.skill_id);
+  const skill = skillV.content;
+  const rules = resolveRules(policy.content, module.manifest.mandatoryChecks);
+  const cfg = getAppConfig().pipeline;
+  const plan = json.parse<Plan>(s.plan, { title: '', summary: s.description, steps: [], toolName: 'Outil', toolDescription: '' });
+  run('UPDATE gen_sessions SET skill_version = ?, policy_version = ?, deps_version = ? WHERE id = ?', [skillV.version, policy.version, deps.version, id]);
+  const base = one<{ draft: string | null; manifest: string | null; report: string | null }>('SELECT draft, manifest, report FROM gen_attempts WHERE id = ? AND session_id = ?', [
+    s.base_attempt_id,
+    id,
+  ]);
+  if (!base?.draft) throw new UserError('Aucune correction à lancer.');
+  const allowed = skill.dependencies.flatMap((d) => {
+    const e = findDependency(deps.content, d.name, d.version);
+    return e && module.manifest.allowedDependencies.includes(d.name) ? [e] : [];
+  });
+  const initial = json.parse<CheckReport | null>(base.report, null);
+  const initialFailures = codeFailureLines(initial?.results.filter((r) => r.verdict === 'fail' && r.severity === 'blocking') ?? []);
+  // Relecture par une seconde IA limitée aux morceaux réécrits par l'IA (les corrections mécaniques sont connues).
+  const aiCode: string[] = [];
+  const checkCtx: CheckContext = { id, userId: s.user_id, module, rules, policy: policy.content, deps: deps.content, skill, samples: [], review: null };
+  const ctx: GenerationContext = {
+    skill,
+    plan,
+    description: s.description,
+    answers: [],
+    profiles: [],
+    dataBlock: '',
+    allowedDependencies: allowed,
+    allowedCapabilities: allowedCapabilities(skill),
+    allowedOperations: allowedOperations(skill),
+  };
+  resetLog(id);
+
+  // 1. Corrections mécaniques, sans IA.
+  startStep(id, 'Corrections automatiques de la Forge (sans IA)');
+  const auto = mechanicalFix(base.draft, allowed.map((d) => d.name));
+  let draft = declarePrint(
+    withDependencies({ source: auto.source, manifest: json.parse(base.manifest, { dependencies: [], assertions: [] }) }, auto.dependencies),
+    rules,
+    allowedCapabilities(skill),
+  );
+  endStep(id, 'done', auto.changes.length ? auto.changes : ['Rien à corriger automatiquement.']);
+  const changes = [...auto.changes];
+
+  let provider: LlmProvider | undefined;
+  let failures: CheckResult[] = [];
+  let aiRounds = 0;
+  for (let round = 0; ; round++) {
+    const group = round === 0 ? 'Après les corrections automatiques' : `Correction ciblée ${round} sur ${cfg.maxAttempts}`;
+    let results: CheckResult[];
+    let artifact: PackagedArtifact | undefined;
+    let beforeAfter: BeforeAfter | undefined;
+    startStep(id, "Assemblage de l'outil (bibliothèques autorisées, politique de sécurité)", { group });
+    try {
+      artifact = module.package(draft, { policy: policy.content, dependencies: deps.content, skill, toolName: plan.toolName });
+      endStep(id, 'done', [
+        ...(draft.manifest.dependencies.length ? [`Bibliothèques embarquées : ${draft.manifest.dependencies.join(', ')}.`] : []),
+        ...describeCapabilities(draft.manifest.capabilities),
+      ]);
+    } catch (e) {
+      if (!(e instanceof PackagingError)) throw e;
+      const rule = rules.get(e.ruleId);
+      results = [{ ...failureResult(e.ruleId, rule?.title ?? e.ruleId, e.message, 'dependencies'), userMessage: rule?.userMessage }];
+      endStep(id, 'failed', [rule?.title ?? e.message]);
+    }
+    if (artifact) {
+      const checked = await checkArtifact(checkCtx, artifact, draft.manifest, group);
+      if (!checked) return;
+      results = checked.results;
+      beforeAfter = checked.beforeAfter;
+    }
+    const report = summarize(results!, policy.version, deps.version);
+    checkpoint(id);
+    const attemptId = Number(
+      run(
+        `INSERT INTO gen_attempts (session_id, attempt, provider, model, draft, manifest, artifact, sha256, report, status, before_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          round + 1,
+          round === 0 ? 'forge' : provider!.id,
+          round === 0 ? null : provider!.model,
+          draft.source,
+          JSON.stringify(draft.manifest),
+          artifact?.content ?? null,
+          artifact?.sha256 ?? null,
+          JSON.stringify(report),
+          report.status,
+          beforeAfter ? JSON.stringify(beforeAfter) : null,
+        ],
+      ).lastInsertRowid,
+    );
+    recordResults('generation', attemptId, results!);
+    audit(s.user_id, 'import.fix', 'session', id, { round, status: report.status, failed: results!.filter((r) => r.verdict === 'fail').map((r) => r.ruleId) });
+
+    if (report.blockingFailures === 0 && artifact) {
+      startStep(id, 'Outil prêt', { group });
+      endStep(id, 'done', [
+        aiRounds
+          ? `Corrigé par la Forge puis par ${plural(aiRounds, 'correction ciblée')} de l'IA : tous les contrôles bloquants sont passés.`
+          : "Corrigé par la Forge, sans IA : tous les contrôles bloquants sont passés.",
+      ]);
+      addMessage(
+        id,
+        'assistant',
+        'result',
+        "Voici votre outil corrigé : il passe désormais tous les contrôles bloquants. Essayez-le ci-dessous avant de le publier : vérifiez en particulier les boutons et l'affichage des résultats.",
+        { attemptId, status: report.status, corrections: 1 + aiRounds, toolName: plan.toolName, log: readLog(id), fixed: initialFailures, changes },
+      );
+      setStatus(id, 'ready', { progress: null, final_attempt_id: attemptId, user_message: null });
+      return;
+    }
+    failures = results!.filter((r) => r.verdict === 'fail' && r.severity === 'blocking');
+    if (aiRounds >= cfg.maxAttempts) break;
+
+    // 2. Correction ciblée : seuls les morceaux de code en cause partent à l'IA.
+    const located = locateFragments(draft.source, failures, rules);
+    if (!located.fragments.length) {
+      startStep(id, "Correction ciblée par l'IA", { group });
+      endStep(id, 'failed', ['Les problèmes restants ne peuvent pas être rattachés à un endroit précis du code.', ...located.unlocated.slice(0, 5)]);
+      break;
+    }
+    if (!provider) {
+      try {
+        provider = providerForUser(s.user_id);
+      } catch (e) {
+        llmFailed(id, e, "corriger l'outil", 'import', 'import-fix');
+        return;
+      }
+    }
+    aiRounds++;
+    const chars = located.fragments.reduce((n, f) => n + f.code.length, 0);
+    startStep(id, "Correction ciblée par l'IA", {
+      group: `Correction ciblée ${aiRounds} sur ${cfg.maxAttempts}`,
+      estimateMs: estimate('repair_fragment', provider.model),
+      details: [
+        `${morceaux(located.fragments.length)} de code envoyé${located.fragments.length > 1 ? 's' : ''} (environ ${Math.ceil(chars / 4).toLocaleString('fr-FR')} tokens), jamais le fichier entier.`,
+        `À corriger : ${failureLines(failures).join(' ; ')}`,
+      ],
+    });
+    let answer: ReturnType<typeof applyFragmentAnswer>;
+    try {
+      const res = await callLlm(provider, buildFragmentRequest(located.fragments, ctx, !!draft.manifest.capabilities?.settings), id);
+      answer = applyFragmentAnswer(draft.source, located.fragments, parseJsonObject(res.text));
+    } catch (e) {
+      if (e instanceof Cancelled) throw e;
+      if (e instanceof SyntaxError || e instanceof z.ZodError) {
+        endStep(id, 'failed', ["La réponse de l'IA n'était pas exploitable : nouvel essai."]);
+        continue;
+      }
+      llmFailed(id, e, "corriger l'outil", 'import', 'import-fix');
+      return;
+    }
+    endStep(id, answer.applied ? (answer.rejected.length ? 'warning' : 'done') : 'failed', [
+      `${morceaux(answer.applied)} remis en place sur ${located.fragments.length}.`,
+      ...answer.rejected,
+      ...answer.changes,
+    ]);
+    if (!answer.applied) continue;
+    changes.push(...answer.changes);
+    aiCode.push(...answer.codes);
+    checkCtx.review = aiCode.join('\n\n');
+    const kinds = allowedCapabilities(skill);
+    const current = draft.manifest.capabilities ?? NO_CAPABILITIES;
+    const next = {
+      ...current,
+      ...(answer.settings && kinds.includes('settings') ? { settings: true } : {}),
+      ...(answer.dialogs && kinds.includes('dialogs') ? { dialogs: true } : {}),
+    };
+    const capabilities = isEmpty(next) ? draft.manifest.capabilities : next;
+    const extra = answer.dependencies.filter((d) => allowed.some((a) => a.name === d));
+    draft = withDependencies({ source: answer.source, manifest: { ...draft.manifest, ...(capabilities ? { capabilities } : {}) } }, extra);
+  }
+  setStatus(id, 'failed', { progress: null, user_message: refusalMessage(failures) });
+  audit(s.user_id, 'import.fix.refused', 'session', id, { rules: failures.map((f) => f.ruleId) });
 }
 
 /** Nom du fichier importé et précision initiale (premier message de la session). */
@@ -1146,11 +1450,264 @@ export function fixImport(id: string, user: User): void {
   const s = ownSession(id, user);
   if (s.status !== 'nonconforming' || !s.base_attempt_id) throw new UserError('Aucune correction à lancer.');
   const report = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND kind = 'import-report' ORDER BY id DESC LIMIT 1", [id]);
-  if (json.parse<{ canFix?: boolean }>(report?.data, {}).canFix === false) throw new UserError("La correction automatique n'est pas possible pour cet outil (voir le message ci-dessus).");
-  addMessage(id, 'user', 'confirm', 'Oui, corrige mon outil.');
+  const data = json.parse<{ canFix?: boolean; security?: SecurityReport }>(report?.data, {});
+  const evaluation = json.parse<Evaluation | null>(s.import_evaluation, null);
+  if (data.security?.verdict === 'ai') {
+    // Correction avec IA : seulement après l'analyse validée et l'évaluation, et jamais contre un refus.
+    if (!evaluation) throw new UserError("Analysez d'abord le fonctionnement de votre outil : la correction vous sera proposée après l'évaluation.");
+    if (evaluation.recommendation === 'refus') throw new UserError("L'évaluation déconseille d'importer cet outil : la correction n'est pas proposée.");
+  } else if (data.canFix === false) throw new UserError("La correction automatique n'est pas possible pour cet outil (voir le message ci-dessus).");
+  addMessage(id, 'user', 'confirm', 'Oui, corrige mon outil.', { fix: true });
   setStatus(id, 'generating', { progress: 'Correction de votre outil…', final_attempt_id: null });
   audit(user.id, 'session.fix', 'session', id);
+  background(id, 'import-fix', () => importRepair(id));
+}
+
+// ------------------------------------------------------------------ Import : analyse, évaluation, reconception (lots 2, 3, 5)
+
+/** Estimation de ce que coûtera un appel à l'IA : tokens, et dollars si le prix du modèle est connu. */
+export interface AiEstimate {
+  tokens: number;
+  usd: number | null;
+}
+
+const RETRO_OUTPUT = 6000;
+const EVAL_OUTPUT = 2500;
+const retroInputTokens = (code: string) => Math.ceil((code.length + 5000) / 4);
+
+async function aiEstimate(userId: number, input: number, output: number): Promise<AiEstimate | null> {
+  let provider: LlmProvider;
+  try {
+    provider = providerForUser(userId);
+  } catch {
+    return null;
+  }
+  const pricing = (await provider.capabilities?.().catch(() => undefined))?.pricing;
+  return { tokens: Math.round(input + output), usd: pricing ? input * pricing.input + output * pricing.output : null };
+}
+
+function importSecurity(id: string): SecurityReport | undefined {
+  const m = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND kind = 'import-report' ORDER BY id DESC LIMIT 1", [id]);
+  return json.parse<{ security?: SecurityReport }>(m?.data, {}).security;
+}
+
+/** Code de l'outil tel que déposé (bibliothèques reconnues déjà retirées). */
+function importedCode(s: SessionRow): string {
+  return one<{ draft: string | null }>('SELECT draft FROM gen_attempts WHERE session_id = ? AND attempt = 0 ORDER BY id LIMIT 1', [s.id])?.draft ?? s.import_source ?? '';
+}
+
+function requireAssessable(s: SessionRow): void {
+  if (s.mode !== 'import' || s.status !== 'nonconforming' || !s.base_attempt_id) throw new UserError("Cette étape n'est pas disponible pour cette demande.");
+}
+
+const isFormatError = (e: unknown) => e instanceof SyntaxError || e instanceof z.ZodError || (e as Error)?.message === 'Aucun objet JSON dans la réponse';
+
+/** Réponse de l'IA inexploitable : erreur relançable à l'identique. */
+function formatFailed(id: string, phase: Phase, e: unknown, what: string) {
+  endStep(id, 'failed', ["La réponse de l'IA n'était pas exploitable."]);
+  setStatus(
+    id,
+    'error',
+    { progress: null, user_message: `La réponse de l'IA n'était pas exploitable pour ${what}. Relancez : une nouvelle réponse sera demandée.`, error_detail: String((e as Error)?.message ?? e) },
+    { phase, retry: true, cause: 'format' },
+  );
+}
+
+/** Lot 2 : rétro-ingénierie de l'outil importé par l'IA (avec l'accord de l'utilisateur, coût affiché). */
+export function startRetro(id: string, user: User): void {
+  const s = ownSession(id, user);
+  requireAssessable(s);
+  if (importSecurity(id)?.verdict !== 'ai') throw new UserError("Votre outil se corrige sans IA : l'analyse de son fonctionnement n'est pas nécessaire.");
+  addMessage(id, 'user', 'confirm', 'Oui, analyse le fonctionnement de mon outil.', { intent: 'retro' });
+  setStatus(id, 'generating', { progress: 'Analyse du fonctionnement de votre outil…' });
+  audit(user.id, 'import.retro', 'session', id);
+  background(id, 'retro', () => retroJob(id, {}));
+}
+
+/** Réponses aux questions de l'analyse, ou correction libre : l'analyse est mise à jour (sans renvoyer le code). */
+export function answerRetro(id: string, user: User, input: { answers?: Record<string, string>; remark?: string }): void {
+  const s = ownSession(id, user);
+  requireAssessable(s);
+  const state = json.parse<AnalysisState | null>(s.import_analysis, null);
+  if (!state || state.validated) throw new UserError("Il n'y a pas d'analyse à compléter.");
+  const answers: QA[] = state.analysis.questions.flatMap((q) => {
+    const a = String(input.answers?.[q.id] ?? '').trim().slice(0, 1000);
+    return a ? [{ question: q.question, answer: a }] : [];
+  });
+  const remark = String(input.remark ?? '').trim().slice(0, 4000);
+  if (!answers.length && !remark) throw new UserError('Répondez au moins à une question, ou décrivez la correction à apporter.');
+  addMessage(id, 'user', 'message', [...answers.map((a) => `${a.question} → ${a.answer}`), remark].filter(Boolean).join('\n'), { intent: 'retro', answers, remark });
+  setStatus(id, 'generating', { progress: "Mise à jour de l'analyse…" });
+  audit(user.id, 'import.retro.answer', 'session', id, { answers: answers.length, remark: !!remark });
+  background(id, 'retro', () => retroJob(id, { answers, remark }));
+}
+
+/** Analyse validée par l'utilisateur : l'évaluation (lot 3) part aussitôt. */
+export function validateRetro(id: string, user: User): void {
+  const s = ownSession(id, user);
+  requireAssessable(s);
+  const state = json.parse<AnalysisState | null>(s.import_analysis, null);
+  if (!state) throw new UserError("Il n'y a pas d'analyse à valider.");
+  run('UPDATE gen_sessions SET import_analysis = ? WHERE id = ?', [JSON.stringify({ ...state, validated: true }), id]);
+  addMessage(id, 'user', 'confirm', "C'est bien ça : évalue mon outil.", { intent: 'evaluate' });
+  setStatus(id, 'generating', { progress: 'Évaluation de votre outil…' });
+  audit(user.id, 'import.retro.validate', 'session', id, { version: state.version });
+  background(id, 'evaluate', () => evaluateJob(id));
+}
+
+async function retroJob(id: string, payload: { answers?: QA[]; remark?: string }): Promise<void> {
+  const s = getSession(id);
+  const security = importSecurity(id);
+  const previous = json.parse<AnalysisState | null>(s.import_analysis, null);
+  const update = !!previous && !previous.validated && (!!payload.answers?.length || !!payload.remark);
+  resetLog(id);
+  let provider: LlmProvider;
+  try {
+    provider = providerForUser(s.user_id);
+  } catch (e) {
+    llmFailed(id, e, "analyser l'outil", 'import', 'retro');
+    return;
+  }
+  let state: AnalysisState;
+  try {
+    if (!update) {
+      const { code, removed } = condenseForAnalysis(importedCode(s));
+      const request = importRequest(id);
+      startStep(id, "Lecture du code de votre outil par l'IA", {
+        estimateMs: estimate('import_retro', provider.model),
+        details: [
+          `Code envoyé : environ ${retroInputTokens(code).toLocaleString('fr-FR')} tokens${removed.length ? `, sans ${removed.join(', ')}` : ''}.`,
+          "L'IA décrit ce que fait l'outil ; votre code n'est pas modifié.",
+        ],
+      });
+      const res = await callLlm(provider, buildRetroRequest(code, request.fileName, request.note, security), id);
+      const parsed = parseRetro(parseJsonObject(res.text), true);
+      state = { analysis: parsed.analysis, notes: parsed.notes!, answers: [], validated: false, version: 1 };
+    } else {
+      startStep(id, "Mise à jour de l'analyse avec vos précisions", {
+        estimateMs: estimate('import_retro', provider.model),
+        details: ["Le code n'est pas renvoyé : l'IA reprend l'analyse et vos précisions."],
+      });
+      const res = await callLlm(provider, buildRetroUpdateRequest(previous!, payload.answers ?? [], payload.remark ?? ''), id);
+      const parsed = parseRetro(parseJsonObject(res.text), false);
+      state = {
+        ...previous!,
+        analysis: parsed.analysis,
+        answers: [...previous!.answers, ...(payload.answers ?? []), ...(payload.remark ? [{ question: 'Correction apportée', answer: payload.remark }] : [])],
+        version: previous!.version + 1,
+      };
+    }
+  } catch (e) {
+    if (e instanceof Cancelled) throw e;
+    if (isFormatError(e)) formatFailed(id, 'retro', e, "l'analyse de votre outil");
+    else llmFailed(id, e, "analyser l'outil", 'import', 'retro');
+    return;
+  }
+  const n = state.analysis.features.length;
+  const q = state.analysis.questions.length;
+  endStep(id, 'done', [`${plural(n, 'fonction')} décrite${n > 1 ? 's' : ''}${q ? `, ${plural(q, 'question')} pour vous` : ''}.`]);
+  checkpoint(id);
+  run('UPDATE gen_sessions SET import_analysis = ?, import_evaluation = NULL WHERE id = ?', [JSON.stringify(state), id]);
+  const evaluateEstimate = await aiEstimate(s.user_id, Math.ceil((JSON.stringify(state).length + 6000) / 4), EVAL_OUTPUT);
+  addMessage(
+    id,
+    'assistant',
+    'retro',
+    update
+      ? "J'ai mis à jour l'analyse avec vos précisions. Vérifiez-la, puis validez-la ou corrigez encore ce qui ne va pas."
+      : "Voici ce que j'ai compris de votre outil. Vérifiez cette analyse : répondez aux questions, corrigez ce qui ne va pas, puis validez-la. Elle servira à évaluer l'outil, et de cahier des charges s'il faut le reconstruire.",
+    { analysis: state.analysis, version: state.version, evaluateEstimate, log: readLog(id) },
+  );
+  setStatus(id, 'nonconforming', { progress: null, user_message: null });
+}
+
+async function evaluateJob(id: string): Promise<void> {
+  const s = getSession(id);
+  const state = json.parse<AnalysisState | null>(s.import_analysis, null);
+  if (!state) throw new UserError("Il n'y a pas d'analyse à évaluer.");
+  const security = importSecurity(id);
+  const code = importedCode(s);
+  const metrics = computeMetrics(code);
+  resetLog(id);
+  let provider: LlmProvider;
+  try {
+    provider = providerForUser(s.user_id);
+  } catch (e) {
+    llmFailed(id, e, "évaluer l'outil", 'import', 'evaluate');
+    return;
+  }
+  let evaluation: Evaluation;
+  try {
+    startStep(id, "Évaluation de l'outil par l'IA", {
+      estimateMs: estimate('import_eval', provider.model),
+      details: ["Le code n'est pas renvoyé : l'IA s'appuie sur l'analyse validée, ses observations, les mesures du code et le rapport de sécurité."],
+    });
+    const res = await callLlm(provider, buildEvaluationRequest(state, metrics, security), id);
+    evaluation = decide(EvaluationSchema.parse(parseJsonObject(res.text)), state, metrics, security);
+  } catch (e) {
+    if (e instanceof Cancelled) throw e;
+    if (isFormatError(e)) formatFailed(id, 'evaluate', e, "l'évaluation de votre outil");
+    else llmFailed(id, e, "évaluer l'outil", 'import', 'evaluate');
+    return;
+  }
+  endStep(id, 'done', [`Indice de confiance : ${evaluation.confidence} %.`]);
+  checkpoint(id);
+  run('UPDATE gen_sessions SET import_evaluation = ? WHERE id = ?', [JSON.stringify(evaluation), id]);
+  const chars = security?.ai?.chars ?? 0;
+  const spec = redesignSpec(state, state.analysis.features.map((f) => f.id)).description;
+  const estimates = {
+    fix: chars ? await aiEstimate(s.user_id, security!.ai!.tokens, Math.ceil(chars / 3)) : null,
+    redesign: await aiEstimate(s.user_id, Math.ceil((spec.length + 12_000) / 4), Math.min(40_000, Math.ceil(code.length / 6) + 4000)),
+  };
+  const text =
+    evaluation.recommendation === 'correction'
+      ? `Je vous recommande de corriger votre outil (indice de confiance : ${evaluation.confidence} %). Lisez l'évaluation, puis lancez les travaux si vous êtes d'accord.`
+      : evaluation.recommendation === 'refonte'
+        ? `Je vous recommande de reconstruire votre outil à partir de son analyse validée (indice de confiance d'une correction : ${evaluation.confidence} %). Choisissez les fonctions à garder, puis lancez les travaux si vous êtes d'accord.`
+        : `Je vous déconseille d'importer cet outil dans la Forge : ni sa correction ni sa reconstruction ne sont réalistes (indice de confiance : ${evaluation.confidence} %). Le détail figure ci-dessous.`;
+  addMessage(id, 'assistant', 'evaluation', text, { evaluation, features: state.analysis.features, estimates, log: readLog(id) });
+  setStatus(id, 'nonconforming', { progress: null, user_message: null });
+}
+
+/** Lot 5 : reconstruction à partir de l'analyse validée, limitée aux fonctions gardées par l'utilisateur. */
+export function redesignImport(id: string, user: User, keep: string[]): void {
+  const s = ownSession(id, user);
+  requireAssessable(s);
+  const state = json.parse<AnalysisState | null>(s.import_analysis, null);
+  const evaluation = json.parse<Evaluation | null>(s.import_evaluation, null);
+  if (!state?.validated || !evaluation) throw new UserError("La reconstruction est proposée après l'analyse validée et l'évaluation de votre outil.");
+  if (evaluation.recommendation === 'refus') throw new UserError("L'évaluation déconseille d'importer cet outil : la reconstruction n'est pas proposée.");
+  const ids = new Set(state.analysis.features.map((f) => f.id));
+  const kept = [...new Set(keep.filter((k) => ids.has(k)))];
+  if (!kept.length) throw new UserError('Gardez au moins une fonction.');
+  const spec = redesignSpec(state, kept);
+  const dropped = spec.dropped.length;
+  addMessage(
+    id,
+    'user',
+    'confirm',
+    `Oui, reconstruis mon outil (${plural(kept.length, 'fonction')} gardée${kept.length > 1 ? 's' : ''}${dropped ? `, ${plural(dropped, 'fonction')} abandonnée${dropped > 1 ? 's' : ''}` : ''}).`,
+    { intent: 'redesign', keep: kept },
+  );
+  // Nouvel outil, fabriqué comme les autres avec un skill dédié : il ne repart pas du code importé.
+  run('UPDATE gen_sessions SET skill_id = ?, plan = ?, description = ?, answers = NULL, base_attempt_id = NULL, final_attempt_id = NULL WHERE id = ?', [
+    'html-redesign',
+    JSON.stringify(spec.plan),
+    spec.description,
+    id,
+  ]);
+  setStatus(id, 'generating', { progress: 'Reconstruction de votre outil…' });
+  audit(user.id, 'import.redesign', 'session', id, { kept: kept.length, dropped });
   background(id, 'generate', () => generate(id));
+}
+
+/** Analyse (et évaluation) d'un outil importé, pour le PDF. */
+export function importAnalysisDocument(id: string, user: User): ReturnType<typeof analysisPdfContent> & { fileName: string } {
+  const s = ownSession(id, user);
+  const state = json.parse<AnalysisState | null>(s.import_analysis, null);
+  if (!state) throw new UserError('Aucune analyse pour cette demande.', 404);
+  const fileName = importRequest(id).fileName;
+  return { ...analysisPdfContent(fileName, state, json.parse<Evaluation | null>(s.import_evaluation, null)), fileName };
 }
 
 // ------------------------------------------------------------------ Arrêt et reprise d'un traitement
@@ -1159,6 +1716,9 @@ const STOP_TEXT: Record<Phase, string> = {
   analyze: "C'est arrêté. Précisez ou reformulez votre demande ci-dessous, ou relancez l'analyse telle quelle.",
   generate: "C'est arrêté. La reformulation validée est conservée : relancez la fabrication, ou précisez votre demande ci-dessous.",
   import: "C'est arrêté. Relancez l'analyse de votre outil, ou ajoutez une précision ci-dessous.",
+  'import-fix': "C'est arrêté. Votre outil n'a pas été modifié : relancez la correction, ou ajoutez une précision ci-dessous.",
+  retro: "C'est arrêté. Votre outil n'a pas été modifié : relancez l'analyse de son fonctionnement.",
+  evaluate: "C'est arrêté. L'analyse validée est conservée : relancez l'évaluation.",
 };
 
 /**
@@ -1174,7 +1734,18 @@ export function stopSession(id: string, user: User): void {
 }
 
 function interruptedPhase(s: SessionRow): Phase {
-  return s.status === 'analyzing' ? 'analyze' : s.mode === 'import' && !one('SELECT 1 FROM gen_attempts WHERE session_id = ?', [s.id]) ? 'import' : 'generate';
+  if (s.status === 'analyzing') return 'analyze';
+  if (s.mode !== 'import') return 'generate';
+  if (!one('SELECT 1 FROM gen_attempts WHERE session_id = ?', [s.id])) return 'import';
+  const intent = lastIntent(s.id).intent;
+  return intent === 'fix' ? 'import-fix' : intent === 'retro' ? 'retro' : intent === 'evaluate' ? 'evaluate' : 'generate';
+}
+
+/** Dernière demande de l'utilisateur sur un outil importé : correction, analyse, évaluation, reconstruction. */
+function lastIntent(id: string): { intent?: string; answers?: QA[]; remark?: string } {
+  const last = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1", [id]);
+  const data = json.parse<{ fix?: boolean; intent?: string; answers?: QA[]; remark?: string }>(last?.data, {});
+  return data.fix ? { ...data, intent: 'fix' } : data;
 }
 
 function halt(id: string, phase: Phase, text: string, note: string) {
@@ -1267,12 +1838,40 @@ export function resumeSession(id: string, user: User): void {
   let phase = lastData.phase ?? 'analyze';
   if (phase === 'generate' && !s.plan) phase = 'analyze';
   if (phase === 'import' && s.base_attempt_id) phase = 'generate';
-  addMessage(id, 'user', 'confirm', phase === 'generate' ? 'Relancer la fabrication.' : "Relancer l'analyse.");
+  const previous = lastIntent(id);
+  addMessage(
+    id,
+    'user',
+    'confirm',
+    phase === 'import-fix'
+      ? 'Relancer la correction.'
+      : phase === 'evaluate'
+        ? "Relancer l'évaluation."
+        : phase === 'generate'
+          ? 'Relancer la fabrication.'
+          : "Relancer l'analyse.",
+    phase === 'import-fix'
+      ? { fix: true }
+      : phase === 'retro'
+        ? { intent: 'retro', answers: previous.answers, remark: previous.remark }
+        : phase === 'evaluate'
+          ? { intent: 'evaluate' }
+          : undefined,
+  );
   audit(user.id, 'session.resume', 'session', id, { phase });
   if (phase === 'import') {
     const request = importRequest(id);
     setStatus(id, 'generating', { progress: "Analyse de l'outil importé…" });
     background(id, 'import', () => importAnalyze(id, request.fileName, request.note));
+  } else if (phase === 'import-fix') {
+    setStatus(id, 'generating', { progress: 'Correction de votre outil…', final_attempt_id: null });
+    background(id, 'import-fix', () => importRepair(id));
+  } else if (phase === 'retro') {
+    setStatus(id, 'generating', { progress: 'Analyse du fonctionnement de votre outil…' });
+    background(id, 'retro', () => retroJob(id, { answers: previous.answers, remark: previous.remark }));
+  } else if (phase === 'evaluate') {
+    setStatus(id, 'generating', { progress: 'Évaluation de votre outil…' });
+    background(id, 'evaluate', () => evaluateJob(id));
   } else if (phase === 'generate') {
     setStatus(id, 'generating', { progress: 'Fabrication de votre outil…' });
     background(id, 'generate', () => generate(id));

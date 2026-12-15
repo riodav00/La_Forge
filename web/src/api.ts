@@ -2,6 +2,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Code renvoyé par le serveur (ex. consent_required : l'utilisateur doit se connecter au service). */
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -34,7 +36,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   noteBuild(res.headers.get('x-forge-build'));
   const text = await res.text();
   const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
-  if (!res.ok) throw new ApiError((data && (data as { error?: string }).error) || `Erreur ${res.status}`, res.status);
+  if (!res.ok) throw new ApiError((data && (data as { error?: string }).error) || `Erreur ${res.status}`, res.status, (data as { code?: string } | null)?.code);
   return data as T;
 }
 

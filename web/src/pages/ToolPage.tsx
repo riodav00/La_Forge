@@ -27,6 +27,9 @@ interface ToolDetail {
   shareUsers: number[];
   shareGroups: number[];
   last_check?: CheckReport | null;
+  /** Dernier rescan (règles actuelles) : prime sur le rapport de publication de la version. */
+  lastCheck: { at: string; policyVersion: number; depsVersion: number; report: UserReport | null } | null;
+  canFix: boolean;
   versions: {
     version: number;
     sha256: string;
@@ -62,6 +65,7 @@ export function ToolPage() {
   const [fullscreen, setFullscreen] = useState(false);
   const zone = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number>(600);
+  const [fixing, setFixing] = useState(false);
 
   // Changement d'outil (lien « dupliqué de ») : repartir d'une page vierge.
   useEffect(() => {
@@ -152,8 +156,30 @@ export function ToolPage() {
     }
   };
 
+  /** « Tenter de corriger » : la Forge ouvre une nouvelle version avec la demande de correction déjà envoyée. */
+  const fix = async () => {
+    if (!tool) return;
+    setFixing(true);
+    setError(null);
+    try {
+      const r = await api<{ id: string }>(`/api/tools/${tool.id}/fix`, { method: 'POST' });
+      navigate(`/demande/${r.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setFixing(false);
+    }
+  };
+  const fixButton = (secondary = false) =>
+    tool?.canFix && (
+      <button className={`btn${secondary ? ' secondaire' : ''}`} disabled={fixing} onClick={fix} title="Demander à la Forge une nouvelle version qui corrige les contrôles en échec">
+        {fixing ? 'Ouverture de la discussion…' : 'Tenter de corriger'}
+      </button>
+    );
+
   if (!tool) return <div className="page">{error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />}</div>;
   const current = tool.versions.find((v) => v.version === tool.current_version) ?? tool.versions[0];
+  // Le feu et le volet montrent d'abord l'état de l'outil avec les règles actuelles (dernier rescan).
+  const effective = tool.lastCheck?.report ?? current?.report ?? null;
   const showDetail = advanced || user.role === 'admin';
   const shownVersion = frame?.version || tool.current_version;
   const togglePanel = (p: Panel) => setPanel(panel === p ? null : p);
@@ -170,9 +196,9 @@ export function ToolPage() {
           </span>
         )}
         <span className="espace" />
-        {current?.report && (
+        {effective && (
           <button className="btn icone" title="Contrôles de sécurité et de qualité" onClick={() => togglePanel('controles')}>
-            <span className={`feu ${current.report.status}`} />
+            <span className={`feu ${effective.status}`} />
           </button>
         )}
         {tool.canEdit && (
@@ -199,7 +225,15 @@ export function ToolPage() {
             <div className="carte" style={{ margin: 24 }}>
               <p style={{ marginTop: 0 }}>Cet outil n'est pas utilisable pour le moment ({STATUS_LABEL[tool.status].toLowerCase()}).</p>
               {tool.status_reason && <div className="message erreur">{tool.status_reason}</div>}
-              <button className="btn secondaire" onClick={() => setPanel('controles')}>Voir les contrôles</button>
+              <div className="actions">
+                {fixButton()}
+                <button className="btn secondaire" onClick={() => setPanel('controles')}>Voir les contrôles</button>
+              </div>
+              {tool.canFix && (
+                <p className="aide" style={{ marginBottom: 0 }}>
+                  « Tenter de corriger » ouvre une discussion avec la Forge, qui prépare une nouvelle version d'après les contrôles en échec. Vous l'essayez avant de la publier ; l'outil actuel reste inchangé d'ici là.
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -275,7 +309,20 @@ export function ToolPage() {
             {panel === 'controles' && (
               <>
                 {tool.status_reason && <div className="message erreur">{tool.status_reason}</div>}
-                {current?.report ? (
+                {tool.lastCheck?.report ? (
+                  <>
+                    <h3 style={{ marginTop: 0 }}>Contrôles avec les règles actuelles</h3>
+                    <p className="aide" style={{ marginTop: 0 }}>Version {tool.current_version} recontrôlée le {formatDate(tool.lastCheck.at)}.</p>
+                    <SimpleReport report={tool.lastCheck.report} />
+                    {tool.canFix && <div className="actions">{fixButton()}</div>}
+                    {current?.report && (
+                      <details>
+                        <summary>Contrôles à la publication de la version {current.version}</summary>
+                        <SimpleReport report={current.report} />
+                      </details>
+                    )}
+                  </>
+                ) : current?.report ? (
                   <>
                     <h3 style={{ marginTop: 0 }}>Contrôles de la version {current.version}</h3>
                     <SimpleReport report={current.report} />
@@ -292,7 +339,7 @@ export function ToolPage() {
                 )}
                 {showDetail && tool.last_check && (
                   <details>
-                    <summary>Dernier rescan (politique v{tool.last_check.policyVersion}, liste blanche v{tool.last_check.depsVersion})</summary>
+                    <summary>Détail du dernier rescan (politique v{tool.last_check.policyVersion}, liste blanche v{tool.last_check.depsVersion})</summary>
                     <DetailedReport report={tool.last_check} />
                   </details>
                 )}

@@ -17,6 +17,8 @@
 config/            app.yaml, llm.yaml, policies.yaml, dependencies.yaml   (valeurs par défaut versionnées)
 skills/<id>/       skill.yaml + examples/                                    (skills initiaux)
 modules/<id>/      index.ts exportant un GeneratorModule                     (plugins, découverts automatiquement)
+server/src/connectors/oauth.ts  OAuth 2.0 des connecteurs (Client Credentials, Authorization Code + PKCE) — docs/CONNECTEURS.md
+modules/package.json  "type": "module" : sous tsx, les modules partagent ainsi la même instance des fichiers serveur (classes d'erreur, états)
 vendor/            bibliothèques autorisées, embarquées telles quelles (vérifiées par sha256)
 samples/           fichiers Excel/CSV synthétiques, dont un fichier piégé
 server/src/
@@ -57,6 +59,111 @@ cadrage ─► profilage LOCAL ─► clarification/reformulation (LLM, JSON) �
 - **Le LLM n'écrit que le code applicatif** et déclare ses bibliothèques. Le packager les insère depuis `vendor/` après
   vérification de l'empreinte, puis calcule les empreintes sha256 de tous les scripts pour la CSP :
   `script-src 'sha256-…'` seulement, ce qui rend inexécutable tout script injecté plus tard (innerHTML, `on*`…).
+
+## Import d'un outil existant (« Importer un outil »)
+
+Un fichier HTML existant n'est jamais réécrit en entier par l'IA : sur un gros outil (180 à 260 Ko, soit 45 à 65 000
+tokens), une réécriture complète était tronquée ou altérait l'outil.
+
+1. **Lecture et contrôles, sans IA** (`pipeline/importer.ts`, puis contrôles habituels). Le code n'est envoyé à
+   aucune IA à ce stade. Un fichier conforme passe directement à l'essai, sans modification.
+2. **Rapport de sécurité, sans IA** (`pipeline/importReport.ts`). Il traduit chaque point en langage simple
+   (pourquoi c'est un risque) et dit ce qu'en fera la Forge :
+   - correction seule, sans IA ;
+   - correction ciblée par l'IA, avec le nombre de morceaux de code et la taille envoyée ;
+   - pour information.
+   Il signale aussi les données personnelles ou les secrets qui pourraient partir avec un morceau. Il est affiché dans
+   la conversation et téléchargeable en PDF (`GET /api/sessions/:id/security-report.pdf`).
+   - Tout se corrige sans IA : la correction (étape 3) est proposée directement.
+   - Une partie demande l'IA : la Forge propose d'abord l'analyse du fonctionnement (étapes A et B ci-dessous). La
+     correction n'est possible qu'après l'évaluation.
+
+   Aucun travail ne démarre sans le clic de l'utilisateur. Le coût estimé de chaque appel à l'IA (tokens, et dollars si
+   le prix du modèle est connu) est affiché sur le bouton qui le lance.
+3. **Corrections mécaniques, sans IA** (`pipeline/importFix.ts`). Elles sont appliquées au texte d'origine, aux seuls
+   endroits concernés :
+   - `<link>` (polices Google, styles, icônes) et `@import` en ligne : retirés ;
+   - bibliothèque de la liste blanche chargée depuis Internet : la balise est retirée et la bibliothèque déclarée ;
+   - `onclick="…"` et autres gestionnaires, dans le HTML comme dans le HTML construit par le code (chaînes, gabarits,
+     concaténations) : renommés en `data-forge-onclick="…"` ;
+   - `el.innerHTML = …`, `+=`, `outerHTML`, `insertAdjacentHTML` avec un contenu variable : remplacés par
+     `__forgeHtml(el, …)`.
+
+   Un petit relais est ajouté avant le premier script :
+   - `__forgeHtml` assainit avec DOMPurify, puis insère des nœuds dans le bon contexte (lignes de tableau dans un
+     `<tbody>`, options dans un `<select>`).
+   - La délégation des événements **n'évalue jamais de code**. Elle ne comprend que des appels de fonctions de l'outil
+     avec des valeurs simples (texte, nombre, `this.value`, `event`), vérifiés à l'import, puis de nouveau à chaque
+     action.
+   - Les noms donnant accès à la fenêtre ou à du code dynamique sont refusés : `window`, `eval`, `setTimeout`,
+     `ownerDocument`, `constructor`…
+   - Les méthodes de l'élément ou de l'événement sont limitées à une liste (`preventDefault`, `focus`,
+     `classList.toggle`…).
+   - Un gestionnaire plus complexe est laissé tel quel, pour la correction ciblée.
+
+   Limite connue : DOMPurify conserve les attributs `data-*`. Une donnée piégée peut donc déclencher une fonction de
+   l'outil, avec des valeurs simples, mais jamais exécuter du code. Avant correction, elle pouvait exécuter n'importe quel
+   code.
+4. **Correction ciblée par l'IA** (`pipeline/importRepair.ts`, appel `repair_fragment`) :
+   - Les contrôles sont refaits sur le texte corrigé, pour situer chaque problème à la ligne près.
+   - Seule l'unité qui le contient part à l'IA : la fonction ou l'instruction (6 000 caractères au plus), ou l'élément
+     HTML pour un problème dans la page.
+   - Chaque morceau corrigé est vérifié, puis remis à sa place :
+     - le JavaScript doit être analysable ;
+     - aucun `<script>` n'est accepté dans un morceau HTML ;
+     - les scripts de la page doivent rester analysables une fois le morceau remis.
+   - L'IA décrit aussi, en mots simples, ce qui change pour l'utilisateur. Ces phrases sont affichées avec le résultat.
+   - Tous les contrôles, dont l'essai dans le navigateur isolé, sont relancés après chaque étape (3 corrections ciblées
+     au plus).
+   - Un échec qui ne peut pas être situé dans le code (par exemple une erreur à l'ouverture de l'outil) arrête la
+     correction.
+
+**A. Analyse du fonctionnement (rétro-ingénierie)** (`pipeline/importAssess.ts`, appel `import_retro`) :
+- L'IA reçoit le code **allégé** : sans les styles, les longs textes, les longues listes de données ni les images
+  intégrées (environ 35 à 40 000 tokens pour un outil de 180 à 260 Ko).
+- Elle décrit, en langage simple : à quoi sert l'outil, pour qui, ce qu'on lui fournit, ce qu'il produit, ses fonctions
+  avec leurs règles de gestion exactes, les données manipulées, et 0 à 5 questions. Elle note aussi des observations
+  techniques, non affichées, qui servent à l'évaluation.
+- L'utilisateur répond aux questions ou corrige l'analyse (dans la carte ou dans la conversation) : l'analyse est mise à
+  jour **sans renvoyer le code**. Puis il la valide.
+- L'analyse est conservée dans `gen_sessions.import_analysis`.
+
+**B. Évaluation** (appel `import_eval`), lancée dès la validation, sans renvoyer le code. Elle part de l'analyse validée,
+des observations techniques, de mesures calculées sans IA (fonctions, longueur de la plus longue, gestionnaires,
+insertions de HTML) et du rapport de sécurité. L'IA note la sécurité et la conception (1 à 5), l'effort pour sécuriser
+l'outil sans le casser, et estime un indice de confiance. La Forge ajuste cet indice par des règles fixes, affichées :
+- −20 si des problèmes ne peuvent pas être situés dans le code ;
+- −10 au-delà de 15 morceaux à corriger, −20 au-delà de 30 ;
+- −10 pour une fonction de plus de 300 lignes ;
+- −5 pour un code jugé complexe.
+
+Puis elle recommande :
+- **correction** si l'indice est d'au moins 60 % ;
+- sinon **reconstruction**, si l'IA la juge possible et qu'il y a 40 fonctions au plus ;
+- **refus**, de façon exceptionnelle : indice sous 25 % et reconstruction irréaliste. Ni correction ni reconstruction ne
+  sont alors possibles.
+- sinon, **correction** présentée comme une tentative.
+
+L'utilisateur choisit (correction ou reconstruction) quelle que soit la recommandation, sauf refus. L'analyse et
+l'évaluation se téléchargent en PDF (`GET /api/sessions/:id/analysis.pdf`), conservées dans
+`gen_sessions.import_evaluation`.
+
+**C. Reconstruction** (`POST /api/sessions/:id/redesign`) :
+- L'utilisateur coche les fonctions à garder : ce qu'il décoche simplifie l'outil.
+- Le cahier des charges est tiré de l'analyse validée : fonctions gardées avec leurs règles, fonctions abandonnées
+  citées pour ne pas être réalisées, et précisions de l'utilisateur.
+- La fabrication habituelle (`generate`) produit un outil neuf avec le skill `html-redesign`, sans reprendre le code
+  importé, puis le contrôle comme tout outil.
+
+**Relecture par une seconde IA** (`review.llm`) :
+- Elle n'a pas lieu sur un outil importé conforme : son code n'est envoyé à aucune IA sans l'accord de l'utilisateur.
+- Après une correction ciblée, elle ne porte que sur les morceaux réécrits par l'IA.
+- Un outil reconstruit est relu en entier, comme les outils fabriqués.
+
+Les étapes A et B s'arrêtent et se relancent comme les autres (phases `retro` et `evaluate`).
+
+L'utilisateur peut toujours décrire lui-même une modification dans la conversation : elle suit alors le parcours
+habituel de modification. Pendant la validation de l'analyse, un message la corrige.
 
 ## Questions ou modifications dans la conversation
 
@@ -104,8 +211,15 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
   valable 10 minutes.
 - En-tête `Content-Security-Policy` = directives de la meta + `sandbox allow-scripts allow-downloads` + `frame-ancestors`.
 - Affichage dans `<iframe sandbox="allow-scripts allow-downloads">` : origine opaque, pas de stockage, pas de popup,
-  pas de navigation du parent.
+  pas de fenêtre modale (`alert`, `confirm`, `prompt`, impression), pas de navigation du parent.
+- Seul un outil qui déclare l'impression (`"print": true`) reçoit en plus `allow-modals`, dans l'en-tête et dans
+  l'iframe. Ses messages et questions passent par la Forge (`forge.notify`, `forge.confirm`, `"dialogs": true`) ;
+  `alert`, `confirm` et `prompt` sont refusés dans le code (règle `js.dialogs`). Voir [CAPACITES.md](CAPACITES.md).
 - Un outil en quarantaine ou révoqué est refusé à la fois par l'API et par l'origine des outils.
+- La page de l'outil montre d'abord le dernier rescan (`tools.last_check`, contrôles de la version actuelle avec les règles
+  du jour) : feu et volet « Contrôles » ; le rapport de publication reste consultable en dessous. Le propriétaire d'un outil
+  au rescan rouge peut « Tenter de corriger » (`POST /api/tools/:id/fix`) : une nouvelle version est ouverte avec, pour
+  demande, les contrôles en échec (`fixRequest`, `core/reportView.ts`). L'outil reste en quarantaine jusqu'à la publication.
 - Accès facultatifs déclarés (dossiers choisis par l'utilisateur, réglages conservés) : servis par l'hôte de l'interface
   (`web/src/forgeHost.ts`) au SDK embarqué, par postMessage, après contrôle `caps.declared`. Voir [CAPACITES.md](CAPACITES.md).
 - API : l'outil appelle `forge.call('connecteur.operation', …)` ; la passerelle du serveur (`connectors/gateway.ts`) interroge
@@ -121,8 +235,21 @@ sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaqu
 
 ## Consommation de l'IA et économies (`usage/usage.ts`)
 
+- **Réponses en flux** (`stream: true`, format `chat/completions`) : le texte arrive au fil de l'eau. Le délai réglé
+  par l'administrateur ne compte que les silences ; une longue rédaction (reconstruction d'un outil) n'est donc pas
+  coupée tant que l'IA écrit, dans la limite de 20 minutes. Un fournisseur qui ignore le flux répond en JSON classique.
+  Une réponse vide indique la raison de fin et les tokens de réflexion consommés.
+- **Réflexion de l'IA** (Service IA › « Réflexion de l'IA avant d'écrire », `reasoning_effort`, courte par défaut) :
+  les modèles qui raisonnent prennent leur réflexion sur la longueur maximale de la réponse. Constaté avec Claude
+  Sonnet via LiteLLM sur une reconstruction d'outil : laissée au modèle, la réflexion consommait les 32 000 tokens
+  sans qu'une ligne soit écrite, et le proxy ne transmettait rien pendant plusieurs minutes ; en réflexion courte,
+  environ 10 000 tokens de réflexion, transmis au fil de l'eau, puis le code. En mode « laissée au modèle », une
+  réponse vide pour cette raison est reprise une fois en réflexion courte.
+- **Réponse coupée** à la longueur maximale pendant la fabrication : arrêt immédiat, sans nouvel essai (il serait
+  coupé au même endroit), avec le conseil d'augmenter la « Longueur maximale d'une réponse » ou de garder moins de
+  fonctions. Un outil d'une dizaine de fonctions peut demander 40 000 tokens ou plus, réflexion comprise.
 - **Chaque appel** au modèle enregistre ses Tokens (annoncés par le fournisseur, sinon estimés à 4 caractères par Token)
-  et son coût : en-tête `x-litellm-response-cost` de LiteLLM, sinon Tokens × prix du modèle. Les prix sont lus sur
+  et son coût : en-tête `x-litellm-response-cost` de LiteLLM pour une réponse classique, sinon Tokens × prix du modèle. Les prix sont lus sur
   `/v1/model/info` (ou `inputCostPer1M` / `outputCostPer1M` dans `config/llm.yaml`) et mémorisés dans `model_prices`,
   ce qui valorise aussi l'historique.
 - **Budget** : lu sur `/key/info` du proxy avec la clé de l'utilisateur (dépense, budget, période, renouvellement ;

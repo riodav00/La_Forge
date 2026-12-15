@@ -4,8 +4,8 @@ module: web-app
 description: Petite application autonome sans accès externe (calculateur, formulaire, liste de contrôle, visualisation).
 contract: none
 # Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
-# connecteurs du catalogue (docs/CONNECTEURS.md).
-capabilities: [local-folder, settings, connector]
+# connecteurs du catalogue (docs/CONNECTEURS.md), impression, messages et questions affichés par la Forge.
+capabilities: [local-folder, settings, connector, print, dialogs]
 
 scope: |
   Peut : calculateurs, simulateurs, formulaires à remplir puis imprimer ou télécharger, listes de contrôle,
@@ -18,7 +18,8 @@ instructions: |
   - Construire l'affichage avec createElement + textContent ; jamais de HTML construit à partir des saisies.
   - Les formulaires ne sont jamais envoyés : intercepter "submit" avec preventDefault().
   - Pour un export, générer le fichier localement (Blob + URL.createObjectURL + lien <a download>) ; pour
-    imprimer, utiliser window.print().
+    imprimer, utiliser window.print() en déclarant "print": true.
+  - Jamais alert(), confirm() ni prompt() : un message dans la page, ou forge.notify / forge.confirm ("dialogs": true).
   - Pour un graphique, utiliser Chart.js (variable globale Chart) en déclarant "chart.js" dans les dépendances,
     avec animation désactivée (options.animation = false).
   - Aucune persistance, sauf réglages déclarés (forge.settings) quand la demande le prévoit : sinon l'outil repart de zéro

@@ -67,6 +67,37 @@ describe('rescan du catalogue', () => {
     expect(res2.json().error).toMatch(/quarantaine/);
   });
 
+  it("la page de l'outil montre les contrôles du rescan ; « Tenter de corriger » ouvre une nouvelle version avec la demande", async () => {
+    const app = await buildApp();
+    const as = async (name: string) => {
+      const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: name, password: name } });
+      return { forge_sid: login.cookies.find((c) => c.name === 'forge_sid')!.value };
+    };
+    const owner = await as('alice');
+    const page = (await app.inject({ url: `/api/tools/${toolId}`, cookies: owner })).json();
+    // Le rapport de publication était vert : c'est celui du rescan, rouge, qui est remonté à tous.
+    expect(page.versions[0].report.status).not.toBe('red');
+    expect(page.lastCheck.report.status).toBe('red');
+    expect(page.lastCheck.report.lines.find((l: { status: string }) => l.status === 'red')).toBeTruthy();
+    expect(page.canFix).toBe(true);
+    expect(page.last_check).toBeUndefined(); // le détail technique reste réservé au mode avancé et à l'admin
+
+    // Seul celui qui peut modifier l'outil (propriétaire, admin) peut demander la correction.
+    const other = await app.inject({ method: 'POST', url: `/api/tools/${toolId}/fix`, cookies: await as('bob') });
+    expect(other.statusCode).toBe(404);
+
+    const res = await app.inject({ method: 'POST', url: `/api/tools/${toolId}/fix`, cookies: owner });
+    expect(res.statusCode, res.body).toBe(200);
+    const sid = res.json().id as string;
+    await pendingJob(sid);
+    const s = one<{ mode: string; base_tool_id: string; description: string }>('SELECT mode, base_tool_id, description FROM gen_sessions WHERE id = ?', [sid])!;
+    expect(s).toMatchObject({ mode: 'version', base_tool_id: toolId });
+    expect(s.description).toMatch(/^Corrige cet outil pour qu'il passe les contrôles de sécurité actuels/);
+    expect(s.description).toMatch(/- Taille du code/);
+    // L'outil en quarantaine reste tel quel tant que la nouvelle version n'est pas publiée.
+    expect(status().status).toBe('quarantined');
+  });
+
   it('revenir à la politique par défaut puis relancer le rescan restaure l\'outil', async () => {
     savePolicy(defaultPolicy(), admin.id, 'Réinitialisation');
     const r = await rescanCatalog(admin.id);

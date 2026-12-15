@@ -4,7 +4,7 @@
  */
 import { LlmConfigError, LlmContextError, LlmError } from './types.ts';
 
-export type LlmErrorKind = 'config' | 'context' | 'budget' | 'rate' | 'content' | 'model' | 'unavailable' | 'other';
+export type LlmErrorKind = 'config' | 'context' | 'budget' | 'rate' | 'content' | 'model' | 'unavailable' | 'exhausted' | 'length' | 'other';
 
 export interface LlmErrorInfo {
   kind: LlmErrorKind;
@@ -48,6 +48,8 @@ export function classifyLlmError(e: unknown): LlmErrorInfo {
   if (e instanceof LlmConfigError) return { kind: 'config', retry: false, detail: raw };
   if (/context.?window|context.?length|prompt is too long|too many tokens|maximum context|exceeds the maximum number of tokens|input is too long|request (entity )?too large/i.test(raw) || status === 413)
     return { kind: 'context', retry: false, detail, ...tokenCounts(raw) };
+  if (/coupée à la longueur maximale/i.test(raw)) return { kind: 'length', retry: false, detail };
+  if (/épuisé la longueur de réponse autorisée/i.test(raw)) return { kind: 'exhausted', retry: false, detail };
   if (/budget|quota|insufficient.?(funds|credit)|billing|credit balance/i.test(raw)) return { kind: 'budget', retry: false, detail };
   if (status === 429 || /rate.?limit|too many requests|overloaded|capacity/i.test(raw)) return { kind: 'rate', retry: true, detail };
   if (/content.?(policy|filter|management)|safety|blocked|harm/i.test(raw)) return { kind: 'content', retry: false, detail };
@@ -95,6 +97,10 @@ export function llmUserMessage(e: unknown, action: string, situation: LlmSituati
       return `Impossible ${de(action)} : le modèle d'IA choisi n'est pas disponible actuellement. Choisissez-en un autre dans vos préférences, ou relancez plus tard.`;
     case 'unavailable':
       return `Impossible ${de(action)} : le service d'IA est momentanément indisponible. Relancez dans quelques minutes.`;
+    case 'length':
+      return `Impossible ${de(action)} : la réponse de l'IA a atteint la longueur maximale autorisée avant la fin de l'outil (réflexion comprise). Inutile de relancer à l'identique : demandez à un administrateur d'augmenter la « Longueur maximale d'une réponse » (Service IA), ou gardez moins de fonctions.`;
+    case 'exhausted':
+      return `Impossible ${de(action)} : le modèle d'IA a utilisé toute la longueur de réponse autorisée à réfléchir, sans écrire de résultat, même en lui demandant de réfléchir moins. Inutile de relancer à l'identique : choisissez un autre modèle dans vos préférences, ou demandez à un administrateur d'augmenter la « Longueur maximale d'une réponse ».`;
     default:
       return `Impossible ${de(action)} : le service d'IA a refusé la demande (« ${info.detail} »). Si le problème persiste, contactez un administrateur.`;
   }

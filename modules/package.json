@@ -1,0 +1,6 @@
+{
+  "name": "@forge/modules",
+  "private": true,
+  "description": "Modules générateurs, chargés par le serveur : mêmes réglages ES que server/ (une seule instance des classes et états partagés).",
+  "type": "module"
+}

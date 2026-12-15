@@ -38,6 +38,7 @@ export function adminRoutes(app: FastifyInstance) {
         timeoutMs: z.number().int().min(10_000).max(900_000).optional(),
         maxOutputTokens: z.number().int().min(256).max(1_000_000).optional(),
         shareFiles: z.enum(['auto', 'off']).optional(),
+        reasoningEffort: z.enum(['auto', 'low', 'medium', 'high']).optional(),
       })
       .parse(req.body);
     let endpoint: string | null = null;
@@ -55,6 +56,7 @@ export function adminRoutes(app: FastifyInstance) {
       timeoutMs: body.timeoutMs ?? current.timeoutMs,
       maxOutputTokens: body.maxOutputTokens ?? current.maxOutputTokens,
       shareFiles: body.shareFiles ?? current.shareFiles,
+      reasoningEffort: body.reasoningEffort ?? current.reasoningEffort,
     };
     saveLiteLlmSettings(next);
     audit(admin.id, 'llm.settings', 'settings', 'litellm', next);

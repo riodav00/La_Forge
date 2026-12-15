@@ -10,6 +10,11 @@ export interface AppConfig {
   server: { host: string; port: number };
   toolsOrigin: { host: string; port: number };
   appOrigins: string[];
+  /**
+   * Adresse publique de la Forge (ex. https://forge.example.fr), vue par le navigateur des utilisateurs : sert à
+   * l'adresse de retour OAuth 2.0 (…/api/oauth/callback), à enregistrer chez le fournisseur. Absente : http://host:port du serveur.
+   */
+  publicUrl?: string;
   dataDir: string;
   pipeline: { maxAttempts: number; llmReview: boolean; runtimeTimeoutMs: number };
   profile: { sampleRows: number; maxCellChars: number; maxColumns: number };
@@ -45,6 +50,11 @@ export interface LlmProviderConfig {
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  /**
+   * Réflexion interne des modèles qui raisonnent avant d'écrire (paramètre reasoning_effort) : absent = choix du modèle.
+   * Elle partage la longueur maximale de la réponse avec le texte écrit.
+   */
+  reasoningEffort?: 'low' | 'medium' | 'high';
   [key: string]: unknown;
 }
 

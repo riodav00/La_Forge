@@ -10,14 +10,14 @@ import { extractCapabilities, forbiddenCapabilities, isEmpty, type CapabilityKin
 import { connectorProblems } from '../core/connectors.ts';
 import { sha256 } from '../core/dependencies.ts';
 import type { ResolvedRule, RuleSet } from '../core/policy.ts';
-import { acceptedSdkVersion, SDK_VERSION } from '../core/sdk.ts';
+import { acceptedSdkVersion, SDK_MIN_VERSION } from '../core/sdk.ts';
 import type { HtmlFacts } from './static.ts';
 import type { CheckResult, Finding } from './types.ts';
 
 /** Règle par défaut, si la politique en base est antérieure à la règle (elle reste exécutée, bloquante). */
 export const CAPS_RULE: ResolvedRule = {
   id: 'caps.declared',
-  title: 'Accès déclarés et respectés (dossiers, réglages, connecteurs)',
+  title: 'Accès déclarés et respectés (dossiers, réglages, connecteurs, messages)',
   description: 'Le code n\'utilise que les accès déclarés, par le SDK de la Forge, sans détour.',
   enabled: true,
   severity: 'blocking',
@@ -27,6 +27,7 @@ export const CAPS_RULE: ResolvedRule = {
 const SLOT_METHODS: Record<string, 'read' | 'write'> = { 'forge.files': 'read', 'forge.save': 'write' };
 const OTHER_METHODS = new Set(['forge.ready', 'forge.slot']);
 const SETTINGS_METHODS = new Set(['forge.settings.get', 'forge.settings.set']);
+const DIALOG_METHODS = new Set(['forge.notify', 'forge.confirm']);
 
 export function capabilityCheck(
   html: string,
@@ -53,8 +54,12 @@ export function capabilityCheck(
     const version = acceptedSdkVersion(sha256(s.content));
     const location = s.line ? `ligne ${s.line}` : undefined;
     if (version === null) findings.push({ message: 'SDK de la Forge modifié (empreinte différente)', location });
-    else if (caps.connectors.length && String(version) !== SDK_VERSION)
-      findings.push({ message: `SDK de la Forge version ${version} : les connecteurs demandent la version ${SDK_VERSION} (republier l'outil)`, location });
+    else {
+      if (caps.connectors.length && version < SDK_MIN_VERSION.connectors)
+        findings.push({ message: `SDK de la Forge version ${version} : les connecteurs demandent la version ${SDK_MIN_VERSION.connectors} ou plus (republier l'outil)`, location });
+      if (caps.dialogs && version < SDK_MIN_VERSION.dialogs)
+        findings.push({ message: `SDK de la Forge version ${version} : les messages demandent la version ${SDK_MIN_VERSION.dialogs} ou plus (republier l'outil)`, location });
+    }
   }
   const declared = !isEmpty(caps);
   if (declared && !facts.sdkScripts.length) findings.push({ message: 'Capacités déclarées sans le SDK de la Forge' });
@@ -64,10 +69,10 @@ export function capabilityCheck(
   const uses =
     declared || facts.sdkScripts.length
       ? facts.forgeUses
-      : facts.forgeUses.filter((u) => u.kind === 'call' && (u.path in SLOT_METHODS || SETTINGS_METHODS.has(u.path) || u.path === 'forge.call'));
+      : facts.forgeUses.filter((u) => u.kind === 'call' && (u.path in SLOT_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call'));
   for (const u of uses) {
     if (u.kind === 'indirect') {
-      findings.push({ message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …) ou forge.settings directement`, location: u.line });
+      findings.push({ message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.confirm('…') ou forge.notify('…') directement`, location: u.line });
       continue;
     }
     const access = SLOT_METHODS[u.path];
@@ -85,6 +90,8 @@ export function capabilityCheck(
       else if (!caps.connectors.includes(u.slot)) findings.push({ message: `forge.call('${u.slot}') : opération non déclarée dans le manifeste ("connectors")`, location: u.line });
     } else if (SETTINGS_METHODS.has(u.path)) {
       if (!caps.settings) findings.push({ message: `${u.path}() : réglages non déclarés dans le manifeste ("settings": true)`, location: u.line });
+    } else if (DIALOG_METHODS.has(u.path)) {
+      if (!caps.dialogs) findings.push({ message: `${u.path}() : messages non déclarés dans le manifeste ("dialogs": true)`, location: u.line });
     } else if (!OTHER_METHODS.has(u.path)) {
       findings.push({ message: `${u.path} n'existe pas dans le SDK de la Forge`, location: u.line });
     }

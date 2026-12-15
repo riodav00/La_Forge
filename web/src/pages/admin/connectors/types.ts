@@ -32,7 +32,18 @@ export type AuthDef =
   | { type: 'none' }
   | { type: 'api-key'; in: 'header' | 'query'; name: string; secret: string }
   | { type: 'bearer'; secret: string }
+  | ({ type: 'oauth2-client-credentials'; clientSecret: string } & OAuthFields)
+  | ({ type: 'oauth2-authorization-code'; authorizeUrl: string; clientSecret?: string; revokeUrl?: string } & OAuthFields)
   | { type: 'entra-delegated'; scopes: string[] };
+
+/** OAuth 2.0 (RFC 6749) : champs communs. clientId en clair ou nom CONNECTOR_… ; clientSecret toujours CONNECTOR_…. */
+export interface OAuthFields {
+  tokenUrl: string;
+  clientId: string;
+  clientAuth?: 'basic' | 'body';
+  scopes: string[];
+  params?: { audience?: string; resource?: string };
+}
 
 export interface ConnectorDef {
   id: string;
@@ -85,6 +96,8 @@ export const AUTH_LABEL: Record<string, string> = {
   none: 'aucune (API publique)',
   'api-key': 'clé d’API (secret CONNECTOR_…)',
   bearer: 'jeton applicatif (secret CONNECTOR_…)',
+  'oauth2-client-credentials': 'OAuth 2.0 — compte de la Forge (Client Credentials)',
+  'oauth2-authorization-code': 'OAuth 2.0 — compte de chaque utilisateur (Authorization Code + PKCE)',
   'entra-delegated': 'Entra ID, droits délégués de l’utilisateur',
 };
 

@@ -240,6 +240,23 @@ CREATE TABLE IF NOT EXISTS connector_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_connector_calls_user ON connector_calls(user_id, connector, at);
 
+-- Autorisations OAuth 2.0 des utilisateurs (Authorization Code, connectors/oauth.ts) : une par utilisateur et par connecteur,
+-- partagée par tous ses outils. Jetons chiffrés (AES-256-GCM, clé dérivée de FORGE_SECRET), jamais renvoyés au navigateur.
+-- binding : empreinte de la configuration d'authentification de la fiche ; si elle change, l'autorisation ne vaut plus.
+CREATE TABLE IF NOT EXISTS connector_tokens (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  connector_id TEXT NOT NULL,
+  binding TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  refresh_token TEXT,
+  expires_at INTEGER,          -- expiration du jeton d'accès (ms depuis 1970), NULL : inconnue
+  scopes TEXT,                 -- étendues accordées par le fournisseur
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_used_at TEXT,
+  PRIMARY KEY (user_id, connector_id)
+);
+
 -- Catalogue des connecteurs : une fiche par connecteur, chacune avec ses versions (docs/CONNECTEURS.md).
 -- L'état (actif, coupé) et le retrait du catalogue ne créent pas de version : ce sont des décisions d'exploitation.
 CREATE TABLE IF NOT EXISTS connectors (
@@ -433,6 +450,9 @@ function migrate(d: DatabaseSync): void {
   if (!columns('gen_sessions').includes('import_source')) d.exec('ALTER TABLE gen_sessions ADD COLUMN import_source TEXT');
   // Message de la conversation en cours d'analyse : appliqué s'il demande une modification, sans effet si c'est une question.
   if (!columns('gen_sessions').includes('pending_message')) d.exec('ALTER TABLE gen_sessions ADD COLUMN pending_message TEXT');
+  // Import d'un outil : analyse fonctionnelle (rétro-ingénierie validée par l'utilisateur) et évaluation.
+  if (!columns('gen_sessions').includes('import_analysis')) d.exec('ALTER TABLE gen_sessions ADD COLUMN import_analysis TEXT');
+  if (!columns('gen_sessions').includes('import_evaluation')) d.exec('ALTER TABLE gen_sessions ADD COLUMN import_evaluation TEXT');
   // Consommation de l'IA : utilisateur, Tokens (réels ou estimés) et coût en dollars de chaque appel.
   if (!columns('llm_calls').includes('input_tokens')) {
     d.exec(`ALTER TABLE llm_calls ADD COLUMN user_id INTEGER;

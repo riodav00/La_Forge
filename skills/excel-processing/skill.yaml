@@ -5,7 +5,7 @@ description: Traitement 100 % local de fichiers Excel ou CSV avec SheetJS embarq
 contract: forge-run
 # Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
 # connecteurs du catalogue (docs/CONNECTEURS.md).
-capabilities: [local-folder, settings, connector]
+capabilities: [local-folder, settings, connector, print, dialogs]
 
 # Cadre présenté au LLM lors de la clarification / reformulation
 scope: |

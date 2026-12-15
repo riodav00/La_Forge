@@ -18,6 +18,7 @@ import { attachUser, sendError } from './common.ts';
 import { contextRoutes } from './contextRoutes.ts';
 import { capabilityAdminRoutes } from './capabilityAdminRoutes.ts';
 import { connectorRoutes } from './connectorRoutes.ts';
+import { oauthRoutes } from './oauthRoutes.ts';
 import { userRoutes } from './userRoutes.ts';
 import { workflowRoutes } from './workflowRoutes.ts';
 
@@ -45,6 +46,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   adminRoutes(app);
   capabilityAdminRoutes(app);
   connectorRoutes(app);
+  oauthRoutes(app);
   workflowRoutes(app);
 
   const dist = resolve(ROOT, 'web', 'dist');

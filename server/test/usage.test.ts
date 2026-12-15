@@ -22,7 +22,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const enable = () => saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel: 'm', timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto' });
+const enable = () => saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel: 'm', timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto', reasoningEffort: 'auto' });
 
 function session(id: string, userId: number, extra: { mode?: string; base?: string } = {}) {
   run(

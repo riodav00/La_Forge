@@ -9,7 +9,7 @@ const GROUPS: { label: string; match: (r: CheckResult) => boolean }[] = [
   {
     label: 'Aucun comportement dangereux',
     match: (r) =>
-      ['js.eval', 'js.dynamic-access', 'js.unsafe-html', 'html.inline-handlers', 'html.dangerous-url', 'html.forbidden-elements', 'js.workers', 'js.window-open', 'js.postmessage', 'js.navigation'].includes(
+      ['js.eval', 'js.dynamic-access', 'js.unsafe-html', 'html.inline-handlers', 'html.dangerous-url', 'html.forbidden-elements', 'js.workers', 'js.window-open', 'js.dialogs', 'js.postmessage', 'js.navigation'].includes(
         r.ruleId,
       ),
   },
@@ -50,4 +50,33 @@ export function refusalMessage(failures: CheckResult[]): string {
   const internet = failures.some((f) => ['js.network', 'js.external-url', 'html.external-url', 'runtime.network', 'css.external', 'html.external-script'].includes(f.ruleId));
   if (internet) return "Votre demande nécessite un accès à Internet, ce qui n'est pas autorisé. Voulez-vous la reformuler ?";
   return `Nous n'avons pas réussi à produire un outil qui respecte les règles de sécurité. ${msgs.join(' ')} Vous pouvez reformuler votre demande ou la simplifier.`.trim();
+}
+
+/**
+ * Demande de correction d'un outil d'après ses contrôles en échec (bouton « Tenter de corriger »).
+ * Elle devient le message de l'utilisateur dans la discussion : lisible par lui, précise pour l'IA (règle, constat, endroit).
+ * null : rien à corriger.
+ */
+export function fixRequest(report: CheckReport | null, maxLength = 3900): string | null {
+  const fails = (report?.results ?? []).filter((r) => r.verdict === 'fail');
+  if (!fails.length) return null;
+  const ordered = [...fails.filter((r) => r.severity === 'blocking'), ...fails.filter((r) => r.severity !== 'blocking')];
+  const head =
+    "Corrige cet outil pour qu'il passe les contrôles de sécurité actuels de la Forge, sans changer ce qu'il fait ni son apparence. " +
+    'Si une fonction ne peut pas être conservée telle quelle, propose-moi une solution avant de la retirer.\n\nContrôles en échec :';
+  const lines: string[] = [];
+  let length = head.length;
+  for (const r of ordered) {
+    const findings = [...new Set(r.findings.map((f) => (f.location ? `${f.message} (${f.location})` : f.message)))];
+    const shown = findings.slice(0, 6).map((f) => `  · ${f.length > 220 ? `${f.slice(0, 220)}…` : f}`);
+    if (findings.length > shown.length) shown.push(`  · … et ${findings.length - shown.length} autre(s) du même type`);
+    const block = [`- ${r.title}${r.severity === 'blocking' ? '' : ' (avertissement)'}`, ...shown].join('\n');
+    if (length + block.length + 1 > maxLength) {
+      lines.push('- … (autres contrôles en échec non détaillés)');
+      break;
+    }
+    lines.push(block);
+    length += block.length + 1;
+  }
+  return `${head}\n${lines.join('\n')}`;
 }

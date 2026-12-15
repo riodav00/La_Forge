@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
-import { ErrorMsg, Spinner } from '../components.tsx';
+import { ErrorMsg, formatDate, Spinner } from '../components.tsx';
+import { closeConnection, connectionStatuses, openConnection, type ConnectionStatus } from '../connections.ts';
 
 interface LlmInfo {
   enabled: boolean;
@@ -112,6 +113,77 @@ export function PreferencesPage() {
           )}
         </div>
       )}
+      <ServiceConnections />
+    </div>
+  );
+}
+
+/**
+ * Connexions personnelles aux services (OAuth 2.0) : les mêmes que dans la zone « Accès » des outils. Utile aux
+ * workflows, qui s'exécutent avec la connexion de la personne qui les lance et n'ont pas de zone d'accès.
+ */
+function ServiceConnections() {
+  const [list, setList] = useState<ConnectionStatus[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const load = () => connectionStatuses().then(setList, (e) => setError((e as Error).message));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!list?.length) return null;
+  const act = (fn: () => Promise<string | null>) => async () => {
+    setError(null);
+    setInfo(null);
+    try {
+      setInfo(await fn());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    await load();
+  };
+  return (
+    <div className="carte">
+      <h2 style={{ marginTop: 0 }}>Connexions aux services</h2>
+      <p className="aide">
+        Ces services demandent votre propre compte. Une connexion sert à tous vos outils et à vos workflows ; la Forge garde
+        l'autorisation sur son serveur, jamais dans les outils.
+      </p>
+      <ErrorMsg error={error} />
+      {info && <div className="message ok">{info}</div>}
+      <table>
+        <tbody>
+          {list.map((c) => (
+            <tr key={c.connector}>
+              <td>
+                <strong>{c.name}</strong>
+                {c.provider && <span className="aide"> · {c.provider}</span>}
+              </td>
+              <td>
+                {c.connected ? `Connecté${c.since ? ` depuis le ${formatDate(c.since)}` : ''}` : 'Non connecté'}
+                {!c.available && <div className="aide">Indisponible : {c.reason}</div>}
+              </td>
+              <td style={{ textAlign: 'right' }}>
+                {c.connected ? (
+                  <button className="btn petit lien" onClick={act(async () => (await closeConnection(c.connector), `Déconnecté de « ${c.name} ».`))}>Se déconnecter</button>
+                ) : (
+                  <button
+                    className="btn petit"
+                    disabled={!c.available}
+                    onClick={act(async () => {
+                      const r = await openConnection(c.connector);
+                      const now = (await connectionStatuses([c.connector]))[0];
+                      if (!now?.connected) throw new Error(r.message ?? 'Connexion non établie.');
+                      return `Connecté à « ${c.name} ».`;
+                    })}
+                  >
+                    Se connecter
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

@@ -8,8 +8,9 @@
  *
  * Stockage : une fiche par connecteur (table connectors : état, retrait) et ses versions (table connector_versions).
  * Valeur initiale : config/connectors.yaml, importé au premier démarrage. Création assistée par l'IA : connectors/assistant.ts.
- * Authentification par connecteur : aucune, clé d'API ou jeton (secret lu par core/secrets.ts), ou Entra ID délégué
- * (déclarable, mais indisponible tant que l'application n'est pas enregistrée dans Entra).
+ * Authentification par connecteur : aucune, clé d'API ou jeton (secret lu par core/secrets.ts), OAuth 2.0 (RFC 6749 :
+ * Client Credentials pour l'application, Authorization Code + PKCE pour les droits de chaque utilisateur,
+ * connectors/oauth.ts), ou Entra ID délégué (déclarable, indisponible tant que l'application n'est pas enregistrée).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,6 +20,7 @@ import { allowedCapabilities, platformCapabilities, type Capabilities } from './
 import { CONFIG_DIR } from './paths.ts';
 import { latestConfig } from './configStore.ts';
 import { all, one, run, tx as transaction } from './db.ts';
+import { getAppConfig } from './config.ts';
 import { secretStatus } from './secrets.ts';
 import type { Skill } from './skills.ts';
 
@@ -76,12 +78,60 @@ const OperationSchema = z
   })
   .strict();
 
+const SECRET_NAME = /^CONNECTOR_[A-Z0-9_]{1,60}$/;
+const HttpsUrl = z
+  .string()
+  .url()
+  .max(500)
+  .refine((u) => new URL(u).protocol === 'https:', 'HTTPS obligatoire');
+
+/**
+ * OAuth 2.0 (RFC 6749). clientId : en clair (un identifiant de client n'est pas un secret) ou nom CONNECTOR_… ;
+ * clientSecret : toujours un nom CONNECTOR_… ; clientAuth : basic (§2.3.1, recommandé) ou dans le corps de la requête.
+ * params : paramètres supplémentaires de la demande de jeton, limités à ceux que les fournisseurs utilisent couramment.
+ */
+const OAuthCommon = {
+  tokenUrl: HttpsUrl,
+  clientId: z.string().trim().min(1).max(200),
+  clientAuth: z.enum(['basic', 'body']).default('basic'),
+  scopes: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
+  params: z.object({ audience: z.string().max(500).optional(), resource: z.string().max(500).optional() }).strict().optional(),
+};
+
 const AuthSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
   z.object({ type: z.literal('api-key'), in: z.enum(['header', 'query']), name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), secret: z.string() }).strict(),
   z.object({ type: z.literal('bearer'), secret: z.string() }).strict(),
+  /** §4.4 : la Forge s'authentifie elle-même ; mêmes droits pour tous les utilisateurs. */
+  z.object({ type: z.literal('oauth2-client-credentials'), ...OAuthCommon, clientSecret: z.string() }).strict(),
+  /** §4.1 + PKCE S256 (RFC 7636) : chaque utilisateur autorise la Forge avec son propre compte. */
+  z
+    .object({
+      type: z.literal('oauth2-authorization-code'),
+      ...OAuthCommon,
+      authorizeUrl: HttpsUrl,
+      /** Facultatif : client public (PKCE seul). */
+      clientSecret: z.string().optional(),
+      /** Facultatif : révocation chez le fournisseur à la déconnexion (RFC 7009). */
+      revokeUrl: HttpsUrl.optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('entra-delegated'), scopes: z.array(z.string().min(1)).min(1) }).strict(),
 ]);
+
+export type ConnectorAuth = z.infer<typeof AuthSchema>;
+export type OAuthAuth = Extract<ConnectorAuth, { type: 'oauth2-client-credentials' | 'oauth2-authorization-code' }>;
+
+export const isOAuth = (a: ConnectorAuth): a is OAuthAuth => a.type === 'oauth2-client-credentials' || a.type === 'oauth2-authorization-code';
+/** L'utilisateur doit se connecter lui-même au service (droits délégués). */
+export const needsUserAuthorization = (a: ConnectorAuth) => a.type === 'oauth2-authorization-code';
+
+/** Noms de secrets d'une authentification (variables CONNECTOR_… à renseigner sur le serveur). */
+export function authSecrets(a: ConnectorAuth): string[] {
+  if (a.type === 'api-key' || a.type === 'bearer') return [a.secret];
+  if (!isOAuth(a)) return [];
+  return [...(a.clientId.startsWith('CONNECTOR_') ? [a.clientId] : []), ...(a.clientSecret ? [a.clientSecret] : [])];
+}
 
 const ConnectorSchema = z
   .object({
@@ -132,8 +182,9 @@ const ConnectorSchema = z
   .superRefine((c, ctx) => {
     const ids = c.operations.map((o) => o.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: `${c.id} : opérations en double` });
-    if ((c.auth.type === 'api-key' || c.auth.type === 'bearer') && !/^CONNECTOR_[A-Z0-9_]{1,60}$/.test(c.auth.secret))
-      ctx.addIssue({ code: 'custom', message: `${c.id} : le nom du secret doit commencer par CONNECTOR_ (ex. CONNECTOR_ANNUAIRE_KEY)` });
+    for (const name of authSecrets(c.auth))
+      if (!SECRET_NAME.test(name))
+        ctx.addIssue({ code: 'custom', message: `${c.id} : le nom du secret doit commencer par CONNECTOR_ (ex. CONNECTOR_ANNUAIRE_KEY), reçu « ${name} »` });
     for (const o of c.operations) {
       for (const m of o.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)) {
         if (!o.input[m[1]]?.required) ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : « {${m[1]}} » doit être une entrée obligatoire` });
@@ -402,8 +453,8 @@ export function connectorAvailability(c: Connector, opts: { test?: boolean } = {
     if (c.status !== 'active') return { available: false, reason: "Connecteur coupé par l'administration." };
   }
   if (c.auth.type === 'entra-delegated') return { available: false, reason: "Connexion Entra ID non configurée : l'application de la Forge n'est pas encore enregistrée." };
-  if (c.auth.type === 'api-key' || c.auth.type === 'bearer') {
-    const s = secretStatus(c.auth.secret);
+  for (const name of authSecrets(c.auth)) {
+    const s = secretStatus(name);
     if (!s.ok) return { available: false, reason: s.reason };
   }
   return { available: true, reason: null };
@@ -451,6 +502,9 @@ export interface OperationInfo {
   effect: 'read';
   available: boolean;
   reason: string | null;
+  /** Identifiant du connecteur, et s'il demande à chaque utilisateur de se connecter (OAuth 2.0 Authorization Code). */
+  connectorId: string;
+  userAuthorization: boolean;
 }
 
 export function describeOperation(ref: string, doc: ConnectorsDoc = currentConnectors().content): OperationInfo | null {
@@ -458,7 +512,18 @@ export function describeOperation(ref: string, doc: ConnectorsDoc = currentConne
   if (!found) return null;
   const { connector: c, operation: o } = found;
   const a = connectorAvailability(c);
-  return { ref, connector: c.name, provider: c.provider, label: o.label, description: o.description, effect: o.effect, available: a.available, reason: a.reason };
+  return {
+    ref,
+    connector: c.name,
+    provider: c.provider,
+    label: o.label,
+    description: o.description,
+    effect: o.effect,
+    available: a.available,
+    reason: a.reason,
+    connectorId: c.id,
+    userAuthorization: needsUserAuthorization(c.auth),
+  };
 }
 
 function fieldDoc(name: string, f: InputField): string {
@@ -490,4 +555,11 @@ export function operationPromptDoc(ref: string, doc: ConnectorsDoc = currentConn
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/** Adresse de retour OAuth 2.0 de la Forge, à enregistrer chez le fournisseur (identique pour tous les connecteurs). */
+export function oauthRedirectUri(): string {
+  const cfg = getAppConfig();
+  const base = (cfg.publicUrl ?? `http://${cfg.server.host}:${cfg.server.port}`).replace(/\/+$/, '');
+  return `${base}/api/oauth/callback`;
 }

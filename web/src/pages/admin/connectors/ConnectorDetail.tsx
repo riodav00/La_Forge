@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../../components.tsx';
 import { ConnectorEditor, ImpactView, TestPanel } from './ConnectorEditor.tsx';
 import { AUTH_LABEL, SOURCE_LABEL, type ConnectorDef, type Impact } from './types.ts';
+import { AuthChain } from './AuthChain.tsx';
+import { notifyAuthChanged } from '../../../connections.ts';
 
 interface Detail {
   connector: ConnectorDef;
@@ -112,10 +114,19 @@ export function ConnectorDetail() {
         <>
           <p className="aide">
             Adresse : <span className="mono">{c.baseUrl}</span> · Authentification : {AUTH_LABEL[c.auth.type]}
-            {'secret' in c.auth && <> ({c.auth.secret})</>} · Limites : {c.limits?.perUserPerMinute}/min et {c.limits?.perUserPerDay}/jour par utilisateur,{' '}
+            {'secret' in c.auth && <> ({c.auth.secret})</>}
+            {'clientSecret' in c.auth && c.auth.clientSecret && <> ({c.auth.clientSecret})</>} · Limites : {c.limits?.perUserPerMinute}/min et {c.limits?.perUserPerDay}/jour par utilisateur,{' '}
             {c.limits?.maxPerSecond}/s vers le service{c.skills && <> · Skills : {c.skills.join(', ')}</>}
             {c.docsUrl && <> · <a href={c.docsUrl} target="_blank" rel="noreferrer">documentation</a></>}
           </p>
+          {c.auth.type !== 'none' && (
+            <div className="carte">
+              <AuthChain connector={c} />
+            </div>
+          )}
+          {c.auth.type === 'oauth2-authorization-code' && (
+            <OAuthPanel connector={c} onDone={(m) => { setInfo(m); setError(null); }} onError={(m) => { setError(m); setInfo(null); }} />
+          )}
           {c.operations.map((o) => {
             const u = d.usage.find((x) => x.id === o.id);
             return (
@@ -142,7 +153,7 @@ export function ConnectorDetail() {
                 {u && u.tools.length > 0 && (
                   <p className="aide">Outils : {u.tools.map((t, i) => <span key={t.id}>{i ? ', ' : ''}<Link to={`/outils/${t.id}`}>{t.name}</Link></span>)}</p>
                 )}
-                <TestPanel operation={`${c.id}.${o.id}`} example={o.example} disabledReason={d.testable.available ? null : d.testable.reason} />
+                <TestPanel operation={`${c.id}.${o.id}`} example={o.example} definition={c} disabledReason={d.testable.available ? null : d.testable.reason} />
               </details>
             );
           })}
@@ -239,6 +250,46 @@ function Versions(props: {
           <pre className="code">{shown.yaml}</pre>
         </>
       )}
+    </div>
+  );
+}
+
+/** Authorization Code : connexions de tous les utilisateurs (la connexion de l'administrateur est dans la chaîne). */
+function OAuthPanel({ connector: c, onDone, onError }: { connector: ConnectorDef; onDone: (m: string) => void; onError: (m: string) => void }) {
+  const [count, setCount] = useState<number | null>(null);
+  const report = useRef(onError);
+  report.current = onError;
+  // Dépend du seul connecteur : les rappels du parent changent à chaque affichage.
+  const load = useCallback(() => {
+    api<{ redirectUri: string; connectedUsers: number }>(`/api/admin/connectors/${c.id}/oauth`).then((o) => setCount(o.connectedUsers), (e) => report.current((e as Error).message));
+  }, [c.id]);
+  useEffect(load, [load]);
+  if (count === null) return null;
+  return (
+    <div className="carte">
+      <h3 style={{ marginTop: 0 }}>Connexions des utilisateurs</h3>
+      <p className="aide">Chaque utilisateur se connecte une fois avec son compte (zone « Accès » de l’outil, ou ses Préférences) ; la connexion sert à tous ses outils et workflows.</p>
+      <div className="actions">
+        <span className="aide">{count} utilisateur(s) connecté(s)</span>
+        {count > 0 && (
+          <button
+            className="btn lien"
+            onClick={async () => {
+              if (!window.confirm(`Déconnecter les ${count} utilisateur(s) de « ${c.name} » ? Ils devront se reconnecter ; les autorisations ne sont pas révoquées chez le fournisseur.`)) return;
+              try {
+                const r = await api<{ disconnected: number }>(`/api/admin/connectors/${c.id}/oauth/disconnect-all`, { method: 'POST' });
+                onDone(`${r.disconnected} utilisateur(s) déconnecté(s).`);
+                notifyAuthChanged();
+              } catch (e) {
+                onError((e as Error).message);
+              }
+              load();
+            }}
+          >
+            Déconnecter tout le monde
+          </button>
+        )}
+      </div>
     </div>
   );
 }

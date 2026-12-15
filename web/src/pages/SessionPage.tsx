@@ -5,6 +5,8 @@ import { useApp } from '../App.tsx';
 import { DataTable, DetailedReport, ErrorMsg, Feu, SimpleReport, Spinner, ToolFrame } from '../components.tsx';
 import { Composer, History, Message, ProgressPanel, useScrollToBottom } from '../chat.tsx';
 import { BackgroundNotice } from '../activity.tsx';
+import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
+import { EvaluationCard, RetroCard, RetroOffer, type AiEstimate, type Evaluation, type Feature, type FunctionalAnalysis } from '../importAssess.tsx';
 import { CardIcon, IconCheck, IconLock, IconPaperclip, IconPencil, IconRotate, IconWrench } from '../icons.tsx';
 
 const BUSY = ['analyzing', 'generating'];
@@ -19,6 +21,7 @@ function placeholderFor(s: SessionView): string {
     case 'stopped':
       return 'Précisez ou corrigez votre demande…';
     case 'nonconforming':
+      if (s.mode === 'import' && s.messages.at(-1)?.kind === 'retro') return "Une erreur ou un oubli dans l'analyse ? Écrivez-le ici…";
       return 'Ou décrivez vous-même la correction souhaitée…';
     case 'plan':
       return 'Quelque chose à corriger ou à préciser ? Écrivez-le ici…';
@@ -105,6 +108,11 @@ export function SessionPage() {
   })();
   const busy = BUSY.includes(s.status);
   const active = (kind: string) => !busy && last?.kind === kind;
+  // Dernière demande sur un outil importé : correction, analyse, évaluation ou reconstruction en cours.
+  const lastUser = [...s.messages].reverse().find((m) => m.role === 'user')?.data;
+  const intent = s.mode !== 'import' ? null : lastUser?.fix === true ? 'fix' : (lastUser?.intent as string | undefined) ?? null;
+  const fixing = intent === 'fix';
+  const assessing = intent === 'retro' || intent === 'evaluate';
 
   return (
     <div className="chat">
@@ -150,22 +158,70 @@ export function SessionPage() {
             extra = (
               <div className="actions-bulle">
                 <button className="btn secondaire" onClick={() => act('resume')}>
-                  <IconRotate /> {m.data?.phase === 'generate' ? 'Relancer la fabrication' : "Relancer l'analyse"}
+                  <IconRotate />{' '}
+                  {m.data?.phase === 'import-fix'
+                    ? 'Relancer la correction'
+                    : m.data?.phase === 'evaluate'
+                      ? "Relancer l'évaluation"
+                      : m.data?.phase === 'generate'
+                        ? 'Relancer la fabrication'
+                        : "Relancer l'analyse"}
                 </button>
                 <span className="aide">ou écrivez ci-dessous ce qu'il faut préciser</span>
               </div>
             );
-          else if (isLast && m.kind === 'import-report' && active('import-report'))
+          else if (isLast && m.kind === 'import-report' && active('import-report')) {
+            const security = m.data?.security as SecurityReport | undefined;
             extra = (
               <>
-                {s.report && <div className="carte bloc-bulle"><SimpleReport report={s.report} /></div>}
-                {m.data?.canFix !== false && (
+                {security ? (
+                  <div className="carte bloc-bulle"><SecurityReportCard report={security} sessionId={s.id} /></div>
+                ) : (
+                  s.report && <div className="carte bloc-bulle"><SimpleReport report={s.report} /></div>
+                )}
+                {m.data?.canAnalyze === true && <RetroOffer estimate={(m.data.retroEstimate as AiEstimate | null) ?? null} onStart={() => act('retro')} />}
+                {m.data?.canFix !== false && !m.data?.canAnalyze && !(security?.verdict === 'ai') && (
                   <div className="actions-bulle">
-                    <button className="btn" onClick={() => act('fix')}><IconWrench /> Corriger automatiquement</button>
+                    <button className="btn" onClick={() => act('fix')}>
+                      <IconWrench /> {security?.verdict === 'auto' ? 'Corriger (sans IA)' : security ? 'Lancer la correction' : 'Corriger automatiquement'}
+                    </button>
                     <span className="aide">ou décrivez ci-dessous la correction que vous souhaitez</span>
                   </div>
                 )}
               </>
+            );
+          } else if (m.kind === 'retro' && m.data?.analysis)
+            extra = (
+              <div className="carte bloc-bulle">
+                <RetroCard
+                  analysis={m.data.analysis as FunctionalAnalysis}
+                  sessionId={s.id}
+                  active={isLast && active('retro') && s.status === 'nonconforming'}
+                  evaluateEstimate={(m.data.evaluateEstimate as AiEstimate | null) ?? null}
+                  onAnswer={(answers, remark) => act('retro/answers', { answers, remark })}
+                  onValidate={() => act('retro/validate')}
+                />
+              </div>
+            );
+          else if (m.kind === 'evaluation' && m.data?.evaluation)
+            extra = (
+              <div className="carte bloc-bulle">
+                <EvaluationCard
+                  evaluation={m.data.evaluation as Evaluation}
+                  features={(m.data.features as Feature[]) ?? []}
+                  estimates={(m.data.estimates as { fix: AiEstimate | null; redesign: AiEstimate | null }) ?? { fix: null, redesign: null }}
+                  sessionId={s.id}
+                  active={isLast && active('evaluation') && s.status === 'nonconforming'}
+                  onFix={() => act('fix')}
+                  onRedesign={(keep) => act('redesign', { keep })}
+                />
+              </div>
+            );
+          else if (m.kind === 'import-report' && m.data?.security)
+            extra = (
+              <div className="actions-bulle">
+                <PdfLink sessionId={s.id} />
+              </div>
             );
           else if (isLast && m.kind === 'failed' && s.report && !busy)
             extra = <div className="carte bloc-bulle"><SimpleReport report={s.report} /></div>;
@@ -184,7 +240,20 @@ export function SessionPage() {
             navigateur isolé, sans réseau. Votre code n'est pas modifié à cette étape.
           </p>
         )}
-        {busy && s.status === 'generating' && !(s.mode === 'import' && s.attempts.length === 0) && (
+        {busy && s.status === 'generating' && assessing && (
+          <p className="aide note-fil">
+            {intent === 'retro'
+              ? "L'IA décrit ce que fait votre outil, sans le modifier. Vous pourrez corriger cette analyse et répondre à ses questions avant de la valider."
+              : "L'IA évalue votre outil à partir de l'analyse validée, sans relire son code. La Forge en tire un indice de confiance et une recommandation ; rien ne sera lancé sans votre accord."}
+          </p>
+        )}
+        {busy && s.status === 'generating' && fixing && (
+          <p className="aide note-fil">
+            La Forge corrige d'abord votre outil seule, sans IA, aux seuls endroits concernés. S'il reste des problèmes, elle envoie à l'IA uniquement
+            les morceaux de code en cause, jamais le fichier entier. Tous les contrôles sont relancés après chaque étape.
+          </p>
+        )}
+        {busy && s.status === 'generating' && !(s.mode === 'import' && s.attempts.length === 0) && !fixing && !assessing && (
           <p className="aide note-fil">
             La Forge fabrique l'outil, vérifie qu'il respecte les règles de sécurité puis l'essaie dans un navigateur isolé. En cas de problème, elle le
             corrige automatiquement (3 essais au maximum). Si c'est trop long ou si vous voulez préciser votre demande, arrêtez-le.

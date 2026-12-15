@@ -41,6 +41,7 @@ export function Message({ m, children }: { m: ChatMessage; children?: ReactNode 
   const tone = ['failed', 'refused', 'error', 'import-report'].includes(m.kind) ? ' attention' : '';
   const about = m.data?.about as string | undefined;
   const fixed = m.data?.fixed as string[] | undefined;
+  const changes = m.kind === 'result' ? (m.data?.changes as string[] | undefined) : undefined;
   const failures = m.kind === 'import-report' ? (m.data?.failures as string[] | undefined) : undefined;
   const log = m.data?.log as ProgressStep[] | undefined;
   return (
@@ -72,6 +73,16 @@ export function Message({ m, children }: { m: ChatMessage; children?: ReactNode 
                 <li key={f}>{f}</li>
               ))}
             </ul>
+          )}
+          {changes && changes.length > 0 && (
+            <div className="apropos">
+              <span className="etiquette">Ce qui a été modifié dans votre outil</span>
+              <ul className="liste-bulle">
+                {changes.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+            </div>
           )}
           {fixed && fixed.length > 0 && (
             <div className="apropos">

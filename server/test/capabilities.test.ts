@@ -193,7 +193,7 @@ describe('SDK sans hôte (outil téléchargé, navigateur sans accès aux dossie
         return { mode, settings, slot: forge.slot('entree'), refused, still: typeof window.forge.files };
       })()`);
       expect(out).toEqual({
-        mode: { hosted: false, folders: 'browser', settings: 'memory' },
+        mode: { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' },
         settings: { remise: 10 },
         slot: { id: 'entree', label: 'Dossier des factures', access: 'read', accept: ['.xlsx'] },
         refused: 'Emplacement de lecture « sortie » non déclaré.',
@@ -305,7 +305,8 @@ describe('contexte utilisateur conservé par la Forge', () => {
     try {
       const { allowedCapabilities } = await import('../src/core/capabilities.ts');
       const allowed = allowedCapabilities(loadSkillFromDisk('html-app-generic'));
-      expect(allowed).toEqual(['settings', 'connector']);
+      // Impression et messages n'ont pas d'interrupteur général : ils ne dépendent que du skill.
+      expect(allowed).toEqual(['settings', 'connector', 'print', 'dialogs']);
       expect(caps(await check(pack(doc(GOOD), CAPS), allowed)).verdict).toBe('fail');
     } finally {
       setAppConfig({ capabilities: before });
@@ -368,7 +369,7 @@ describe('hôte de la Forge et SDK : échange réel dans Chromium', () => {
       const frame = page.frames()[1];
       const out = await frame.evaluate('window.go()');
       expect(out).toEqual({
-        mode: { hosted: true, folders: 'native', settings: 'memory' },
+        mode: { hosted: true, folders: 'native', settings: 'memory', dialogs: 'browser' },
         lus: ['a.xlsx', 'b.xlsx'],
         noms: ['resultat.csv', 'resultat (2).csv'],
         reglages: { remise: 7 },
@@ -428,15 +429,15 @@ describe('administration des accès', () => {
     const call = await adminCall();
     const before = (await call('GET', '/api/admin/capabilities')).json();
     expect(before.platform).toMatchObject({ localFolders: true, settings: true, source: 'app.yaml' });
-    expect(before.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['local-folder', 'settings', 'connector'] });
+    expect(before.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['local-folder', 'settings', 'connector', 'print', 'dialogs'] });
     expect(before.tools.find((t: { id: string }) => t.id === 'outil-capacites')).toMatchObject({ settings: true, users: expect.any(Number) });
 
     const off = await call('PUT', '/api/admin/capabilities', { localFolders: false, settings: true, settingsMaxKb: 16 });
     expect(off.json()).toMatchObject({ rescanAdvised: true, platform: { localFolders: false, settingsMaxKb: 16, source: 'console' } });
     const { allowedCapabilities } = await import('../src/core/capabilities.ts');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['settings', 'connector']);
+    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['settings', 'connector', 'print', 'dialogs']);
     await call('POST', '/api/admin/capabilities/reset');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['local-folder', 'settings', 'connector']);
+    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['local-folder', 'settings', 'connector', 'print', 'dialogs']);
 
     expect((await call('PUT', '/api/admin/skills/excel-processing/capabilities', { capabilities: ['settings'] })).statusCode).toBe(200);
     const after = (await call('GET', '/api/admin/capabilities')).json();

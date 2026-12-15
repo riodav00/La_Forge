@@ -36,6 +36,9 @@ describe("explication des erreurs du service d'IA", () => {
     const other = llmUserMessage(new LlmError('LLM HTTP 400 : {"error":{"message":"tools are not supported"}}'), 'analyser votre demande');
     expect(other).toContain('« tools are not supported »');
     expect(llmUserMessage(new LlmConfigError('Aucun modèle choisi.'), 'x')).toBe('Aucun modèle choisi.');
+    const spent = new LlmError("L'IA a épuisé la longueur de réponse autorisée sans écrire de texte (90 000 caractères de réflexion), même avec une réflexion limitée.", false);
+    expect(classifyLlmError(spent)).toMatchObject({ kind: 'exhausted', retry: false });
+    expect(llmUserMessage(spent, "fabriquer l'outil")).toMatch(/^Impossible de fabriquer l'outil : le modèle d'IA a utilisé toute la longueur de réponse autorisée à réfléchir.*Inutile de relancer/);
   });
 
   it("n'envoie pas une demande manifestement trop longue pour la limite publiée du modèle", async () => {

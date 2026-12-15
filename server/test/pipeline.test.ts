@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { seedUsers, signToken, type User } from '../src/core/auth.ts';
 import { getDb, one, all, run } from '../src/core/db.ts';
-import { loadModules } from '../src/modules/registry.ts';
+import { getModule, loadModules } from '../src/modules/registry.ts';
 import { closeBrowser, runtimeCheck } from '../src/checks/runtime.ts';
 import { currentPolicy, resolveRules } from '../src/core/policy.ts';
 import { readFileSync } from 'node:fs';
@@ -18,7 +18,12 @@ import {
   createSession,
   deleteTool,
   fixImport,
+  answerRetro,
+  importAnalysisDocument,
   parseJsonObject,
+  redesignImport,
+  startRetro,
+  validateRetro,
   listDrafts,
   pendingJob,
   publish,
@@ -310,13 +315,33 @@ describe("import d'un outil existant", () => {
     const result = v.messages.at(-1)!;
     expect(result).toMatchObject({ role: 'assistant', kind: 'result' });
     const labels = (result.data!.log as Step[]).map((st) => st.label);
-    expect(labels).toEqual(expect.arrayContaining(['Lecture de votre fichier', "Analyse du fonctionnement de l'outil par l'IA", 'Contrôles de sécurité du code', 'Outil conforme']));
+    expect(labels).toEqual(expect.arrayContaining(['Lecture de votre fichier', 'Contrôles de sécurité du code', 'Outil conforme']));
+    // Aucune IA avant le rapport de sécurité : le code n'est pas envoyé pour être décrit.
+    expect(labels).not.toContain("Analyse du fonctionnement de l'outil par l'IA");
     expect(labels.some((l) => l.startsWith('Test dans un navigateur isolé'))).toBe(true);
     expect(labels).not.toContain("Correction automatique du code par l'IA");
+    // Ni description ni relecture par une IA : le code importé n'est envoyé à aucune IA sans l'accord de l'utilisateur.
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM llm_calls WHERE session_id = ?', [id])!.n).toBe(0);
 
     const toolId = publish(id, alice, { name: v.plan!.toolName, description: '', visibility: 'private', previewConfirmed: true });
     expect(one<{ card_id: string }>('SELECT card_id FROM tools WHERE id = ?', [toolId])!.card_id).toBe('import');
     expect(toolConversation(toolId, alice).sessions[0]).toMatchObject({ mode: 'import', version: 1 });
+  });
+
+  it("un outil qui imprime : l'impression est déclarée d'office, sans IA ni modification du code", async () => {
+    const source = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Fiche</title>
+<style>@media print { button { display: none; } }</style></head>
+<body><h1>Fiche</h1><button id="imprimer">Imprimer</button>
+<script>document.getElementById('imprimer').addEventListener('click', () => window.print());</script></body></html>`;
+    const id = createImport({ user: alice, file: file(source, 'fiche.html'), note: '' });
+    await pendingJob(id);
+    const v = sessionView(id, alice, true, preview);
+    expect(v.status, v.userMessage ?? JSON.stringify(v.reportDetail?.results.filter((r) => r.verdict === 'fail'))).toBe('ready');
+    expect(v.manifest).toMatchObject({ capabilities: { print: true } });
+    expect(v.code).toBe(source.replace(/\r\n?/g, '\n'));
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM llm_calls WHERE session_id = ?', [id])!.n).toBe(0);
+    const artifact = one<{ artifact: string }>('SELECT artifact FROM gen_attempts WHERE session_id = ? ORDER BY id DESC LIMIT 1', [id])!.artifact;
+    expect(artifact).toMatch(/data-forge-capabilities[^>]*>[^<]*"print":true/);
   });
 
   it("un outil téléchargé depuis la Forge se réimporte : ses bibliothèques sont reconnues", async () => {
@@ -330,6 +355,89 @@ describe("import d'un outil existant", () => {
     const read = (v.messages.at(-1)!.data!.log as Step[]).find((st) => st.label === 'Lecture de votre fichier')!;
     expect(read.details!.join(' ')).toMatch(/Bibliothèque reconnue : xlsx/);
     expect(v.code).not.toContain('data-forge-dep');
+  });
+
+  const NONCONFORMING = `<!doctype html><html><head><title>Convertisseur</title>
+<script src="https://cdn.example.com/lib.min.js"></script></head>
+<body><div id="out"></div><button onclick="go()">Calculer</button><button onclick="raz()">Effacer</button>
+<script>function go(){ fetch('https://api.example.com/x').then(r => r.text()).then(t => { document.getElementById('out').innerHTML = t; }); }
+function raz(){ document.getElementById('out').textContent = ''; }</script>
+</body></html>`;
+
+  /** Import non conforme, analysé puis évalué (analyse complétée par une réponse, puis validée). */
+  async function assessed(note: string) {
+    const id = createImport({ user: alice, file: file(NONCONFORMING), note });
+    await pendingJob(id);
+    expect(() => fixImport(id, alice)).toThrow(/Analysez d'abord/);
+    startRetro(id, alice);
+    await pendingJob(id);
+    let v = sessionView(id, alice, true, preview);
+    expect(v.status, v.userMessage ?? '').toBe('nonconforming');
+    const retro = v.messages.at(-1)!;
+    expect(retro.kind).toBe('retro');
+    const analysis = retro.data!.analysis as { features: { id: string; title: string }[]; questions: { id: string }[] };
+    expect(analysis.features.map((f) => f.title)).toEqual(['Fonction go', 'Fonction raz']);
+    expect(analysis.questions).toHaveLength(1);
+    // Une réponse met l'analyse à jour sans renvoyer le code ; un message libre aussi.
+    answerRetro(id, alice, { answers: { Q1: 'Mon équipe' } });
+    await pendingJob(id);
+    sendMessage(id, alice, 'Il sert aussi le lundi matin');
+    await pendingJob(id);
+    v = sessionView(id, alice, true, preview);
+    const updated = v.messages.at(-1)!;
+    expect(updated.kind).toBe('retro');
+    expect((updated.data!.analysis as { summary: string }).summary).toMatch(/Mon équipe[\s\S]*lundi matin|lundi matin/);
+    const calls = all<{ purpose: string; prompt_chars: number }>('SELECT purpose FROM llm_calls WHERE session_id = ? ORDER BY id', [id]).map((c) => c.purpose);
+    expect(calls).toEqual(['import_retro', 'import_retro', 'import_retro']);
+    validateRetro(id, alice);
+    await pendingJob(id);
+    v = sessionView(id, alice, true, preview);
+    expect(v.status, v.userMessage ?? '').toBe('nonconforming');
+    const evaluation = v.messages.at(-1)!;
+    expect(evaluation.kind).toBe('evaluation');
+    return { id, evaluation: evaluation.data!.evaluation as { recommendation: string; confidence: number }, features: analysis.features };
+  }
+
+  it("un outil non conforme est analysé, évalué, puis corrigé à la demande", async () => {
+    const { id, evaluation } = await assessed('Mon convertisseur');
+    expect(evaluation.recommendation).toBe('correction');
+    expect(evaluation.confidence).toBeGreaterThanOrEqual(60);
+    const doc = importAnalysisDocument(id, alice);
+    expect(doc.title).toMatch(/analyse de l'outil/);
+    expect(JSON.stringify(doc.blocks)).toMatch(/Indice de confiance/);
+
+    fixImport(id, alice);
+    await pendingJob(id);
+    const v = sessionView(id, alice, true, preview);
+    expect(v.status, v.userMessage ?? '').toBe('ready');
+    expect(v.code).toContain('data-forge-onclick="raz()"');
+    expect(v.messages.map((m) => m.kind)).toEqual(['request', 'import-report', 'confirm', 'retro', 'message', 'retro', 'message', 'retro', 'confirm', 'evaluation', 'confirm', 'result']);
+  });
+
+  it('une correction risquée conduit à proposer la reconstruction, avec les seules fonctions gardées', async () => {
+    const { id, evaluation, features } = await assessed('Mon convertisseur [[mock:refonte]]');
+    expect(evaluation.recommendation).toBe('refonte');
+    expect(() => redesignImport(id, alice, [])).toThrow(/au moins une fonction/);
+    redesignImport(id, alice, [features[0].id]);
+    await pendingJob(id);
+    const v = sessionView(id, alice, true, preview);
+    expect(v.status, v.userMessage ?? '').toBe('ready');
+    const s = one<{ skill_id: string; description: string }>('SELECT skill_id, description FROM gen_sessions WHERE id = ?', [id])!;
+    expect(s.skill_id).toBe('html-redesign');
+    expect(s.description).toMatch(/Fonctions volontairement abandonnées .*Fonction raz/);
+    expect(v.messages.at(-1)!.text).toMatch(/reconstruit/);
+    // Outil neuf : le code importé n'est pas repris.
+    expect(v.code).not.toContain('api.example.com');
+    const purposes = all<{ purpose: string }>('SELECT purpose FROM llm_calls WHERE session_id = ? ORDER BY id', [id]).map((c) => c.purpose);
+    expect(purposes).toContain('generate');
+    expect(purposes).not.toContain('repair_fragment');
+  });
+
+  it("un outil ni corrigeable ni reconstructible est refusé : aucun travail n'est proposé", async () => {
+    const { id, evaluation } = await assessed('Mon convertisseur [[mock:refus]]');
+    expect(evaluation.recommendation).toBe('refus');
+    expect(() => fixImport(id, alice)).toThrow(/déconseille/);
+    expect(() => redesignImport(id, alice, ['F1'])).toThrow(/déconseille/);
   });
 
   it('un outil non conforme est signalé, puis corrigé automatiquement à la demande', async () => {
@@ -349,7 +457,21 @@ describe("import d'un outil existant", () => {
     const failed = v.reportDetail!.results.filter((r) => r.verdict === 'fail' && r.severity === 'blocking').map((r) => r.ruleId);
     expect(failed).toEqual(expect.arrayContaining(['html.external-script', 'js.network', 'html.inline-handlers']));
     expect(() => publish(id, alice, { name: 'x', description: '', visibility: 'private', previewConfirmed: true })).toThrow();
+    // Rapport de sécurité établi sans IA : ce que la Forge corrige seule, ce qui ira (en morceaux) à l'IA.
+    const security = report.data!.security as { verdict: string; points: { ruleId: string; treatment: string }[]; ai: { fragments: number } };
+    expect(security.verdict).toBe('ai');
+    expect(security.points.find((p) => p.ruleId === 'html.inline-handlers')!.treatment).toBe('auto');
+    expect(security.points.find((p) => p.ruleId === 'js.network')!.treatment).toBe('ai');
+    expect(security.ai.fragments).toBeGreaterThan(0);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM llm_calls WHERE session_id = ?', [id])!.n).toBe(0);
 
+    // Analyse validée telle quelle, puis évaluation : la correction n'est proposée qu'ensuite.
+    startRetro(id, alice);
+    await pendingJob(id);
+    validateRetro(id, alice);
+    await pendingJob(id);
+    const calls = () => all<{ purpose: string }>('SELECT purpose FROM llm_calls WHERE session_id = ? ORDER BY id', [id]).map((c) => c.purpose);
+    expect(calls()).toEqual(['import_retro', 'import_eval']);
     fixImport(id, alice);
     await pendingJob(id);
     v = sessionView(id, alice, true, preview);
@@ -358,9 +480,18 @@ describe("import d'un outil existant", () => {
     expect(result.kind).toBe('result');
     expect((result.data!.fixed as string[]).length).toBeGreaterThan(0);
     expect(result.data!.corrections).toBeGreaterThanOrEqual(1);
-    const first = (result.data!.log as Step[]).find((st) => st.label === "Correction automatique du code par l'IA")!;
-    expect(first.details![0]).toMatch(/Je repars du code de votre outil/);
-    expect(v.messages.map((m) => m.kind)).toEqual(['request', 'import-report', 'confirm', 'result']);
+    const log = result.data!.log as Step[];
+    expect(log[0]).toMatchObject({ label: 'Corrections automatiques de la Forge (sans IA)', state: 'done' });
+    const targeted = log.find((st) => st.label === "Correction ciblée par l'IA")!;
+    expect(targeted.details![0]).toMatch(/morceaux? de code envoyés? .*jamais le fichier entier/);
+    expect(calls()[2]).toBe('repair_fragment');
+    // La relecture par une seconde IA ne porte que sur les morceaux réécrits par l'IA, pas sur tout l'outil.
+    const reviews = all<{ prompt_chars: number }>("SELECT prompt_chars FROM llm_calls WHERE session_id = ? AND purpose = 'review'", [id]);
+    expect(reviews.length).toBeGreaterThan(0);
+    for (const r of reviews) expect(r.prompt_chars).toBeLessThan(v.code!.length + 3000);
+    // Le reste du fichier est conservé : le bouton garde son action, confiée au relais de la Forge.
+    expect(v.code).toContain('data-forge-onclick="go()"');
+    expect(v.messages.map((m) => m.kind)).toEqual(['request', 'import-report', 'confirm', 'retro', 'confirm', 'evaluation', 'confirm', 'result']);
   });
 
   it("l'utilisateur peut aussi décrire lui-même la correction dans la conversation", async () => {
@@ -400,6 +531,32 @@ describe('arrêt, reprise et suppression', () => {
     v = sessionView(id, alice, true, preview);
     expect(v.status).toBe('plan');
     expect(v.messages.map((m) => m.kind)).toEqual(['request', 'stopped', 'confirm', 'plan']);
+  });
+
+  it("une erreur imprévue est expliquée (étape, cause) et se relance d'un clic", async () => {
+    const module = getModule('web-app');
+    const original = module.package;
+    module.package = () => {
+      throw new Error('Disque plein');
+    };
+    let v: ReturnType<typeof sessionView>;
+    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    try {
+      await pendingJob(id);
+      confirmPlan(id, alice);
+      await pendingJob(id);
+      v = sessionView(id, alice, true, preview);
+    } finally {
+      module.package = original;
+    }
+    expect(v.status).toBe('error');
+    const last = v.messages.at(-1)!;
+    expect(last).toMatchObject({ kind: 'error', data: expect.objectContaining({ phase: 'generate', retry: true, cause: 'internal' }) });
+    expect(last.text).toMatch(/problème imprévu pendant l'étape « Assemblage de l'outil[^»]*» : Disque plein\. Vous pouvez relancer/);
+
+    resumeSession(id, alice);
+    await pendingJob(id);
+    expect(sessionView(id, alice, true, preview).status).toBe('ready');
   });
 
   it('arrête la fabrication sans enregistrer d\'essai ; on peut relancer ou préciser la demande', async () => {
@@ -495,16 +652,25 @@ describe("erreurs du service d'IA dans la conversation", () => {
     expect(() => resumeSession(id, alice)).toThrow(/ne résoudrait pas/);
   });
 
+  it('une réponse coupée à la longueur maximale arrête la fabrication, sans nouvel essai payant', async () => {
+    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix [[mock:coupe]]', [], 'mini-app');
+    expect(view.status).toBe('error');
+    expect(view.userMessage).toMatch(/atteint la longueur maximale autorisée.*Longueur maximale d'une réponse/);
+    expect(view.messages.at(-1)).toMatchObject({ kind: 'error', data: expect.objectContaining({ retry: false, cause: 'length' }) });
+    expect(one<{ n: number }>("SELECT COUNT(*) AS n FROM llm_calls WHERE session_id = ? AND purpose IN ('generate', 'repair')", [id])?.n).toBe(1);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM gen_attempts WHERE session_id = ?', [id])?.n).toBe(0);
+  });
+
   it("à l'import, le conseil porte sur la taille du fichier", async () => {
     const source = '<!doctype html><html><head><title>Lourd</title></head><body><script>localStorage.setItem("a", "[[mock:context]]")</script></body></html>';
     const id = createImport({ user: alice, file: { name: 'lourd.html', data: Buffer.from(source) }, note: '' });
     await pendingJob(id);
     expect(sessionView(id, alice, true, preview).status).toBe('nonconforming');
-    fixImport(id, alice);
+    startRetro(id, alice);
     await pendingJob(id);
     const v = sessionView(id, alice, true, preview);
     expect(v.status).toBe('error');
-    expect(v.userMessage).toMatch(/Impossible de corriger l'outil/);
+    expect(v.userMessage).toMatch(/Impossible d'analyser l'outil/);
     expect(v.userMessage).toMatch(/Votre fichier est trop volumineux/);
   });
 });

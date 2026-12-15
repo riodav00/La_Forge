@@ -15,18 +15,20 @@ Types disponibles (n'en utilise pas d'autres) :
 Propose 2 à 4 vérifications qui traduisent fidèlement la demande (ex. fusion + dédoublonnage : rowCount max sumInputs, unique sur la clé).`;
 
 /** Documentation du SDK des capacités, limitée à ce que le skill et la plateforme permettent. */
-function capabilitiesDoc(ctx: GenerationContext): string {
+export function capabilitiesDoc(ctx: GenerationContext): string {
   const allowed = ctx.allowedCapabilities ?? [];
   if (!allowed.length) return '';
   const folders = allowed.includes('local-folder');
   const settings = allowed.includes('settings');
+  const print = allowed.includes('print');
+  const dialogs = allowed.includes('dialogs');
   const operations = allowed.includes('connector') ? (ctx.allowedOperations ?? []) : [];
   return [
     '## Accès facultatifs fournis par la Forge (objet global « forge »)',
     "La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si",
     "la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas \"capabilities\" dans le manifeste).",
     "Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.",
-    `Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false${operations.length ? ', "connectors": ["connecteur.operation", ...]' : ''}}`,
+    `Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false${operations.length ? ', "connectors": ["connecteur.operation", ...]' : ''}${print ? ', "print": true|false' : ''}${dialogs ? ', "dialogs": true|false' : ''}}`,
     ...(folders
       ? [
           "- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :",
@@ -46,20 +48,37 @@ function capabilitiesDoc(ctx: GenerationContext): string {
           "  Objet JSON simple (64 Ko maximum) : préférences, dernières valeurs saisies, listes de référence. Jamais de mot de passe ni de clé.",
         ]
       : []),
+    ...(print
+      ? [
+          '- Impression (papier ou PDF) : "print": true, puis window.print() depuis un bouton. Sans cette déclaration, le',
+          "  navigateur bloque l'impression. Prévois une feuille de style @media print qui masque l'interface (boutons, saisie).",
+        ]
+      : []),
+    ...(dialogs
+      ? [
+          '- Messages et questions à l\'utilisateur : "dialogs": true. La Forge les affiche au nom de l\'outil.',
+          "  → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });",
+          '  forge.confirm renvoie une promesse (true/false) : la fonction qui l\'appelle doit être async et attendre la réponse',
+          "  avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une",
+          '  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.',
+        ]
+      : []),
     ...(operations.length
       ? [
           "- Services de données référencés par la Forge (lecture seule) : c'est la Forge qui les interroge pour l'outil.",
           "  C'est la SEULE façon d'obtenir des données extérieures : fetch, XMLHttpRequest et toute URL restent interdits.",
           '  Déclare chaque opération utilisée dans "connectors", puis appelle-la ainsi :',
           ...operations.map((ref) => operationPromptDoc(ref)),
-          "  forge.call renvoie une promesse : en cas de refus (paramètre invalide, limite d'appels, service indisponible), elle",
+          "  forge.call renvoie une promesse : en cas de refus (paramètre invalide, limite d'appels, service indisponible, connexion",
+          "  de l'utilisateur au service nécessaire — la Forge lui propose alors « Se connecter » hors de l'outil), elle",
           "  échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil",
           "  doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une",
           '  liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.',
         ]
       : []),
     'Règles d\'usage (contrôlées automatiquement) :',
-    "- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set()",
+    "- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),",
+    ...(dialogs ? ["  forge.notify('…'), forge.confirm('…')"] : []),
     "  DIRECTEMENT, avec l'identifiant écrit",
     '  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.',
     "- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.",

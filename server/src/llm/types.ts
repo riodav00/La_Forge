@@ -1,7 +1,9 @@
 /** Interface abstraite de la passerelle LLM : le reste de l'application ne connaît que ce contrat. */
 
-/** connector : assistant de création des connecteurs (console de la DSI) ; workflow : analyse d'une demande de workflow (scénario) ; workflow_build : construction du plan. */
-export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'review' | 'answer' | 'connector' | 'workflow' | 'workflow_build';
+/** connector : assistant de création des connecteurs (console de la DSI) ; workflow : analyse d'une demande de workflow (scénario) ; workflow_build : construction du plan ;
+ * repair_fragment : correction ciblée d'un outil importé, fonction par fonction (jamais le fichier entier) ;
+ * import_retro / import_eval : rétro-ingénierie puis évaluation d'un outil importé. */
+export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'repair_fragment' | 'import_retro' | 'import_eval' | 'review' | 'answer' | 'connector' | 'workflow' | 'workflow_build';
 
 export interface LlmMessage {
   role: 'user' | 'assistant';

@@ -28,9 +28,32 @@ function stubFetch(body: unknown, status = 200) {
 }
 
 const enable = (defaultModel: string | null = null) =>
-  saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel, timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto' });
+  saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel, timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto', reasoningEffort: 'auto' });
 
 describe('LiteLLM', () => {
+  it('réflexion de l’IA : courte par défaut, envoyée au proxy ; « auto » n’envoie rien', async () => {
+    run("DELETE FROM app_settings WHERE key = 'litellm'");
+    const { getLiteLlmSettings } = await import('../src/llm/litellm.ts');
+    expect(getLiteLlmSettings().reasoningEffort).toBe('low');
+    setUserKey(alice, 'sk-alice-0000');
+    setUserModel(alice, 'm');
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/chat/completions')) bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }),
+    );
+    const req = { purpose: 'generate' as const, system: 's', messages: [{ role: 'user' as const, content: 'u' }] };
+    saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel: null, timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto', reasoningEffort: 'low' });
+    await providerForUser(alice).generate(req);
+    enable();
+    await providerForUser(alice).generate(req);
+    expect(bodies[0].reasoning_effort).toBe('low');
+    expect('reasoning_effort' in bodies[1]).toBe(false);
+  });
+
   it("normalise l'URL du proxy", () => {
     expect(normalizeEndpoint('https://litellm.test/v1/')).toBe('https://litellm.test');
     expect(normalizeEndpoint(' https://litellm.test ')).toBe('https://litellm.test');

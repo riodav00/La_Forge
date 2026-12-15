@@ -643,12 +643,20 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 .alerte-version > span { flex: 1; min-width: 240px; }
 
 /* Accès d'un outil (dossiers choisis, réglages conservés) : panneau de l'hôte au-dessus de l'iframe */
-.cadre-avec-acces { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cadre-avec-acces { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+/* Message ou question d'un outil, affiché par la Forge au-dessus de l'outil (forge.notify, forge.confirm). */
+.dialogue-outil-fond { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(15 23 42 / .35); border-radius: var(--rayon); }
+.dialogue-outil { width: min(480px, 100%); max-height: 100%; overflow: auto; background: var(--carte); border: 1px solid var(--bord-fort); border-radius: var(--rayon); box-shadow: var(--ombre-md); padding: 18px 20px; }
+.dialogue-outil-titre { font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--texte-doux); }
+.dialogue-outil-texte { margin: 10px 0 0; color: var(--encre); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialogue-outil .actions { margin-top: 16px; }
 .cadre-avec-acces .cadre-outil { flex: 1; }
 .acces-outil { padding: 8px 16px 10px; border-bottom: 1px solid var(--bord); background: var(--fond); font-size: .86rem; display: grid; gap: 6px; }
 .acces-outil .message { margin: 4px 0 0; padding: 8px 12px; }
 .acces-titre { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .acces-ligne { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+/* Connexion au service demandée par un appel de l'outil : la ligne est mise en avant. */
+.acces-ligne.a-faire { background: #fff7ed; border-radius: 6px; padding: 4px 6px; margin: 0 -6px; outline: 1px solid #fdba74; }
 .acces-libelle { font-weight: 500; color: var(--encre); }
 .acces-etat { color: var(--texte-doux); }
 .acces-etat.granted { color: var(--vert); }
@@ -874,3 +882,53 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .limites-execution { display: grid; gap: .4rem; }
 .notes-quotas { margin: .2rem 0 0; padding-left: 1.1rem; font-size: .82rem; color: var(--texte-doux, #475569); display: grid; gap: .25rem; }
 .notes-quotas li.attention { color: #78350f; background: var(--orange-fond); border: 1px solid var(--orange-bord); border-radius: var(--rayon-sm); padding: .3rem .5rem; list-style-position: inside; margin-left: -1.1rem; }
+
+/* Rapport de sécurité d'un outil importé (établi sans IA) */
+.rapport-securite .chapeau { margin: 8px 0 12px; }
+.points-securite { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.points-securite li { padding: 8px 10px; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: #fff; }
+.points-securite .titre-point { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 2px; }
+.rapport-securite .bloc-rapport { margin-top: 12px; }
+.rapport-securite .bloc-rapport summary { cursor: pointer; }
+.rapport-securite .bloc-rapport .etiquette { display: block; margin-bottom: 2px; }
+.rapport-securite .actions-rapport { margin-top: 14px; }
+
+/* Outil importé : analyse de son fonctionnement et évaluation */
+.analyse-outil .chapeau { margin: 8px 0 12px; }
+.analyse-outil .bloc-analyse { margin-top: 12px; }
+.analyse-outil .bloc-analyse > .etiquette { display: block; font-weight: 600; margin-bottom: 4px; }
+.analyse-outil ul, .analyse-outil ol { margin: 0; padding-left: 20px; }
+.analyse-outil .fonctions > li { margin-bottom: 8px; }
+.analyse-outil .fonctions .badge, .analyse-outil .choix-fonctions .badge { margin-left: 6px; }
+.analyse-outil .regles { margin-top: 2px; color: var(--texte-doux, #555); }
+.analyse-outil textarea { width: 100%; box-sizing: border-box; }
+.analyse-outil .niveaux { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.analyse-outil .niveaux > div { padding: 8px 10px; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: #fff; }
+.analyse-outil .niveaux .etiquette { display: block; margin-bottom: 4px; }
+.analyse-outil .niveaux p { margin: 6px 0 0; }
+.niveau { display: inline-flex; align-items: center; gap: 3px; }
+.niveau i { width: 10px; height: 10px; border-radius: 50%; background: var(--bord); display: inline-block; }
+.niveau.n1 i.plein, .niveau.n2 i.plein { background: #c0392b; }
+.niveau.n3 i.plein { background: #d68910; }
+.niveau.n4 i.plein, .niveau.n5 i.plein { background: #1e8449; }
+.niveau strong { margin-left: 4px; }
+.jauge { height: 10px; border-radius: 5px; background: var(--bord); overflow: hidden; margin: 4px 0; max-width: 360px; }
+.jauge span { display: block; height: 100%; }
+.jauge.haut span { background: #1e8449; }
+.jauge.moyen span { background: #d68910; }
+.jauge.bas span { background: #c0392b; }
+.choix-fonctions { list-style: none; padding: 0 !important; display: grid; gap: 6px; }
+
+/* Chaîne d'authentification d'un connecteur (console) */
+.chaine-auth { margin: 14px 0 16px; padding: 12px 0 14px; border-top: 1px solid var(--bord); border-bottom: 1px solid var(--bord); }
+.carte > .chaine-auth:only-child { margin: 0; padding: 0; border: 0; }
+.chaine-auth h4 { margin: 0 0 4px; }
+.etapes-auth { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 6px; }
+.etapes-auth li { display: flex; align-items: baseline; gap: 8px; font-size: .9rem; }
+.etapes-auth li > span { flex: 1; min-width: 0; }
+.etapes-auth li .btn { margin-left: 6px; }
+.etapes-auth li::before { content: '•'; display: inline-flex; justify-content: center; width: 18px; height: 18px; border-radius: 50%; font-size: .75rem; line-height: 18px; background: var(--survol); color: var(--texte-doux); flex: none; }
+.etapes-auth li.ok::before { content: '✓'; background: var(--vert-fond); color: var(--vert); }
+.etapes-auth li.ko::before { content: '!'; background: var(--rouge-fond); color: var(--rouge); font-weight: 700; }
+.etapes-auth li.attente::before { content: '…'; background: var(--orange-fond); color: var(--orange); }
+.etapes-auth li.info::before { content: 'i'; }

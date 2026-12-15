@@ -8,10 +8,12 @@
  * - lit les fichiers du premier niveau, enregistre sans jamais écraser, avec des extensions autorisées ;
  * - conserve les réglages de l'outil dans la Forge (ils suivent l'utilisateur sur tous ses postes) ;
  * - relaie les appels aux connecteurs vers la passerelle du serveur, qui relit elle-même les opérations déclarées ;
+ * - affiche les messages et questions de l'outil (forge.notify, forge.confirm) dans une fenêtre de la Forge, à son nom ;
  * - signale chaque opération au serveur (nombre et volume, jamais le contenu).
  * Navigateur sans accès aux dossiers (Firefox, Safari) : le SDK se replie sur le choix de fichiers et le téléchargement.
  */
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
+import { closeConnection, connectionStatuses, openConnection, type ConnectionStatus } from './connections.ts';
 
 export interface Slot {
   id: string;
@@ -26,6 +28,23 @@ export interface Capabilities {
   settings: boolean;
   /** Opérations du catalogue des connecteurs (« connecteur.operation »). */
   connectors?: string[];
+  /** Impression par le navigateur : seul cas où l'iframe reçoit allow-modals (comme l'en-tête servi par la Forge). */
+  print?: boolean;
+  /** Messages et questions affichés par la Forge (forge.notify, forge.confirm). */
+  dialogs?: boolean;
+}
+
+/** Message ou question de l'outil, en attente de réponse de l'utilisateur. */
+export interface ToolDialog {
+  kind: 'notify' | 'confirm';
+  message: string;
+  ok: string;
+  cancel: string;
+}
+
+/** Bac à sable de l'iframe : celui de la politique, plus allow-modals si l'outil déclare l'impression. */
+export function frameSandbox(capabilities: Capabilities | undefined): string {
+  return capabilities?.print ? 'allow-scripts allow-downloads allow-modals' : 'allow-scripts allow-downloads';
 }
 
 /** Description d'une opération (GET /api/connectors/describe). */
@@ -37,6 +56,9 @@ export interface OperationInfo {
   description: string;
   available: boolean;
   reason: string | null;
+  connectorId: string;
+  /** Le service demande à chaque utilisateur de se connecter (OAuth 2.0 Authorization Code). */
+  userAuthorization: boolean;
 }
 
 export interface SlotMeta {
@@ -84,6 +106,8 @@ const WRITE_EXTENSIONS = ['.xlsx', '.xls', '.ods', '.csv', '.tsv', '.txt', '.md'
 const MAX_READ_FILES = 1000;
 const MAX_WRITE_BYTES = 100 * 1024 * 1024;
 const MAX_WRITES = 500;
+const MAX_DIALOGS = 200;
+const MAX_MESSAGE = 2000;
 
 // ------------------------------------------------------------------ API d'accès aux fichiers (Chrome, Edge)
 
@@ -179,11 +203,19 @@ export class ForgeHost {
   readonly states = new Map<string, SlotState>();
   /** Services interrogés par l'outil, tels que décrits par le serveur (libellé, disponibilité). */
   operations: OperationInfo[] = [];
+  /** Connexions de l'utilisateur aux services qui le demandent (une par service, partagée par tous ses outils). */
+  connections: ConnectionStatus[] = [];
+  /** Services dont un appel vient d'être refusé faute de connexion : la zone d'accès les met en avant. */
+  readonly connectionNeeded = new Set<string>();
   private handles = new Map<string, DirHandle>();
   private iframe: HTMLIFrameElement | null = null;
   private memory: unknown = null;
   private writes = 0;
   private disposed = false;
+  /** Message ou question affiché (un seul à la fois). */
+  dialog: ToolDialog | null = null;
+  private dialogResolve: ((value: boolean) => void) | null = null;
+  private dialogsShown = 0;
 
   constructor(
     readonly cfg: HostConfig,
@@ -205,9 +237,37 @@ export class ForgeHost {
     try {
       this.operations = await api<OperationInfo[]>(`/api/connectors/describe?ops=${encodeURIComponent(ops.join(','))}`);
       if (!this.disposed) this.onChange();
+      await this.refreshConnections();
     } catch {
       // description indisponible : les appels restent contrôlés par le serveur
     }
+  }
+
+  /** Services de l'outil qui demandent une connexion personnelle. */
+  get userConnectors(): string[] {
+    return [...new Set(this.operations.filter((o) => o.userAuthorization).map((o) => o.connectorId))];
+  }
+
+  async refreshConnections() {
+    const ids = this.userConnectors;
+    if (!ids.length) return;
+    this.connections = await connectionStatuses(ids);
+    for (const c of this.connections) if (c.connected) this.connectionNeeded.delete(c.connector);
+    if (!this.disposed) this.onChange();
+  }
+
+  /** « Se connecter » : fenêtre de la Forge, puis relecture de l'état. Une connexion existante (autre outil) est réutilisée. */
+  async connect(connectorId: string): Promise<string | null> {
+    const r = await openConnection(connectorId);
+    await this.refreshConnections();
+    const now = this.connections.find((c) => c.connector === connectorId);
+    if (now?.connected) return null;
+    return r.message ?? 'Connexion non établie.';
+  }
+
+  async disconnect(connectorId: string) {
+    await closeConnection(connectorId);
+    await this.refreshConnections();
   }
 
   get persistentSettings(): boolean {
@@ -226,9 +286,35 @@ export class ForgeHost {
   }
 
   dispose() {
+    this.answer(false);
     this.disposed = true;
     this.iframe = null;
     window.removeEventListener('message', this.onMessage);
+  }
+
+  /** Réponse de l'utilisateur au message affiché (OK = true ; Annuler, Échap ou fermeture = false). */
+  answer(value: boolean) {
+    const resolve = this.dialogResolve;
+    this.dialog = null;
+    this.dialogResolve = null;
+    resolve?.(value);
+    if (!this.disposed) this.onChange();
+  }
+
+  private ask(kind: ToolDialog['kind'], payload: unknown): Promise<boolean> {
+    if (!this.cfg.capabilities.dialogs) throw new HostError("Cet outil n'a pas déclaré de messages.");
+    if (this.dialog) throw new HostError('Un message de cet outil est déjà affiché.');
+    if (this.dialogsShown >= MAX_DIALOGS) throw new HostError("Trop de messages pour cette ouverture de l'outil.");
+    const p = (payload ?? {}) as { message?: unknown; ok?: unknown; cancel?: unknown };
+    const message = String(p.message ?? '').slice(0, MAX_MESSAGE).trim();
+    if (!message) throw new HostError('Message vide.');
+    const label = (v: unknown, fallback: string) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 40) : fallback);
+    this.dialogsShown++;
+    this.dialog = { kind, message, ok: label(p.ok, 'OK'), cancel: label(p.cancel, 'Annuler') };
+    if (!this.disposed) this.onChange();
+    return new Promise((resolve) => {
+      this.dialogResolve = resolve;
+    });
   }
 
   private key(slot: string) {
@@ -399,8 +485,18 @@ export class ForgeHost {
         ? `/api/sessions/${this.cfg.sessionId}/connectors/call`
         : null;
     if (!url) throw new HostError('Service indisponible dans ce contexte.');
-    const r = await api<{ value: unknown }>(url, { body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) } });
-    return r.value;
+    try {
+      const r = await api<{ value: unknown }>(url, { body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) } });
+      return r.value;
+    } catch (e) {
+      // Connexion au service absente ou expirée : la zone « Accès de cet outil » propose « Se connecter ».
+      if (e instanceof ApiError && e.code === 'consent_required') {
+        this.connectionNeeded.add(operation.split('.')[0]);
+        void this.refreshConnections().catch(() => undefined);
+        throw new HostError(e.message);
+      }
+      throw e;
+    }
   }
 
   private async handle(type: string, payload: unknown): Promise<unknown> {
@@ -408,7 +504,15 @@ export class ForgeHost {
       case 'call':
         return this.call(payload);
       case 'hello':
-        return { folders: foldersSupported() ? 'native' : 'browser', settings: this.cfg.toolId ? 'server' : 'memory' };
+        return {
+          folders: foldersSupported() ? 'native' : 'browser',
+          settings: this.cfg.toolId ? 'server' : 'memory',
+          ...(this.cfg.capabilities.dialogs ? { dialogs: 'host' } : {}),
+        };
+      case 'notify':
+        return this.ask('notify', payload).then(() => null);
+      case 'confirm':
+        return this.ask('confirm', payload);
       case 'files':
         return this.files(payload);
       case 'save':

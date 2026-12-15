@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CheckReport, Light, TablePreview, UserReport } from './api.ts';
-import { ForgeHost, foldersSupported, type HostConfig, type SlotState } from './forgeHost.ts';
+import { ForgeHost, foldersSupported, frameSandbox, type HostConfig, type SlotState, type ToolDialog } from './forgeHost.ts';
 
 export const STATUS_LABEL: Record<string, string> = {
   published: 'Publié',
@@ -148,13 +148,15 @@ export function formatDate(s: string | null | undefined): string {
 }
 
 /**
- * Outil affiché dans une iframe sandbox : scripts autorisés, origine opaque, aucune autre permission.
- * S'il déclare des capacités (dossiers, réglages), l'hôte de la Forge les sert, avec un panneau au-dessus de l'outil.
+ * Outil affiché dans une iframe sandbox : scripts autorisés, origine opaque, aucune autre permission (sauf allow-modals
+ * pour un outil qui déclare l'impression). S'il déclare des capacités (dossiers, réglages, messages…), l'hôte de la Forge
+ * les sert, avec un panneau au-dessus de l'outil ; ses messages et questions s'affichent dans une fenêtre de la Forge.
  */
 export function ToolFrame({ url, title, host }: { url: string; title: string; host?: HostConfig }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [, setTick] = useState(0);
-  const hasCaps = Boolean(host && (host.capabilities.slots.length || host.capabilities.settings || host.capabilities.connectors?.length));
+  const caps = host?.capabilities;
+  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs));
   const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}|${host.sessionId ?? ''}` : '';
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
@@ -162,12 +164,44 @@ export function ToolFrame({ url, title, host }: { url: string; title: string; ho
     forgeHost?.attach(frame.current);
     return () => forgeHost?.dispose();
   }, [forgeHost]);
-  const iframe = <iframe ref={frame} className="cadre-outil" src={url} title={title} sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer" allow="" />;
+  const iframe = <iframe ref={frame} className="cadre-outil" src={url} title={title} sandbox={frameSandbox(caps)} referrerPolicy="no-referrer" allow="" />;
   if (!forgeHost || !host) return iframe;
   return (
     <div className="cadre-avec-acces">
       <AccessPanel host={forgeHost} config={host} />
       {iframe}
+      {forgeHost.dialog && <ToolDialogBox dialog={forgeHost.dialog} toolName={title} onAnswer={(v) => forgeHost.answer(v)} />}
+    </div>
+  );
+}
+
+/**
+ * Message ou question d'un outil, affiché par la Forge : le texte (jamais du HTML) est clairement attribué à l'outil,
+ * pour qu'on ne le confonde pas avec un message de la Forge ou du navigateur.
+ */
+function ToolDialogBox({ dialog, toolName, onAnswer }: { dialog: ToolDialog; toolName: string; onAnswer: (value: boolean) => void }) {
+  const ok = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    ok.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onAnswer(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dialog, onAnswer]);
+  const question = dialog.kind === 'confirm';
+  return (
+    <div className="dialogue-outil-fond">
+      <div className="dialogue-outil" role="alertdialog" aria-modal="true" aria-labelledby="dialogue-outil-titre" aria-describedby="dialogue-outil-texte">
+        <div className="dialogue-outil-titre" id="dialogue-outil-titre">
+          {question ? 'Question' : 'Message'} de l'outil « {toolName} »
+        </div>
+        <p className="dialogue-outil-texte" id="dialogue-outil-texte">{dialog.message}</p>
+        <div className="actions">
+          <button ref={ok} className="btn" onClick={() => onAnswer(true)}>{dialog.ok}</button>
+          {question && <button className="btn secondaire" onClick={() => onAnswer(false)}>{dialog.cancel}</button>}
+        </div>
+      </div>
     </div>
   );
 }
@@ -240,6 +274,53 @@ function AccessPanel({ host, config }: { host: ForgeHost; config: HostConfig }) 
           </div>
         );
       })}
+      {host.userConnectors.map((id) => {
+        const c = host.connections.find((x) => x.connector === id);
+        const name = c?.name ?? host.operations.find((o) => o.connectorId === id)?.connector ?? id;
+        const needed = host.connectionNeeded.has(id) && !c?.connected;
+        return (
+          <div className={`acces-ligne${needed ? ' a-faire' : ''}`} key={`connexion-${id}`}>
+            <span className={`badge ${c?.connected ? 'info' : 'warning'}`}>Connexion</span>
+            <span className="acces-libelle">Votre compte « {name} »</span>
+            <span className={`acces-etat ${c?.connected ? 'granted' : 'prompt'}`}>
+              {!c ? 'vérification…' : c.connected ? `connecté${c.since ? ` depuis le ${formatDate(c.since)}` : ''} · utilisé par tous vos outils` : needed ? "connexion nécessaire pour que l'outil interroge ce service" : 'non connecté'}
+              {c && !c.available && <span className="aide"> · indisponible : {c.reason}</span>}
+            </span>
+            {c && (
+              <span className="acces-actions">
+                {c.connected ? (
+                  <button className="btn petit lien" onClick={act(() => host.disconnect(id), `Déconnecté de « ${name} » : vos outils ne peuvent plus l'interroger avec votre compte.`)}>
+                    Se déconnecter
+                  </button>
+                ) : (
+                  <button
+                    className="btn petit"
+                    disabled={!c.available}
+                    onClick={act(async () => {
+                      const problem = await host.connect(id);
+                      if (problem) throw new Error(problem);
+                    }, `Connecté à « ${name} ». Relancez l'action dans l'outil.`)}
+                  >
+                    Se connecter
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      {config.capabilities.print && (
+        <div className="acces-ligne">
+          <span className="badge info">Impression</span>
+          <span className="acces-libelle">L'outil peut ouvrir l'impression de votre navigateur (sur papier ou en PDF).</span>
+        </div>
+      )}
+      {config.capabilities.dialogs && (
+        <div className="acces-ligne">
+          <span className="badge info">Messages</span>
+          <span className="acces-libelle">Les messages et questions de l'outil s'affichent dans une fenêtre de la Forge, à son nom.</span>
+        </div>
+      )}
       {config.capabilities.settings && (
         <div className="acces-ligne">
           <span className="badge info">Réglages</span>

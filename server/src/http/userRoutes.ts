@@ -5,7 +5,7 @@ import { audit } from '../core/audit.ts';
 import { login, logout, signToken } from '../core/auth.ts';
 import { toolsOriginUrl } from '../core/config.ts';
 import { all, json, one, run } from '../core/db.ts';
-import { userReport } from '../core/reportView.ts';
+import { fixRequest, userReport } from '../core/reportView.ts';
 import type { CheckReport } from '../checks/types.ts';
 import { canEdit, canView, getTool, isUsable } from '../catalog/access.ts';
 import { enabledModules } from '../modules/registry.ts';
@@ -17,6 +17,12 @@ import {
   createSession,
   deleteTool,
   fixImport,
+  importSecurityReport,
+  startRetro,
+  answerRetro,
+  validateRetro,
+  redesignImport,
+  importAnalysisDocument,
   listDrafts,
   resumeSession,
   stopSession,
@@ -29,6 +35,8 @@ import {
   UserError,
 } from '../pipeline/orchestrator.ts';
 import type { SampleFile } from '../modules/types.ts';
+import { createPdf } from '../formats/pdf.ts';
+import { reportPdfContent } from '../pipeline/importReport.ts';
 import { COOKIE, isAdvanced, requireUser } from './common.ts';
 import { userGroups } from '../core/auth.ts';
 import { toolsUsage, toolUsage, userBudget, userDashboard } from '../usage/usage.ts';
@@ -181,6 +189,45 @@ export function userRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  // Outil importé : analyse de son fonctionnement par l'IA, réponses et corrections, validation (suivie de l'évaluation).
+  app.post('/api/sessions/:id/retro', async (req) => {
+    startRetro((req.params as { id: string }).id, requireUser(req));
+    return { ok: true };
+  });
+  app.post('/api/sessions/:id/retro/answers', async (req) => {
+    const body = z
+      .object({ answers: z.record(z.string().max(1000)).optional(), remark: z.string().max(4000).optional() })
+      .parse(req.body ?? {});
+    answerRetro((req.params as { id: string }).id, requireUser(req), body);
+    return { ok: true };
+  });
+  app.post('/api/sessions/:id/retro/validate', async (req) => {
+    validateRetro((req.params as { id: string }).id, requireUser(req));
+    return { ok: true };
+  });
+  // Reconstruction de l'outil importé à partir de son analyse validée, avec les fonctions gardées.
+  app.post('/api/sessions/:id/redesign', async (req) => {
+    const body = z.object({ keep: z.array(z.string().max(40)).max(100) }).parse(req.body ?? {});
+    redesignImport((req.params as { id: string }).id, requireUser(req), body.keep);
+    return { ok: true };
+  });
+  // Analyse de l'outil importé (et son évaluation), en PDF.
+  app.get('/api/sessions/:id/analysis.pdf', async (req, reply) => {
+    const doc = importAnalysisDocument((req.params as { id: string }).id, requireUser(req));
+    const pdf = await createPdf({ title: doc.title, blocks: doc.blocks } as Parameters<typeof createPdf>[0]);
+    const name = `analyse-${doc.fileName.replace(/\.html?$/i, '').replace(/[^\w\-]+/g, '_').slice(0, 60)}.pdf`;
+    return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${name}"`).send(Buffer.from(pdf));
+  });
+
+  // Rapport de sécurité d'un outil importé, en PDF (établi sans IA).
+  app.get('/api/sessions/:id/security-report.pdf', async (req, reply) => {
+    const user = requireUser(req);
+    const report = importSecurityReport((req.params as { id: string }).id, user);
+    const pdf = await createPdf(reportPdfContent(report));
+    const name = `rapport-securite-${report.fileName.replace(/\.html?$/i, '').replace(/[^\w\-]+/g, '_').slice(0, 60)}.pdf`;
+    return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${name}"`).send(Buffer.from(pdf));
+  });
+
   app.get('/api/sessions/:id', async (req) => {
     const user = requireUser(req);
     return sessionView((req.params as { id: string }).id, user, isAdvanced(req), previewUrl);
@@ -280,9 +327,13 @@ export function userRoutes(app: FastifyInstance) {
     );
     const owner = one<{ display_name: string }>('SELECT display_name FROM users WHERE id = ?', [tool.owner_id]);
     const shares = all<{ user_id: number | null; group_id: number | null }>('SELECT user_id, group_id FROM tool_shares WHERE tool_id = ?', [tool.id]);
+    // Dernier rescan : contrôles de la version actuelle avec les règles d'aujourd'hui. Il prime sur le rapport de publication.
+    const lastCheck = json.parse<CheckReport | null>(tool.last_check, null);
     return {
       ...tool,
-      last_check: detail ? json.parse(tool.last_check, null) : undefined,
+      last_check: detail ? lastCheck : undefined,
+      lastCheck: lastCheck ? { at: lastCheck.at, policyVersion: lastCheck.policyVersion, depsVersion: lastCheck.depsVersion, report: userReport(lastCheck) } : null,
+      canFix: canEdit(tool, user) && tool.status !== 'revoked' && fixRequest(lastCheck) !== null && lastCheck!.status === 'red',
       owner: owner?.display_name,
       canEdit: canEdit(tool, user),
       usable: isUsable(tool),
@@ -395,6 +446,20 @@ export function userRoutes(app: FastifyInstance) {
     if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
     deleteTool(tool.id, user);
     return { ok: true };
+  });
+
+  // « Tenter de corriger » : nouvelle version demandée à l'IA d'après les contrôles en échec du dernier rescan.
+  app.post('/api/tools/:id/fix', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
+    if (!canEdit(tool, user)) throw new UserError('Seul le propriétaire peut corriger cet outil.', 403);
+    if (tool.status === 'revoked') throw new UserError('Cet outil a été révoqué par un administrateur : il ne peut pas être corrigé.');
+    const description = fixRequest(json.parse<CheckReport | null>(tool.last_check, null));
+    if (!description) throw new UserError("Aucun contrôle en échec : il n'y a rien à corriger.");
+    const id = createSession({ user, cardId: tool.card_id, description, files: [], baseToolId: tool.id, mode: 'version' });
+    audit(user.id, 'tool.fix', 'tool', tool.id, { session: id });
+    return { id };
   });
 
   app.post('/api/tools/:id/archive', async (req) => {

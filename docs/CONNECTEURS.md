@@ -55,7 +55,7 @@ Ci-dessous, les champs d'un connecteur, tels qu'en mode expert :
 | `id`, `name`, `provider`, `description` | identité affichée à l'administrateur, à l'utilisateur (panneau « Accès de cet outil ») et à l'IA |
 | `baseUrl` | adresse du service, **HTTPS obligatoire** |
 | `apiVersion`, `docsUrl` | version de l'API décrite et lien vers sa documentation |
-| `auth` | `none` · `api-key` (`in: header\|query`, `name`, `secret`) · `bearer` (`secret`) · `entra-delegated` (`scopes`) |
+| `auth` | `none` · `api-key` (`in: header\|query`, `name`, `secret`) · `bearer` (`secret`) · `oauth2-client-credentials` · `oauth2-authorization-code` (voir « OAuth 2.0 ») · `entra-delegated` (`scopes`) |
 | `skills` | facultatif : skills autorisés pour ce connecteur (sinon, tous ceux qui ouvrent l'accès « connecteurs ») |
 | `timeoutMs`, `maxResponseKb` | délai et taille maximale de la réponse |
 | `limits` | `perUserPerMinute`, `perUserPerDay` (quotas par utilisateur), `maxPerSecond` (débit total vers le fournisseur) |
@@ -144,8 +144,85 @@ de la plateforme (`FORGE_SECRET`, clés des LLM).
 
 | `secrets.provider` (`config/app.yaml`) | Source |
 |---|---|
-| `env` (par défaut) | variable d'environnement, par exemple `CONNECTOR_SIRENE_KEY=…` dans `.env` |
+| `env` (par défaut) | variable d'environnement, par exemple `CONNECTOR_SIRENE_KEY=…` dans `.env`. Le fichier est relu quand il change, pour les seuls noms `CONNECTOR_…` : pas besoin de redémarrer. Une valeur du `.env` prime sur l'environnement du processus. |
 | `azure-keyvault` | **prévu** : lecture dans Azure Key Vault avec l'identité de la Forge dans Entra ID. Tant que l'enregistrement n'existe pas, le fournisseur répond « non configuré » et les connecteurs concernés sont indisponibles. |
+
+## OAuth 2.0 (RFC 6749)
+
+La passerelle obtient le jeton et l'ajoute à l'appel (`Authorization: Bearer …`). L'outil, son code et l'IA ne voient
+jamais aucun jeton. Code : `server/src/connectors/oauth.ts`.
+
+```yaml
+# Compte de la Forge (§4.4) : mêmes droits pour tous les utilisateurs
+auth:
+  type: oauth2-client-credentials
+  tokenUrl: https://auth.editeur.fr/oauth/token
+  clientId: forge-app                         # en clair, ou nom CONNECTOR_…
+  clientSecret: CONNECTOR_PAIE_CLIENT_SECRET
+  clientAuth: basic                           # basic (§2.3.1, recommandé) | body
+  scopes: [paie.read]
+  params: { audience: https://api.editeur.fr } # facultatif : audience, resource
+
+# Compte de chaque utilisateur (§4.1 + PKCE S256, RFC 7636)
+auth:
+  type: oauth2-authorization-code
+  authorizeUrl: https://auth.editeur.fr/oauth/authorize
+  tokenUrl: https://auth.editeur.fr/oauth/token
+  clientId: CONNECTOR_CRM_CLIENT_ID
+  clientSecret: CONNECTOR_CRM_CLIENT_SECRET   # facultatif (client public, PKCE seul)
+  scopes: [crm.read, offline_access]          # lecture ; offline_access pour garder la connexion
+  revokeUrl: https://auth.editeur.fr/oauth/revoke   # facultatif (RFC 7009)
+```
+
+Règles communes :
+- adresses en HTTPS ; secrets en `CONNECTOR_…` ; pas de redirection ; délai (15 s) et taille de réponse (64 Ko) bornés ;
+- la Forge ne présente que des jetons `Bearer` (RFC 6750) ;
+- si l'API refuse le jeton (401), la Forge en demande un neuf et réessaie **une seule fois** ;
+- flux `implicit` et `password` non pris en charge (abandonnés par OAuth 2.1).
+
+**Chaîne d'authentification dans la console.** Elle est vérifiée sur la définition affichée, **dès la création** et
+avant tout enregistrement, quel que soit le type d'authentification. Elle apparaît dans la section « Accès au service » du
+formulaire, et sur la fiche du connecteur :
+- chaque secret `CONNECTOR_…` : présent ou absent sur le serveur, jamais sa valeur ;
+- clé d'API ou jeton Bearer : où la clé est ajoutée à l'appel ;
+- Client Credentials : « Obtenir un jeton » ;
+- Authorization Code : adresse de retour, état de la connexion de l'administrateur, « Me connecter pour essayer » et
+  « Me déconnecter ».
+
+Si un « Tester l'appel » échoue faute de secret, le panneau d'essai affiche la chaîne avec ce qui manque.
+Si un « Tester l'appel » demande le compte de l'administrateur, le panneau d'essai propose « Me connecter et relancer
+l'essai ». Une connexion faite sur une fiche non enregistrée reste valable une fois la fiche enregistrée telle quelle.
+Routes : `POST /api/admin/connectors/auth/{check,token,connect,disconnect}` avec `{ connector }`.
+
+**Client Credentials.** Le jeton reste **en mémoire** du serveur, par connecteur, et se renouvelle une minute avant son
+expiration. Une seule demande part à la fois. Console : « Tester l'obtention d'un jeton » (durée, étendues accordées).
+
+**Authorization Code.** Chaque utilisateur autorise la Forge **une fois par service**. L'autorisation sert à tous ses
+outils et à ses workflows :
+- **Se connecter / Se déconnecter** : dans la zone « Accès de cet outil » de chaque outil qui utilise le service, et dans
+  **Préférences › Connexions aux services** (utile aux workflows, qui n'ont pas de zone d'accès). Si l'utilisateur est
+  déjà connecté depuis un autre outil, la connexion est reprise telle quelle.
+- **Sans connexion**, l'appel est refusé avec le code `consent_required`. L'outil affiche le message, et la zone d'accès
+  met la ligne « Connexion » en avant.
+- **Parcours.** Une fenêtre de la Forge (jamais l'outil, qui ne peut pas en ouvrir) appelle `/api/oauth/:connecteur/start`.
+  Le serveur crée un `state` aléatoire, à usage unique, valable 10 min et lié à l'utilisateur, et un `code_verifier`. Il
+  pose aussi un témoin `forge_oauth` (HttpOnly, SameSite=Lax) qui lie le parcours au navigateur. Le fournisseur renvoie
+  ensuite vers `/api/oauth/callback`, où la Forge échange le code. La page de retour prévient l'interface puis se ferme.
+- **Adresse de retour** à enregistrer chez le fournisseur : `<publicUrl>/api/oauth/callback`. `publicUrl` se règle dans
+  `config/app.yaml` ; par défaut, `http://host:port` du serveur. La console l'affiche sur la fiche.
+- **Stockage** : table `connector_tokens`, une ligne par utilisateur et par connecteur.
+  - Jetons chiffrés en AES-256-GCM, avec une clé dérivée de `FORGE_SECRET` (comme les clés LiteLLM) ; changer
+    `FORGE_SECRET` oblige tout le monde à se reconnecter.
+  - Renouvellement par le jeton de rafraîchissement, rotation comprise. Si le fournisseur répond `invalid_grant`, ou si
+    l'API refuse encore un jeton neuf, l'autorisation est effacée et l'utilisateur doit se reconnecter.
+  - Si l'adresse du jeton, l'adresse d'autorisation, le client, les étendues ou les paramètres changent dans la fiche,
+    les autorisations existantes ne valent plus.
+- **Workflows** : ils utilisent la connexion de la personne qui les lance. Sans connexion, l'exécution échoue avec le
+  message qui invite à se connecter.
+- **Console** : nombre d'utilisateurs connectés, « Déconnecter tout le monde », « Me connecter pour essayer » (les essais
+  des opérations utilisent alors l'autorisation de l'administrateur).
+- **Import OpenAPI et assistant IA** : les flux `clientCredentials` et `authorizationCode` (ou `application` et
+  `accessCode` en Swagger 2) sont reconnus. Les adresses de la spécification font foi, et les noms de secrets sont imposés.
 
 ## Authentification déléguée (Entra ID)
 
@@ -213,5 +290,7 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
   l'iframe, et un jeton signé à usage unique (ADR, N2 et N3).
 - **Validation par un administrateur avant publication** des outils qui utilisent un connecteur. Elle deviendra nécessaire
   avec les droits délégués, quand un outil partagé agira avec les droits de chaque utilisateur.
-- **Entra ID** (droits délégués, consentement administrateur) et **Azure Key Vault**.
+- **Entra ID** (droits délégués, consentement administrateur) et **Azure Key Vault**. Entra ID deviendra un préréglage de
+  `oauth2-authorization-code` (adresses dérivées du tenant).
+- OAuth 2.0 : authentification du client par `private_key_jwt` ou mTLS ; flux « device code ».
 - **Traitement par lot.**

@@ -1,0 +1,52 @@
+id: html-redesign
+name: Outil importé reconstruit
+module: web-app
+description: Reconstruction d'un outil HTML importé, à partir de son analyse fonctionnelle validée par l'utilisateur.
+contract: none
+# Mêmes accès que les outils importés (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
+capabilities: [local-folder, settings, print, dialogs]
+
+scope: |
+  Peut : reconstruire entièrement, en un seul fichier HTML autonome, un outil existant décrit par son analyse
+  fonctionnelle validée (fonctions, règles de gestion, entrées, sorties) : lecture de fichiers Excel ou CSV choisis
+  par l'utilisateur, contrôles et calculs, tableaux de résultats, exports, impression, textes à copier.
+  Ne peut pas : accéder à Internet ou à un site, envoyer des e-mails ou des formulaires à un serveur, se connecter
+  à une application de l'entreprise.
+
+instructions: |
+  L'analyse fonctionnelle est le cahier des charges : réalise chaque fonction gardée et respecte EXACTEMENT ses règles
+  de gestion (seuils, calculs, conditions, exclusions). Ne réalise pas les fonctions abandonnées. N'ajoute rien d'autre.
+  - Code neuf, simple et lisible : fonctions courtes, un état central, un rendu par écran.
+  - Construire l'affichage avec createElement + textContent ; jamais de HTML construit à partir des données (si un
+    rendu riche est indispensable, DOMPurify.sanitize avec "dompurify" déclarée). Jamais d'attribut onclick : addEventListener.
+  - Fichiers Excel : SheetJS (variable globale XLSX), "xlsx" déclarée dans les dépendances. Export : XLSX.writeFile ou
+    Blob + URL.createObjectURL + lien <a download>.
+  - Impression : window.print() en déclarant "print": true, avec une feuille de style @media print qui masque l'interface.
+    Jamais de nouvelle fenêtre.
+  - Confirmation avant une action (remplacer, effacer) : await forge.confirm('…') en déclarant "dialogs": true ; jamais
+    alert(), confirm() ni prompt().
+  - E-mail : jamais de mailto ni d'envoi ; un bouton copie le texte (navigator.clipboard.writeText) avec un message
+    invitant à le coller dans la messagerie.
+  - Conservation d'une utilisation à l'autre : forge.settings si l'analyse le demande (64 Ko au plus, déclarer
+    "settings") ; sinon, l'outil repart de zéro (un export/import JSON est possible pour reprendre un travail).
+  - Interface en français, lisible, utilisable au clavier ; messages d'erreur clairs (fichier illisible, colonne manquante).
+
+examples:
+  - title: Calculateur de prix TTC
+    request: Un calculateur de prix TTC avec remise et TVA au choix
+    file: examples/calculateur-ttc.html
+
+dependencies:
+  - name: xlsx
+    version: 0.20.3
+  - name: dompurify
+    version: 3.5.1
+  - name: chart.js
+    version: 4.6.3
+
+checks:
+  - id: interface
+    title: L'outil comporte une interface
+    type: requireElement
+    target: [input, button, select, textarea, canvas]
+    severity: warning

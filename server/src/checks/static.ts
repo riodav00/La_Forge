@@ -12,6 +12,7 @@ import * as acorn from 'acorn';
 import * as csstree from 'css-tree';
 import { parse as parseHtml } from 'parse5';
 import { compilePattern, type ResolvedRule, type RuleSet } from '../core/policy.ts';
+import { extractCapabilities } from '../core/capabilities.ts';
 import type { CheckResult, Finding } from './types.ts';
 
 export interface DepScript {
@@ -49,6 +50,17 @@ export interface HtmlFacts {
   jsBytes: number;
 }
 
+/** Remplacement proposé pour chaque fenêtre du navigateur (règle js.dialogs). */
+const DIALOG_MESSAGES: Record<string, string> = {
+  alert: `alert() : remplacer par forge.notify('…') (messages déclarés : "dialogs": true) ou par un message dans la page`,
+  confirm: `confirm() : remplacer par await forge.confirm('…') (messages déclarés : "dialogs": true)`,
+  prompt: 'prompt() interdit : demander la valeur dans un champ de la page',
+  print: `Impression non déclarée : ajouter "print": true aux capacités du manifeste`,
+};
+
+/** Message relevé pour une impression non déclarée : l'import déclare alors l'impression d'office. */
+export const PRINT_UNDECLARED = DIALOG_MESSAGES.print;
+
 const WINDOW_LIKE = new Set(['window', 'self', 'globalThis', 'top', 'parent', 'frames']);
 const JS_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'module', 'text/ecmascript', 'application/ecmascript']);
 const DATA_TYPES = new Set(['application/json', 'application/ld+json', 'text/plain', 'text/template', 'text/x-template']);
@@ -57,6 +69,8 @@ const EXTERNAL_URL = /^\s*(?:(?:https?|ftp|wss?|file):)?\/\/[^/\s]/i;
 
 class Collector {
   readonly findings = new Map<string, Finding[]>();
+  /** L'outil déclare l'impression ("print": true) : window.print() est alors permis. */
+  printDeclared = false;
   constructor(readonly rules: RuleSet) {}
   enabled(id: string): ResolvedRule | undefined {
     const r = this.rules.get(id);
@@ -76,6 +90,7 @@ class Collector {
 
 export function staticAnalysis(html: string, rules: RuleSet): { results: CheckResult[]; facts: HtmlFacts } {
   const c = new Collector(rules);
+  c.printDeclared = Boolean(extractCapabilities(html).capabilities.print);
   const facts: HtmlFacts = {
     elements: [],
     depScripts: [],
@@ -305,6 +320,19 @@ function analyzeJs(code: string, isModule: boolean, baseLine: number, c: Collect
   const openGlobals = new Set(c.list('js.window-open', 'globalMembers'));
   const openIds = new Set(c.list('js.window-open', 'identifiers'));
   const maxArray = Number(c.rules.get('data.large-literal')?.maxArrayElements ?? 200);
+  // Fenêtres du navigateur : une fonction, une variable ou un paramètre de l'outil portant le même nom n'est pas relevé.
+  const dialogIds = new Set(c.list('js.dialogs', 'identifiers'));
+  const ownNames = new Set<string>();
+  if (dialogIds.size)
+    walk(ast, null, '', (n) => {
+      if ((n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration') && n.id) ownNames.add(n.id.name);
+      if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier') ownNames.add(n.id.name);
+      if (/Function/.test(n.type)) for (const p of n.params ?? []) if (p.type === 'Identifier') ownNames.add(p.name);
+    });
+  const dialog = (name: string, n: any) => {
+    if (name === 'print' && c.printDeclared) return;
+    c.add('js.dialogs', DIALOG_MESSAGES[name] ?? `${name}()`, at(n), snip(n));
+  };
   const net = c.rules.get('js.network');
 
   const flagName = (name: string, n: any, how: string) => {
@@ -321,6 +349,7 @@ function analyzeJs(code: string, isModule: boolean, baseLine: number, c: Collect
           facts.forgeUses.push({ kind: 'indirect', path: parent?.type === 'MemberExpression' && key === 'object' ? 'forge[...]' : 'forge', line: at(n) });
         flagName(n.name, n, 'Utilisation de');
         if (openIds.has(n.name) && parent?.type === 'CallExpression' && parent.callee === n) c.add('js.window-open', `Appel à ${n.name}()`, at(n), snip(parent));
+        if (dialogIds.has(n.name) && !ownNames.has(n.name)) dialog(n.name, parent?.type === 'CallExpression' && parent.callee === n ? parent : n);
         if (globals.has(n.name)) {
           const aliasing =
             (parent?.type === 'VariableDeclarator' && key === 'init') ||
@@ -354,6 +383,7 @@ function analyzeJs(code: string, isModule: boolean, baseLine: number, c: Collect
         if (name !== null) {
           for (const [rule, set] of ruleMembers) if (set.has(name)) c.add(rule, `Accès à « .${name} »`, at(n), snip(n));
           if (onGlobal) flagName(name, n, 'Accès à');
+          if (dialogIds.has(name) && obj.type === 'Identifier' && WINDOW_LIKE.has(obj.name)) dialog(name, n);
           if (openGlobals.has(name) && obj.type === 'Identifier' && (WINDOW_LIKE.has(obj.name) || obj.name === 'document'))
             c.add('js.window-open', `Appel à ${obj.name}.${name}`, at(n), snip(n));
           // write / writeln : seulement sur document (XLSX.write est légitime)

@@ -4,7 +4,7 @@ module: web-app
 description: Outil existant (un fichier HTML) importé par un utilisateur, contrôlé puis corrigé au besoin pour respecter les règles.
 contract: none
 # Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés.
-capabilities: [local-folder, settings]
+capabilities: [local-folder, settings, print, dialogs]
 
 # Cadre présenté au LLM lors des demandes de modification d'un outil importé
 scope: |
