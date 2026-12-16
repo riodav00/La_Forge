@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../components.tsx';
+import { applySkin, currentSkin, saveSkin, SKINS, type Skin } from '../skin.ts';
 import { closeConnection, connectionStatuses, openConnection, type ConnectionStatus } from '../connections.ts';
 
 interface LlmInfo {
@@ -113,7 +114,53 @@ export function PreferencesPage() {
           )}
         </div>
       )}
+      <SkinChoice />
       <ServiceConnections />
+    </div>
+  );
+}
+
+/** Apparence : quatre skins, appliqués tout de suite. Seul l'habillage change. */
+function SkinChoice() {
+  const [skin, setSkin] = useState<Skin>(currentSkin);
+  const [error, setError] = useState<string | null>(null);
+  const choose = async (s: Skin) => {
+    setError(null);
+    const before = skin;
+    setSkin(s);
+    try {
+      await saveSkin(s);
+    } catch (e) {
+      applySkin(before);
+      setSkin(before);
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <div className="carte">
+      <h2 style={{ marginTop: 0 }}>Apparence</h2>
+      <p className="aide">Change seulement l’habillage : les écrans, les boutons et leur place restent les mêmes. Le choix vous suit sur tous vos postes.</p>
+      <ErrorMsg error={error} />
+      <div className="choix-skins" role="radiogroup" aria-label="Apparence">
+        {SKINS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            role="radio"
+            aria-checked={skin === s.id}
+            className={`carte carte-choix choix-skin${skin === s.id ? ' choisie' : ''}`}
+            onClick={() => void choose(s.id)}
+          >
+            <span className={`apercu-skin apercu-${s.id}`} aria-hidden="true">
+              <i />
+              <b />
+              <b />
+            </span>
+            <strong>{s.label}</strong>
+            <span className="aide">{s.description}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

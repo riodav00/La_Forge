@@ -44,6 +44,15 @@ import { getLiteLlmSettings, getUserKey, listModels, modelCapabilities, setUserM
 
 const previewUrl = (attemptId: number) => `${toolsOriginUrl()}/p/${signToken({ k: 'attempt', aid: attemptId }, 3600)}`;
 
+/** Skins proposés (web/src/skins.css). */
+const SKINS = ['default', 'dark', 'terminal', 'forge98'] as const;
+type Skin = (typeof SKINS)[number];
+
+function userSkin(userId: number): Skin {
+  const s = one<{ skin: string | null }>('SELECT skin FROM users WHERE id = ?', [userId])?.skin;
+  return (SKINS as readonly string[]).includes(s ?? '') ? (s as Skin) : 'default';
+}
+
 export function userRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- Authentification
   app.post('/api/auth/login', async (req, reply) => {
@@ -55,7 +64,7 @@ export function userRoutes(app: FastifyInstance) {
     }
     audit(r.user.id, 'auth.login', 'user', r.user.id);
     reply.setCookie(COOKIE, r.token, { path: '/', httpOnly: true, sameSite: 'strict' });
-    return { user: r.user };
+    return { user: r.user, skin: userSkin(r.user.id) };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -65,7 +74,16 @@ export function userRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.get('/api/auth/me', async (req) => ({ user: req.user }));
+  app.get('/api/auth/me', async (req) => ({ user: req.user, skin: req.user ? userSkin(req.user.id) : 'default' }));
+
+  // ---------------------------------------------------------------- Préférences : apparence (skin)
+  // Habillage seulement (web/src/skins.css) : aucun effet sur les droits ni sur le comportement.
+  app.put('/api/me/skin', async (req) => {
+    const user = requireUser(req);
+    const { skin } = z.object({ skin: z.enum(SKINS) }).parse(req.body);
+    run('UPDATE users SET skin = ? WHERE id = ?', [skin === 'default' ? null : skin, user.id]);
+    return { skin };
+  });
 
   // ---------------------------------------------------------------- Préférences : modèle d'IA
   app.get('/api/me/llm', async (req) => {

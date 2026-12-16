@@ -1,0 +1,220 @@
+/*
+ * Skins de l'interface (choix de l'utilisateur dans Préférences ; attribut data-skin sur <html>).
+ *
+ * Règle : un skin ne change que l'HABILLAGE. Couleurs, fonds, ombres, arrondis, décor.
+ * Pas de police : une autre police décale la page (largeur et hauteur de ligne différentes).
+ * Jamais les dimensions, marges, dispositions, tailles de texte ni ce qui est cliquable : la page
+ * garde exactement la même ergonomie. Le test server/test/skins.test.ts refuse toute autre propriété.
+ *
+ * Le décor ajouté (lignes de balayage, curseur…) ne reçoit jamais les clics et s'arrête quand
+ * le poste demande moins d'animations. Les outils (dans leur cadre) gardent leur propre apparence.
+ */
+
+/* ================================================================== Dark : sombre, même allure */
+:root[data-skin="dark"] {
+  color-scheme: dark;
+  --encre: #f1f5f9;
+  --encre-2: #cbd5e1;
+  --texte: #cbd5e1;
+  --texte-doux: #94a3b8;
+  --texte-pale: #64748b;
+  --fond: #0b1120;
+  --carte: #131c2e;
+  --surface: #131c2e;
+  --bord: #243049;
+  --bord-fort: #33415c;
+  --bord-leger: #1a2438;
+  --survol: #1a2438;
+  --accent: #f1f5f9;
+  --accent-fond: #1a2438;
+  --vert: #34d399;  --vert-vif: #10b981; --vert-fond: #06251c; --vert-bord: #0f5c45; --vert-texte: #a7f3d0; --vert-halo: #064e3b;
+  --orange: #fbbf24; --orange-vif: #f59e0b; --orange-fond: #2a1d06; --orange-bord: #78530f; --orange-texte: #fde68a; --orange-halo: #4a3308;
+  --rouge: #f87171;  --rouge-vif: #ef4444; --rouge-fond: #2c0f13; --rouge-bord: #7f1d1d; --rouge-texte: #fecaca; --rouge-halo: #4c1518; --rouge-fonce: #fca5a5;
+  --regler-texte: #fdba74; --regler-fond: #2a1708; --regler-vif: #ea580c; --regler-bord: #9a3412;
+  --indigo: #c7d2fe; --indigo-fond: #1e1b4b; --indigo-bord: #3730a3;
+  --jauge-bas: #e05545; --jauge-moyen: #e0a030; --jauge-haut: #2fa866;
+  --sur-encre: #0b1120;
+  --sur-encre-doux: #0b1120;
+  --sur-encre-trace: rgb(11 17 32 / .35);
+  --interrupteur-bouton: #f1f5f9;
+  --entete-fond: rgb(11 17 32 / .85);
+  --fond-transparent: rgb(11 17 32 / 0);
+  --selection: #334155;
+  --code-fond: #050914;
+  --ombre-rvb: 0 0 0;
+  --anneau: 0 0 0 3px rgb(241 245 249 / .22);
+}
+
+/* ================================================================== Terminal : écran phosphore */
+:root[data-skin="terminal"] {
+  color-scheme: dark;
+  --phosphore: #5cff8a;
+  --encre: #7dffa3;
+  --encre-2: #b6ffca;
+  --texte: #4fe07a;
+  --texte-doux: #39b45f;
+  --texte-pale: #2a8247;
+  --fond: #030a05;
+  --carte: #06120a;
+  --surface: #06120a;
+  --bord: #164a26;
+  --bord-fort: #23733c;
+  --bord-leger: #0b2213;
+  --survol: #0b2213;
+  --accent: #7dffa3;
+  --accent-fond: #0b2213;
+  --vert: #7dffa3;  --vert-vif: #3dff74; --vert-fond: #0a2a14; --vert-bord: #23733c; --vert-texte: #b6ffca; --vert-halo: #0f3d1d;
+  --orange: #ffb000; --orange-vif: #ffb000; --orange-fond: #261a00; --orange-bord: #7a5500; --orange-texte: #ffd066; --orange-halo: #3d2a00;
+  --rouge: #ff5f56;  --rouge-vif: #ff3b30; --rouge-fond: #2a0806; --rouge-bord: #7a1d18; --rouge-texte: #ffb3ae; --rouge-halo: #3d0d0a; --rouge-fonce: #ff8a84;
+  --regler-texte: #ffb000; --regler-fond: #261a00; --regler-vif: #ffb000; --regler-bord: #7a5500;
+  --indigo: #66e0ff; --indigo-fond: #04202a; --indigo-bord: #0d5a70;
+  --jauge-bas: #ff5f56; --jauge-moyen: #ffb000; --jauge-haut: #3dff74;
+  --podium-or: #ffb000; --podium-argent: #8fbf9f; --podium-bronze: #c8743a;
+  --sur-encre: #021a08;
+  --sur-encre-doux: #021a08;
+  --sur-encre-trace: rgb(2 26 8 / .35);
+  --sur-couleur: #021a08;
+  --interrupteur-bouton: #030a05;
+  --entete-fond: rgb(3 10 5 / .92);
+  --fond-transparent: rgb(3 10 5 / 0);
+  --selection: #1d5e31;
+  --code-fond: #010502;
+  --code-texte: #7dffa3;
+  --ombre-rvb: 0 0 0;
+  --anneau: 0 0 0 2px rgb(125 255 163 / .45);
+  --rayon: 2px;
+  --rayon-sm: 2px;
+}
+/* Lueur du phosphore sur les titres. */
+:root[data-skin="terminal"] h1,
+:root[data-skin="terminal"] h2,
+:root[data-skin="terminal"] h3 {
+  text-shadow: 0 0 6px rgb(92 255 138 / .45);
+}
+:root[data-skin="terminal"] body { text-shadow: 0 0 1px rgb(92 255 138 / .35); }
+:root[data-skin="terminal"] .btn:not(.secondaire):not(.danger):not(.lien) { box-shadow: 0 0 8px rgb(92 255 138 / .35); }
+/* Curseur qui clignote après le titre de page. */
+:root[data-skin="terminal"] h1::after { content: '_'; color: var(--phosphore); animation: forge-curseur 1.1s steps(2, start) infinite; }
+@keyframes forge-curseur { to { visibility: hidden; } }
+/* Lignes de balayage d'un vieux moniteur, par-dessus tout, sans jamais recevoir les clics. */
+:root[data-skin="terminal"] body::after {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+  background-image: repeating-linear-gradient(to bottom, rgb(0 0 0 / .16) 0 1px, transparent 1px 3px);
+}
+
+/* ================================================================== Forge 98 : fenêtres d'antan */
+:root[data-skin="forge98"] {
+  --gris: #c0c0c0;
+  --gris-clair: #dfdfdf;
+  --gris-fonce: #808080;
+  --relief: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  --creux: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+  --enfonce: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  --titre-fenetre: linear-gradient(90deg, #000080, #1084d0);
+  --encre: #000000;
+  --encre-2: #000000;
+  --texte: #000000;
+  --texte-doux: #404040;
+  --texte-pale: #6b6b6b;
+  --bureau: #008080;
+  --fond: #c0c0c0;
+  --carte: #c0c0c0;
+  --surface: #ffffff;
+  --bord: #808080;
+  --bord-fort: #404040;
+  --bord-leger: #d4d0c8;
+  --survol: #d4d0c8;
+  --accent: #000080;
+  --accent-fond: #d4d0c8;
+  --vert: #006400; --vert-fond: #e6f2e6; --vert-bord: #4b8f4b; --vert-texte: #003300;
+  --orange: #8a4b00; --orange-fond: #fff6d5; --orange-bord: #b08a2e; --orange-texte: #4d2a00;
+  --rouge: #a00000; --rouge-fond: #fbe3e3; --rouge-bord: #b04040; --rouge-texte: #5c0000; --rouge-fonce: #800000;
+  --indigo: #000080; --indigo-fond: #e8e8f8; --indigo-bord: #8080c0;
+  --sur-encre: #ffffff;
+  --sur-encre-doux: #ffffff;
+  --entete-fond: #000080;
+  --fond-transparent: rgb(192 192 192 / 0);
+  --selection: #000080;
+  --code-fond: #000000;
+  --code-texte: #c0c0c0;
+  --ombre-rvb: 0 0 0;
+  --ombre-xs: none;
+  --ombre-sm: 2px 2px 0 rgb(0 0 0 / .5);
+  --ombre-md: 3px 3px 0 rgb(0 0 0 / .55);
+  --anneau: 0 0 0 1px #000000;
+  --rayon: 0px;
+  --rayon-sm: 0px;
+}
+:root[data-skin="forge98"] { background: var(--bureau); }
+:root[data-skin="forge98"] ::selection { color: #ffffff; }
+/* La page est une fenêtre grise posée sur le bureau sarcelle : tout le texte reste sur du gris. */
+:root[data-skin="forge98"] .page { background: var(--fond); box-shadow: var(--relief); }
+/* En-tête : barre de titre bleue. */
+:root[data-skin="forge98"] .entete { background: var(--titre-fenetre); border-bottom-color: #000000; }
+:root[data-skin="forge98"] .entete .logo,
+:root[data-skin="forge98"] .entete nav a,
+:root[data-skin="forge98"] .entete .droite > a:not([class*="puce"]),
+:root[data-skin="forge98"] .entete .interrupteur { color: #ffffff; }
+:root[data-skin="forge98"] .entete nav a:hover,
+:root[data-skin="forge98"] .entete nav a.active,
+:root[data-skin="forge98"] .entete .droite > a:not([class*="puce"]):hover,
+:root[data-skin="forge98"] .entete .droite > a.active:not([class*="puce"]) { background: rgb(255 255 255 / .18); color: #ffffff; }
+/* Fenêtres : gris, relief, fine barre de titre dans la marge haute. */
+:root[data-skin="forge98"] .carte,
+:root[data-skin="forge98"] .tuile,
+:root[data-skin="forge98"] .volet-wf,
+:root[data-skin="forge98"] .essai {
+  background: var(--titre-fenetre) top / 100% 6px no-repeat, var(--gris);
+  border-color: var(--gris); box-shadow: var(--relief), var(--ombre-sm);
+}
+:root[data-skin="forge98"] .carte-etape { background-color: var(--gris); border-color: var(--gris); box-shadow: var(--relief); }
+:root[data-skin="forge98"] .carte-etape.choisie { box-shadow: var(--relief), 0 0 0 1px #000000; }
+/* Boutons en relief, enfoncés au clic ; le bouton principal garde son cadre noir (bouton par défaut). */
+:root[data-skin="forge98"] .btn,
+:root[data-skin="forge98"] .brique,
+:root[data-skin="forge98"] .filtre,
+:root[data-skin="forge98"] .puce,
+:root[data-skin="forge98"] .puce-choix {
+  background: var(--gris); color: #000000; border-color: var(--gris); box-shadow: var(--relief);
+}
+:root[data-skin="forge98"] .btn:not(.secondaire):not(.danger):not(.lien) { border-color: #000000; }
+:root[data-skin="forge98"] .btn.danger { color: var(--rouge); }
+:root[data-skin="forge98"] .btn:hover,
+:root[data-skin="forge98"] .brique:hover:not(:disabled) { background: var(--gris-clair); }
+:root[data-skin="forge98"] .btn:active:not(:disabled),
+:root[data-skin="forge98"] .brique:active:not(:disabled),
+:root[data-skin="forge98"] .filtre.actif,
+:root[data-skin="forge98"] .puce.choisie { box-shadow: var(--enfonce); background: var(--gris-clair); color: #000000; }
+:root[data-skin="forge98"] .btn.lien { background: none; box-shadow: none; color: #000080; }
+/* Champs de saisie : creusés, fond blanc. */
+:root[data-skin="forge98"] input:not([type=checkbox]):not([type=radio]),
+:root[data-skin="forge98"] select,
+:root[data-skin="forge98"] textarea { background: #ffffff; border-color: #ffffff; box-shadow: var(--creux); }
+/* Onglets et tableaux. */
+:root[data-skin="forge98"] .onglets .actif { border-bottom-color: #000080; color: #000080; }
+:root[data-skin="forge98"] th { background: var(--gris); color: #000000; box-shadow: var(--relief); }
+:root[data-skin="forge98"] .tableau { box-shadow: var(--creux); }
+:root[data-skin="forge98"] .interrupteur input[type=checkbox]:checked { background: #000080; }
+
+/* ================================================================== Moins d'animations demandé */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin] h1::after { animation: none; }
+}
+
+/* ================================================================== Aperçus (Préférences) */
+/* Chaque aperçu montre son skin, quel que soit le skin en cours : couleurs écrites ici, une fois. */
+.apercu-default { background: #f8fafc; }
+.apercu-default i { background: #ffffff; box-shadow: 0 0 0 1px #e2e8f0; }
+.apercu-default b { background: #ffffff; box-shadow: 0 0 0 1px #e2e8f0; }
+.apercu-default b + b { background: #0f172a; }
+.apercu-dark { background: #0b1120; }
+.apercu-dark i { background: #131c2e; }
+.apercu-dark b { background: #131c2e; box-shadow: 0 0 0 1px #243049; }
+.apercu-dark b + b { background: #f1f5f9; }
+.apercu-terminal { background: #030a05; background-image: repeating-linear-gradient(to bottom, rgb(0 0 0 / .3) 0 1px, transparent 1px 3px); }
+.apercu-terminal i { background: #7dffa3; box-shadow: 0 0 6px #5cff8a; }
+.apercu-terminal b { background: #06120a; box-shadow: 0 0 0 1px #23733c; }
+.apercu-terminal b + b { background: #0b2213; box-shadow: 0 0 0 1px #7dffa3; }
+.apercu-forge98 { background: #008080; border-radius: 0; }
+.apercu-forge98 i { background: linear-gradient(90deg, #000080, #1084d0); border-radius: 0; }
+.apercu-forge98 b { background: #c0c0c0; border-radius: 0; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }

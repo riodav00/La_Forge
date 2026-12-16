@@ -479,6 +479,8 @@ export function getDb(): DatabaseSync {
 /** Colonnes ajoutées après coup (bases existantes). */
 function migrate(d: DatabaseSync): void {
   const columns = (table: string) => (d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+  // Skin de l'interface choisi par l'utilisateur (null : défaut).
+  if (!columns('users').includes('skin')) d.exec('ALTER TABLE users ADD COLUMN skin TEXT');
   if (columns('connector_drafts').length && !columns('connector_drafts').includes('attachment')) d.exec('ALTER TABLE connector_drafts ADD COLUMN attachment TEXT');
   // Ce qui a été transmis au modèle : full | profile | profile-fallback
   if (!columns('gen_sessions').includes('files_shared')) d.exec('ALTER TABLE gen_sessions ADD COLUMN files_shared TEXT');

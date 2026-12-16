@@ -227,11 +227,34 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 
 ## Modèle de données (SQLite)
 
-`users`, `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
+`users` (dont `skin`, l'apparence choisie), `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
 sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
+
+## Apparence de l'interface (skins)
+
+Chaque utilisateur choisit son apparence dans *Préférences* : **Défaut**, **Sombre**, **Terminal** (écran phosphore)
+ou **Forge 98** (fenêtres grises en relief sur bureau sarcelle). Le choix est enregistré dans son profil
+(`PUT /api/me/skin`, renvoyé à la connexion et par `/api/auth/me`). Une copie locale (`public/skin-init.js`)
+l'applique avant le premier affichage, pour éviter un flash.
+
+Un skin ne change que l'**habillage**, jamais l'ergonomie :
+
+- `web/src/styles.css` n'écrit ses couleurs que dans `:root`, sous forme de variables nommées par leur rôle
+  (`--surface`, `--sur-encre`, `--regler-fond`…). En Défaut, ces variables reprennent exactement les anciennes valeurs.
+- `web/src/skins.css` redéfinit ces variables et ajoute le décor (relief, lueur, lignes de balayage, curseur),
+  avec des propriétés d'habillage seulement. Pas de police : une autre police n'a ni la même largeur ni la même
+  hauteur de ligne, et décalerait la page. Le décor ajouté ne reçoit jamais les clics, et ses animations
+  s'arrêtent quand le poste demande moins d'animations.
+- `server/test/skins.test.ts` fait respecter ces règles : une couleur écrite en dur hors de `:root`, ou une
+  propriété de mise en page dans un skin, fait échouer les tests.
+- Les outils, dans leur cadre, gardent leur propre apparence quel que soit le skin.
+
+Pour ajouter un écran : n'utiliser que les variables de couleur. Pour ajouter un skin : un bloc
+`:root[data-skin="…"]` dans `skins.css`, son aperçu (`.apercu-…`), et son entrée dans `SKINS` (`web/src/skin.ts`,
+`server/src/http/userRoutes.ts`, `public/skin-init.js`).
 
 ## Consommation de l'IA et économies (`usage/usage.ts`)
 

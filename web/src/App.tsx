@@ -13,6 +13,7 @@ import { DashboardPage } from './pages/DashboardPage.tsx';
 import { WorkflowEditor } from './pages/workflows/WorkflowEditor.tsx';
 import { BudgetAlert, BudgetChip, SavingsChip } from './usage.tsx';
 import { ActivityChip, Toasts, useDrafts } from './activity.tsx';
+import { applySkin } from './skin.ts';
 import { IconGauge, IconGrid, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
 
 interface Ctx {
@@ -40,7 +41,13 @@ export function App() {
   const location = useLocation();
 
   useEffect(() => {
-    api<{ user: User | null }>('/api/auth/me').then((r) => setUser(r.user), () => setUser(null));
+    api<{ user: User | null; skin?: string }>('/api/auth/me').then(
+      (r) => {
+        if (r.user) applySkin(r.skin);
+        setUser(r.user);
+      },
+      () => setUser(null),
+    );
   }, []);
 
   // Budget et consommation : relus à chaque changement de page et toutes les minutes (cache de 30 s côté serveur).

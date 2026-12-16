@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, type User } from '../api.ts';
 import { ErrorMsg } from '../components.tsx';
 import { Logo } from '../icons.tsx';
+import { applySkin } from '../skin.ts';
 
 export function LoginPage({ onLogin }: { onLogin: (u: User) => void }) {
   const [username, setUsername] = useState('');
@@ -12,7 +13,8 @@ export function LoginPage({ onLogin }: { onLogin: (u: User) => void }) {
     e.preventDefault();
     setError(null);
     try {
-      const r = await api<{ user: User }>('/api/auth/login', { body: { username, password } });
+      const r = await api<{ user: User; skin?: string }>('/api/auth/login', { body: { username, password } });
+      applySkin(r.skin);
       onLogin(r.user);
     } catch (err) {
       setError((err as Error).message);
