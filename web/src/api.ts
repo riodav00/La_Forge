@@ -124,7 +124,7 @@ export interface ChatMessage {
 
 export interface ConversationSession {
   id: string;
-  mode: 'new' | 'version' | 'duplicate' | 'import';
+  mode: 'new' | 'version' | 'duplicate' | 'import' | 'doc';
   status: string;
   version: number | null;
   createdAt: string;
@@ -144,10 +144,12 @@ export interface ProgressStep {
 /** Brouillon : demande ni publiée ni abandonnée (éventuellement en cours de traitement sur le serveur). */
 export interface DraftSummary {
   id: string;
-  mode: 'new' | 'version' | 'duplicate' | 'import';
+  mode: 'new' | 'version' | 'duplicate' | 'import' | 'doc';
   status: string;
   title: string;
   cardId: string;
+  /** La demande en est à la documentation, ou ne porte que sur elle. */
+  doc?: boolean;
   baseToolId: string | null;
   baseToolName: string | null;
   progress: string | null;
@@ -170,7 +172,7 @@ export interface SessionView {
   status: string;
   progress: string | null;
   card: { id: string; title: string; icon: string };
-  mode: 'new' | 'version' | 'duplicate' | 'import';
+  mode: 'new' | 'version' | 'duplicate' | 'import' | 'doc';
   baseToolId: string | null;
   description: string;
   questions: { id: string; question: string; choices: string[]; allowFreeText: boolean }[] | null;
@@ -190,6 +192,13 @@ export interface SessionView {
   previewUrl: string | null;
   /** Version d'essai affichée (l'adresse change à chaque lecture, pas elle). */
   previewAttempt: number | null;
+  /** Documentation en cours de relecture. */
+  doc: { attemptId: number | null; markdown: string; words: number } | null;
+  /** La publication attend la documentation (relecture, rédaction arrêtée ou en erreur). */
+  docStep: boolean;
+  publishRequest: { name: string; visibility: 'private' | 'shared' | 'public' } | null;
+  /** Demande de documentation d'une version publiée (mode « doc ») : la version concernée. */
+  docVersion: number | null;
 }
 
 export interface ToolSummary {

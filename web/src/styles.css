@@ -1037,3 +1037,25 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .journal-texte { flex: 1; min-width: 0; word-break: break-word; }
 .journal-texte code { display: block; margin-top: 2px; font-size: .76rem; }
 .journal-error .journal-type, .journal-echec .journal-type, .journal-error .journal-texte, .journal-echec .journal-texte { color: var(--rouge); }
+
+/* ------------------------------------------------------------------ Documentation des outils */
+.markdown { line-height: 1.55; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown h2 { font-size: 1.2rem; margin: 0 0 8px; }
+.markdown h3 { font-size: 1rem; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--bord); }
+.markdown h4 { font-size: .92rem; margin: 12px 0 4px; }
+.markdown p, .markdown ul, .markdown ol { margin: 6px 0; }
+.markdown ul, .markdown ol { padding-left: 22px; }
+.markdown li { margin: 2px 0; }
+.markdown code { font-size: .85em; background: var(--survol); padding: 1px 4px; border-radius: var(--rayon-sm); }
+.markdown blockquote { margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--bord-fort); color: var(--texte-doux); }
+.markdown hr { border: 0; border-top: 1px solid var(--bord); margin: 12px 0; }
+.markdown .doc-tableau { max-height: none; margin: 8px 0; }
+.doc-texte { max-height: 480px; overflow: auto; padding-right: 4px; }
+aside .doc-texte { max-height: none; }
+.doc-relecture .actions { flex-wrap: wrap; }
+.doc-demande { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bord); }
+.ligne-champ { display: flex; gap: 6px; margin-top: 4px; }
+.ligne-champ input { flex: 1; min-width: 0; }
+.doc-editeur textarea { width: 100%; font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: .84rem; box-sizing: border-box; }
+.onglets.petits { margin-bottom: 8px; }

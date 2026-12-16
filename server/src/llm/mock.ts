@@ -41,6 +41,7 @@ export class MockProvider implements LlmProvider {
 
   async generate(req: LlmRequest): Promise<LlmResponse> {
     const all = req.messages.map((m) => m.content).join('\n');
+    if (req.purpose === 'doc' && all.includes('[[mock:doc-panne]]')) throw new LlmError('LLM HTTP 503 : service momentanément indisponible', true);
     if (['generate', 'repair', 'repair_fragment', 'import_retro'].includes(req.purpose) && all.includes('[[mock:context]]'))
       throw new LlmError(
         'LLM HTTP 400 : {"error":{"message":"litellm.ContextWindowExceededError: litellm.BadRequestError: AnthropicError - {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"invalid_request_error\\",\\"message\\":\\"prompt is too long: 1784988 tokens > 1000000 maximum\\"}}\\nmodel=claude-sonnet-5-5."}}',
@@ -73,6 +74,8 @@ export class MockProvider implements LlmProvider {
           return this.connector(all, req.messages.at(-1)!.content);
         case 'workflow':
           return this.workflowAnalysis(req.messages);
+        case 'doc':
+          return mockDoc(all, req.onText);
         case 'workflow_build': {
           const r = this.workflowBuild(req.messages);
           if (r.truncated) return { truncated: r.text };
@@ -397,4 +400,44 @@ function mockEvaluation(all: string): string {
     redesign: { feasible: !refus, explanation: refus ? 'Les règles ne suffisent pas à reconstruire cet outil (simulé).' : 'Les règles suffisent (simulé).' },
     summary: 'Évaluation simulée.',
   });
+}
+
+/**
+ * Documentation simulée, au plan imposé. [[mock:doc-format]] : première réponse incomplète (nouvel essai attendu).
+ * Une modification demandée par le concepteur est reprise telle quelle dans la présentation.
+ */
+function mockDoc(all: string, onText?: (text: string) => void): string {
+  const name = all.match(/^Nom : (.+)$/m)?.[1] ?? 'Outil';
+  const version = Number(all.match(/^Version : (\d+)$/m)?.[1] ?? 1);
+  const instruction = section(all, 'Modification demandée par le concepteur');
+  const access = section(all, 'Accès et services utilisés');
+  if (all.includes('[[mock:doc-format]]') && !all.includes('Sections manquantes')) return `# ${name}\n\nDocumentation incomplète.`;
+  const text = [
+    `# ${name}`,
+    '',
+    `Documentation simulée de la version ${version}.${instruction ? ` Modification prise en compte : ${instruction}` : ''}`,
+    '',
+    '## À quoi sert cet outil',
+    "Il traite vos fichiers directement dans le navigateur et vous donne un résultat à **télécharger**.",
+    '',
+    '## Avant de commencer',
+    access.split('\n').filter(Boolean).join('\n') || '- Rien à préparer.',
+    '',
+    '## Utilisation pas à pas',
+    '1. Choisissez votre fichier avec le bouton « Choisir un fichier ».',
+    '2. Vérifiez l\'aperçu.',
+    '3. Cliquez sur « Télécharger le résultat ».',
+    '',
+    '## Paramétrages',
+    "| Réglage | Effet |\n| --- | --- |\n| Séparateur | Caractère entre les colonnes |",
+    '',
+    '## Données conservées et confidentialité',
+    'Vos fichiers restent dans votre navigateur : rien n\'est envoyé.',
+    '',
+    '## Messages et problèmes courants',
+    '- « Fichier illisible » : vérifiez le format du fichier.',
+    ...(all.includes('<ancienne_documentation>') ? ['', '## Nouveautés de cette version', `- Mise à jour de la version ${version}.`] : []),
+  ].join('\n');
+  if (onText) for (let i = 200; i < text.length; i += 200) onText(text.slice(0, i));
+  return text;
 }

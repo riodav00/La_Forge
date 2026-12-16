@@ -37,6 +37,7 @@ import {
   type QA,
   type SampleFile,
 } from '../modules/types.ts';
+import { buildDocRequest, buildDocRevisionRequest, checkDoc, describeForDoc, DOC_MAX_CHARS, DOC_SECTIONS, wordCount, type DocContext } from './documentation.ts';
 import { decodeImport, fallbackPlan, IMPORT_EXTENSIONS, IMPORT_MAX_BYTES, prepareImport } from './importer.ts';
 import { mechanicalFix } from './importFix.ts';
 import { applyFragmentAnswer, buildFragmentRequest, locateFragments } from './importRepair.ts';
@@ -90,7 +91,7 @@ interface SessionRow {
   sample_files: string | null;
   files_shared: string | null;
   base_tool_id: string | null;
-  mode: 'new' | 'version' | 'duplicate' | 'import';
+  mode: 'new' | 'version' | 'duplicate' | 'import' | 'doc';
   final_attempt_id: number | null;
   base_attempt_id: number | null;
   import_source: string | null;
@@ -102,6 +103,10 @@ interface SessionRow {
   policy_version: number | null;
   deps_version: number | null;
   error_detail: string | null;
+  /** Publication demandée (nom, visibilité…), en attente de la documentation ; mode « doc » : version documentée. */
+  publish_request: string | null;
+  /** Documentation rédigée, en cours de relecture (DocDraft). */
+  doc: string | null;
   created_at: string;
 }
 
@@ -123,7 +128,7 @@ export interface AttemptRow {
 }
 
 /** Phase d'un traitement en arrière-plan (pour le relancer après un arrêt). */
-type Phase = 'analyze' | 'generate' | 'import' | 'import-fix' | 'retro' | 'evaluate';
+type Phase = 'analyze' | 'generate' | 'import' | 'import-fix' | 'retro' | 'evaluate' | 'doc';
 
 /**
  * Traitements en cours. Chacun porte un jeton : l'arrêt demandé par l'utilisateur retire le jeton, et toute
@@ -637,7 +642,7 @@ export function reviseDescription(id: string, user: User, description: string): 
 const MAX_CONTEXT = 16000;
 
 /** États où l'utilisateur peut écrire dans la conversation (l'interface s'aligne sur cette liste). */
-const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered'];
+const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered', 'doc_review'];
 
 /**
  * Message libre dans la conversation. L'analyse dit s'il s'agit d'une simple question (réponse, rien ne change) ou
@@ -646,6 +651,7 @@ const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'n
  */
 export function sendMessage(id: string, user: User, message: string): void {
   const s = ownSession(id, user);
+  if (s.mode === 'doc') throw new UserError('Pour faire modifier la documentation, utilisez le champ prévu sous celle-ci.');
   if (!WRITABLE.includes(s.status)) throw new UserError('Patientez : la Forge traite votre demande.');
   const text = message.trim();
   if (text.length < 2) throw new UserError('Votre message est vide.');
@@ -673,6 +679,8 @@ export function sendMessage(id: string, user: User, message: string): void {
   // Un message précédent encore en attente (analyse arrêtée) : le nouveau le complète.
   const previous = json.parse<PendingMessage | null>(s.pending_message, null);
   const status = previous?.prevStatus ?? s.status;
+  // Pendant la documentation (relecture, rédaction arrêtée ou en erreur), un message modifie l'outil en essai.
+  const iterable = status === 'ready' || status === 'nonconforming' || status === 'doc_review' || inDocStep(s);
   const base = previous?.description ?? s.description;
   const parts = base.trim() ? [base] : [];
   const answers = previous ? [] : json.parse<QA[]>(s.answers, []);
@@ -681,7 +689,7 @@ export function sendMessage(id: string, user: User, message: string): void {
   if (!parts.length) {
     // Première demande après une simple question : ce message devient la demande.
     parts.push(text);
-  } else if ((status === 'ready' || status === 'nonconforming') && s.final_attempt_id) {
+  } else if (iterable && s.final_attempt_id) {
     const plan = json.parse<Plan | null>(s.plan, null);
     if (plan && !previous) parts.push(`${status === 'nonconforming' ? 'Outil importé' : 'Version actuellement proposée'} : ${plan.summary}`);
     parts.push(`Modification demandée sur cette version : ${text}`);
@@ -1755,6 +1763,7 @@ const STOP_TEXT: Record<Phase, string> = {
   'import-fix': "C'est arrêté. Votre outil n'a pas été modifié : relancez la correction, ou ajoutez une précision ci-dessous.",
   retro: "C'est arrêté. Votre outil n'a pas été modifié : relancez l'analyse de son fonctionnement.",
   evaluate: "C'est arrêté. L'analyse validée est conservée : relancez l'évaluation.",
+  doc: "C'est arrêté. Rien n'a encore été publié : relancez la rédaction de la documentation.",
 };
 
 /**
@@ -1771,6 +1780,7 @@ export function stopSession(id: string, user: User): void {
 
 function interruptedPhase(s: SessionRow): Phase {
   if (s.status === 'analyzing') return 'analyze';
+  if (s.mode === 'doc' || lastIntent(s.id).intent === 'doc') return 'doc';
   if (s.mode !== 'import') return 'generate';
   if (!one('SELECT 1 FROM gen_attempts WHERE session_id = ?', [s.id])) return 'import';
   const intent = lastIntent(s.id).intent;
@@ -1778,9 +1788,9 @@ function interruptedPhase(s: SessionRow): Phase {
 }
 
 /** Dernière demande de l'utilisateur sur un outil importé : correction, analyse, évaluation, reconstruction. */
-function lastIntent(id: string): { intent?: string; answers?: QA[]; remark?: string } {
+function lastIntent(id: string): { intent?: string; answers?: QA[]; remark?: string; instruction?: string } {
   const last = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1", [id]);
-  const data = json.parse<{ fix?: boolean; intent?: string; answers?: QA[]; remark?: string }>(last?.data, {});
+  const data = json.parse<{ fix?: boolean; intent?: string; answers?: QA[]; remark?: string; instruction?: string }>(last?.data, {});
   return data.fix ? { ...data, intent: 'fix' } : data;
 }
 
@@ -1821,6 +1831,8 @@ export interface DraftSummary {
   progress: string | null;
   /** Nature du dernier message (ex. « answer » : la Forge vient de répondre à une question). */
   lastKind: string | null;
+  /** La demande en est à la documentation (rédaction, relecture), ou ne porte que sur elle (mode « doc »). */
+  doc: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1854,6 +1866,7 @@ export function listDrafts(user: User): DraftSummary[] {
       baseToolName: s.base_tool_name,
       progress: s.progress,
       lastKind: s.last_kind,
+      doc: s.mode === 'doc' || inDocStep(s) || (s.status === 'generating' && lastIntent(s.id).intent === 'doc'),
       createdAt: s.created_at,
       updatedAt: s.updated_at,
     };
@@ -1879,14 +1892,18 @@ export function resumeSession(id: string, user: User): void {
     id,
     'user',
     'confirm',
-    phase === 'import-fix'
+    phase === 'doc'
+      ? 'Relancer la rédaction de la documentation.'
+      : phase === 'import-fix'
       ? 'Relancer la correction.'
       : phase === 'evaluate'
         ? "Relancer l'évaluation."
         : phase === 'generate'
           ? 'Relancer la fabrication.'
           : "Relancer l'analyse.",
-    phase === 'import-fix'
+    phase === 'doc'
+      ? { intent: 'doc', ...(previous.instruction ? { instruction: previous.instruction } : {}) }
+      : phase === 'import-fix'
       ? { fix: true }
       : phase === 'retro'
         ? { intent: 'retro', answers: previous.answers, remark: previous.remark }
@@ -1895,7 +1912,10 @@ export function resumeSession(id: string, user: User): void {
           : undefined,
   );
   audit(user.id, 'session.resume', 'session', id, { phase });
-  if (phase === 'import') {
+  if (phase === 'doc') {
+    setStatus(id, 'generating', { progress: 'Rédaction de la documentation…' });
+    background(id, 'doc', () => docJob(id, previous.instruction));
+  } else if (phase === 'import') {
     const request = importRequest(id);
     setStatus(id, 'generating', { progress: "Analyse de l'outil importé…" });
     background(id, 'import', () => importAnalyze(id, request.fileName, request.note));
@@ -1956,9 +1976,9 @@ export interface PublishInput {
   previewConfirmed: boolean;
 }
 
-export function publish(id: string, user: User, input: PublishInput): string {
-  const s = ownSession(id, user);
-  if (s.status !== 'ready' || !s.final_attempt_id) throw new UserError("L'outil n'est pas prêt à être publié.");
+/** Contrôles communs à la demande de publication et à la publication elle-même. */
+function checkPublishable(s: SessionRow, input: PublishInput): { name: string; attempt: AttemptRow } {
+  if (s.mode === 'doc' || !s.final_attempt_id || !(s.status === 'ready' || inDocStep(s))) throw new UserError("L'outil n'est pas prêt à être publié.");
   if (!input.previewConfirmed) throw new UserError("Confirmez d'abord que le résultat de l'aperçu est conforme.");
   const name = input.name?.trim();
   if (!name || name.length > 120) throw new UserError('Donnez un nom à votre outil (120 caractères maximum).');
@@ -1966,6 +1986,16 @@ export function publish(id: string, user: User, input: PublishInput): string {
   const attempt = one<AttemptRow>('SELECT * FROM gen_attempts WHERE id = ?', [s.final_attempt_id])!;
   const report = json.parse<CheckReport | null>(attempt.report, null);
   if (!attempt.artifact || !report || report.blockingFailures > 0) throw new UserError("Cet outil n'a pas passé les contrôles : il ne peut pas être publié.");
+  return { name, attempt };
+}
+
+/**
+ * Publication immédiate, avec la documentation validée par le concepteur (ou sans, si sa rédaction n'a pas abouti).
+ * Le parcours de l'interface passe d'abord par requestPublish (rédaction puis relecture de la documentation).
+ */
+export function publish(id: string, user: User, input: PublishInput, doc: string | null = null): string {
+  const s = ownSession(id, user);
+  const { name, attempt } = checkPublishable(s, input);
   const module = getModule(s.module_id);
   const plan = json.parse<Plan | null>(s.plan, null);
   const prompt = JSON.stringify({ description: s.description, answers: json.parse(s.answers, []), plan, profiles: json.parse(s.profiles, []) });
@@ -1994,8 +2024,8 @@ export function publish(id: string, user: User, input: PublishInput): string {
     }
     run(
       `INSERT INTO tool_versions (tool_id, version, content, source, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version,
-                                  policy_version, deps_version, report, manifest, session_id, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                  policy_version, deps_version, report, manifest, session_id, created_by, doc, doc_updated_at, doc_updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${doc ? "datetime('now')" : 'NULL'}, ?)`,
       [
         toolId,
         version,
@@ -2015,16 +2045,338 @@ export function publish(id: string, user: User, input: PublishInput): string {
         attempt.manifest,
         s.id,
         user.id,
+        doc,
+        doc ? user.id : null,
       ],
     );
     setShares(toolId, input.visibility, input.shareUsers, input.shareGroups);
-    addMessage(id, 'event', 'published', `« ${name} » publié dans le catalogue (version ${version}).`, { toolId, version });
-    setStatus(id, 'published');
+    addMessage(id, 'event', 'published', `« ${name} » publié dans le catalogue (version ${version})${doc ? ', avec sa documentation' : ''}.`, { toolId, version });
+    setStatus(id, 'published', { doc: null });
     return toolId;
   });
   deleteSamples(id);
-  audit(user.id, 'tool.publish', 'tool', toolId, { session: id, mode: s.mode, sha256: attempt.sha256, visibility: input.visibility });
+  audit(user.id, 'tool.publish', 'tool', toolId, { session: id, mode: s.mode, sha256: attempt.sha256, visibility: input.visibility, doc: !!doc });
   return toolId;
+}
+
+// ------------------------------------------------------------------ Documentation fonctionnelle
+
+/** Documentation rédigée par l'IA, en attente de validation. */
+interface DocDraft {
+  /** Version d'essai documentée (publication) ; null pour une version déjà publiée (mode « doc »). */
+  attemptId: number | null;
+  markdown: string;
+  words: number;
+}
+
+/** Mode « doc » : version publiée à documenter. */
+interface DocRequest {
+  version: number;
+}
+
+/** Dernier arrêt ou erreur survenu pendant la rédaction de la documentation. */
+function lastStopPhase(id: string): string | undefined {
+  const last = one<{ data: string | null }>("SELECT data FROM session_messages WHERE session_id = ? AND kind IN ('stopped', 'error') ORDER BY id DESC LIMIT 1", [id]);
+  return json.parse<{ phase?: string }>(last?.data, {}).phase;
+}
+
+/** La publication attend la documentation : relecture, ou rédaction arrêtée ou en erreur. */
+function inDocStep(s: SessionRow): boolean {
+  if (!s.publish_request || s.mode === 'doc') return false;
+  if (s.status === 'doc_review') return true;
+  return (s.status === 'stopped' || s.status === 'error') && lastStopPhase(s.id) === 'doc';
+}
+
+/** Documentation enregistrée la plus récente, avant une version donnée (reprise d'une version à l'autre). */
+function previousDoc(toolId: string, before: number): { version: number; markdown: string } | undefined {
+  const r = one<{ version: number; doc: string }>('SELECT version, doc FROM tool_versions WHERE tool_id = ? AND version < ? AND doc IS NOT NULL ORDER BY version DESC LIMIT 1', [toolId, before]);
+  return r ? { version: r.version, markdown: r.doc } : undefined;
+}
+
+/** Ce que l'IA reçoit pour rédiger : code, demande validée, capacités. Jamais les fichiers d'exemple ni les données. */
+function docContext(s: SessionRow): DocContext {
+  const { card } = findCard(s.card_id);
+  if (s.mode === 'doc') {
+    const tool = getTool(s.base_tool_id ?? '');
+    const { version } = json.parse<DocRequest>(s.publish_request, { version: 0 });
+    const row = tool && one<{ content: string; source: string | null; prompt: string }>('SELECT content, source, prompt FROM tool_versions WHERE tool_id = ? AND version = ?', [tool.id, version]);
+    if (!tool || !row) throw new UserError('Version introuvable : elle a peut-être été supprimée.', 404);
+    const prompt = json.parse<{ description?: string; plan?: Plan | null }>(row.prompt, {});
+    return {
+      toolName: tool.name,
+      toolDescription: tool.description || undefined,
+      cardTitle: card.title,
+      summary: prompt.plan?.summary,
+      request: prompt.description,
+      version,
+      code: row.source ?? row.content,
+      capabilities: extractCapabilities(row.content).capabilities,
+      previous: previousDoc(tool.id, version),
+    };
+  }
+  const request = json.parse<PublishInput | null>(s.publish_request, null);
+  const attempt = one<AttemptRow>('SELECT * FROM gen_attempts WHERE id = ?', [s.final_attempt_id ?? 0]);
+  if (!request || !attempt?.artifact) throw new UserError("L'outil n'est pas prêt à être publié.");
+  const plan = json.parse<Plan | null>(s.plan, null);
+  const baseTool = s.mode === 'version' && s.base_tool_id ? getTool(s.base_tool_id) : undefined;
+  const version = baseTool ? (one<{ v: number }>('SELECT MAX(version) AS v FROM tool_versions WHERE tool_id = ?', [baseTool.id])?.v ?? 0) + 1 : 1;
+  return {
+    toolName: request.name.trim(),
+    toolDescription: request.description?.trim() || plan?.toolDescription,
+    cardTitle: card.title,
+    summary: plan?.summary,
+    request: s.description,
+    version,
+    code: attempt.draft ?? attempt.artifact,
+    capabilities: extractCapabilities(attempt.artifact).capabilities,
+    previous: baseTool ? previousDoc(baseTool.id, version) : undefined,
+  };
+}
+
+/** Détail de l'étape en cours (compteur de mots pendant la rédaction). */
+function stepDetails(id: string, details: string[]) {
+  const log = readLog(id);
+  const st = log.findLast((x) => x.state === 'running');
+  if (!st) return;
+  st.details = details;
+  writeLog(id, log);
+}
+
+/**
+ * Rédaction (ou modification, avec `instruction`) de la documentation par l'IA, puis relecture par le concepteur.
+ * Un résultat hors format donne lieu à un second essai, en signalant les sections manquantes.
+ */
+async function docJob(id: string, instruction?: string): Promise<void> {
+  resetLog(id);
+  const s = getSession(id);
+  startStep(id, "Lecture de l'outil et de ses accès");
+  const ctx = docContext(s);
+  const current = instruction ? json.parse<DocDraft | null>(s.doc, null)?.markdown : undefined;
+  const accesses = describeForDoc(ctx.capabilities).length;
+  endStep(id, 'done', [
+    accesses ? `${plural(accesses, 'accès déclaré')}` : 'Aucun accès déclaré : tout se passe dans le navigateur.',
+    ...(ctx.previous && !current ? [`Documentation de la version ${ctx.previous.version} reprise et mise à jour.`] : []),
+  ]);
+  let provider: LlmProvider;
+  let result: ReturnType<typeof checkDoc> | undefined;
+  let missing: string[] | undefined;
+  try {
+    provider = providerForUser(s.user_id);
+    for (let essai = 0; essai < 2; essai++) {
+      startStep(id, current ? "Modification de la documentation par l'IA" : "Rédaction de la documentation par l'IA", { estimateMs: estimate('doc', provider.model) });
+      const req = current && instruction ? buildDocRevisionRequest(ctx, current, instruction, missing) : buildDocRequest(ctx, missing);
+      let shown = 0;
+      req.onText = (text) => {
+        if (Date.now() - shown < 1000) return;
+        shown = Date.now();
+        stepDetails(id, [`${wordCount(text)} mots rédigés`]);
+      };
+      const res = await callLlm(provider, req, id);
+      checkpoint(id);
+      result = checkDoc(res.text);
+      if (!result.markdown) throw new Error("Réponse vide de l'IA");
+      missing = result.missing;
+      if (result.tooLong || res.truncated) {
+        endStep(id, 'failed', [`Documentation trop longue (${wordCount(result.markdown)} mots).`]);
+        missing = undefined;
+        result = undefined;
+        break;
+      }
+      if (!missing.length) {
+        endStep(id, 'done', [`${wordCount(result.markdown)} mots rédigés`]);
+        break;
+      }
+      endStep(id, 'warning', [`Sections manquantes : ${missing.join(', ')}.`, ...(essai === 0 ? ['Nouvel essai.'] : [])]);
+    }
+  } catch (e) {
+    if (e instanceof Cancelled) throw e;
+    if (e instanceof LlmError || e instanceof LlmConfigError) llmFailed(id, e, 'rédiger la documentation', 'conversation', 'doc');
+    else throw e;
+    return;
+  }
+  if (!result || missing?.length) {
+    setStatus(
+      id,
+      'error',
+      {
+        progress: null,
+        user_message:
+          s.mode === 'doc'
+            ? "La documentation rédigée par l'IA ne respecte pas le format attendu. Relancez la rédaction."
+            : "La documentation rédigée par l'IA ne respecte pas le format attendu. Relancez la rédaction, ou publiez l'outil sans documentation.",
+      },
+      { phase: 'doc', retry: true },
+    );
+    return;
+  }
+  startStep(id, 'Vérification de la documentation');
+  const words = wordCount(result.markdown);
+  endStep(id, 'done', [`Plan respecté : ${DOC_SECTIONS.length + (ctx.previous ? 1 : 0)} parties attendues.`]);
+  const draft: DocDraft = { attemptId: s.mode === 'doc' ? null : s.final_attempt_id, markdown: result.markdown, words };
+  checkpoint(id);
+  addMessage(
+    id,
+    'assistant',
+    'doc',
+    s.mode === 'doc'
+      ? `Voici la documentation de la version ${ctx.version}. Relisez-la : vous pouvez l'enregistrer, la retoucher vous-même ou me demander une modification.`
+      : "Voici la documentation de l'outil. Relisez-la : vous pouvez publier, la retoucher vous-même ou me demander une modification.",
+    { markdown: result.markdown, words, version: ctx.version, log: readLog(id) },
+  );
+  setStatus(id, 'doc_review', { progress: null, doc: JSON.stringify(draft), user_message: null });
+  audit(s.user_id, instruction ? 'session.doc.revise' : 'session.doc', 'session', id, { words });
+}
+
+/**
+ * Publication demandée : la documentation est rédigée d'abord, puis relue. Une documentation déjà rédigée pour la
+ * même version d'essai (relecture annulée pour changer le nom, par exemple) est reprise sans nouvel appel à l'IA.
+ */
+export function requestPublish(id: string, user: User, input: PublishInput): void {
+  const s = ownSession(id, user);
+  if (s.status !== 'ready') throw new UserError("L'outil n'est pas prêt à être publié.");
+  const { name } = checkPublishable(s, input);
+  const request: PublishInput = { ...input, name };
+  addMessage(id, 'user', 'confirm', `Publier « ${name} ».`, { intent: 'doc' });
+  audit(user.id, 'session.publish.request', 'session', id, { visibility: input.visibility });
+  const existing = json.parse<DocDraft | null>(s.doc, null);
+  if (existing && existing.attemptId === s.final_attempt_id) {
+    addMessage(id, 'assistant', 'doc', "La documentation déjà rédigée pour cette version d'essai est reprise. Relisez-la avant de publier.", {
+      markdown: existing.markdown,
+      words: existing.words,
+    });
+    setStatus(id, 'doc_review', { publish_request: JSON.stringify(request), progress: null, user_message: null });
+    return;
+  }
+  setStatus(id, 'generating', { publish_request: JSON.stringify(request), doc: null, user_message: null, progress: 'Rédaction de la documentation…' });
+  background(id, 'doc', () => docJob(id));
+}
+
+/** Modification de la documentation demandée à l'IA (le texte seulement, jamais le code). */
+export function reviseDoc(id: string, user: User, instruction: string): void {
+  const s = ownSession(id, user);
+  if (s.status !== 'doc_review') throw new UserError("Aucune documentation n'est en cours de relecture.");
+  const text = instruction.trim();
+  if (text.length < 2) throw new UserError('Décrivez la modification souhaitée.');
+  if (text.length > 2000) throw new UserError('Votre demande est trop longue (2 000 caractères maximum).');
+  addMessage(id, 'user', 'message', text, { intent: 'doc', instruction: text });
+  setStatus(id, 'generating', { progress: 'Modification de la documentation…' });
+  background(id, 'doc', () => docJob(id, text));
+}
+
+/** Texte final : celui de l'IA, ou celui retouché par le concepteur. */
+function finalDoc(s: SessionRow, edited?: string): string {
+  const draft = json.parse<DocDraft | null>(s.doc, null);
+  const text = (edited ?? draft?.markdown ?? '').trim();
+  if (!text) throw new UserError('La documentation est vide.');
+  if (text.length > DOC_MAX_CHARS) throw new UserError(`La documentation est trop longue (${DOC_MAX_CHARS.toLocaleString('fr-FR')} caractères maximum).`);
+  return text;
+}
+
+/** Validation de la documentation : publication de l'outil, ou enregistrement pour une version déjà publiée. */
+export function validateDoc(id: string, user: User, edited?: string): { toolId: string } {
+  const s = ownSession(id, user);
+  if (s.status !== 'doc_review') throw new UserError("Aucune documentation n'est en cours de relecture.");
+  const markdown = finalDoc(s, edited);
+  const draft = json.parse<DocDraft | null>(s.doc, null);
+  if (edited !== undefined && edited.trim() !== draft?.markdown) addMessage(id, 'user', 'message', 'Documentation retouchée à la main.', { intent: 'doc', edited: true });
+  if (s.mode !== 'doc') {
+    const request = json.parse<PublishInput | null>(s.publish_request, null);
+    if (!request) throw new UserError("L'outil n'est pas prêt à être publié.");
+    return { toolId: publish(id, user, request, markdown) };
+  }
+  const { version } = json.parse<DocRequest>(s.publish_request, { version: 0 });
+  const toolId = s.base_tool_id ?? '';
+  saveToolDoc(toolId, version, markdown, user);
+  tx(() => {
+    addMessage(id, 'event', 'published', `Documentation de la version ${version} enregistrée.`, { toolId, version, doc: true });
+    setStatus(id, 'published', { doc: null });
+  });
+  return { toolId };
+}
+
+/** La rédaction n'a pas abouti (IA en panne…) : publication sans documentation, à rédiger plus tard. */
+export function publishWithoutDoc(id: string, user: User): { toolId: string } {
+  const s = ownSession(id, user);
+  if (!inDocStep(s)) throw new UserError("L'outil n'est pas prêt à être publié.");
+  const request = json.parse<PublishInput | null>(s.publish_request, null);
+  if (!request) throw new UserError("L'outil n'est pas prêt à être publié.");
+  addMessage(id, 'user', 'confirm', 'Publier sans documentation.', { intent: 'publish' });
+  return { toolId: publish(id, user, request, null) };
+}
+
+/** Retour à l'essai (changer le nom, la visibilité…) : la documentation rédigée est gardée pour la prochaine demande. */
+export function cancelPublish(id: string, user: User): void {
+  const s = ownSession(id, user);
+  if (s.mode === 'doc' || !inDocStep(s)) throw new UserError("Aucune publication n'est en cours.");
+  addMessage(id, 'user', 'confirm', 'Revenir à la version d\'essai.', { intent: 'publish' });
+  setStatus(id, 'ready', { publish_request: null, progress: null });
+}
+
+/** Enregistrement de la documentation d'une version publiée (validation ou retouche du concepteur). */
+export function saveToolDoc(toolId: string, version: number, markdown: string, user: User): void {
+  const tool = getTool(toolId);
+  if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+  const text = markdown.trim();
+  if (!text) throw new UserError('La documentation est vide.');
+  if (text.length > DOC_MAX_CHARS) throw new UserError(`La documentation est trop longue (${DOC_MAX_CHARS.toLocaleString('fr-FR')} caractères maximum).`);
+  const r = run("UPDATE tool_versions SET doc = ?, doc_updated_at = datetime('now'), doc_updated_by = ? WHERE tool_id = ? AND version = ?", [text, user.id, toolId, version]);
+  if (!r.changes) throw new UserError('Version introuvable', 404);
+  audit(user.id, 'tool.doc', 'tool', toolId, { version, chars: text.length });
+}
+
+/**
+ * Rédaction de la documentation d'une version déjà publiée (outils publiés sans documentation, ou à refaire) : une
+ * demande dédiée, suivie dans la conversation comme une publication. Une demande en cours pour cette version est reprise.
+ */
+export function createDocSession(toolId: string, user: User, version?: number): string {
+  const tool = getTool(toolId);
+  if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+  const v = version ?? tool.current_version;
+  if (!one('SELECT 1 FROM tool_versions WHERE tool_id = ? AND version = ?', [toolId, v])) throw new UserError('Version introuvable', 404);
+  const pending = all<{ id: string; publish_request: string | null }>(
+    `SELECT id, publish_request FROM gen_sessions WHERE base_tool_id = ? AND mode = 'doc' AND user_id = ? AND status NOT IN ${DRAFT_EXCLUDED} ORDER BY created_at DESC`,
+    [toolId, user.id],
+  ).find((p) => json.parse<DocRequest>(p.publish_request, { version: 0 }).version === v);
+  if (pending) return pending.id;
+  const { module, card } = findCard(tool.card_id);
+  const id = randomBytes(9).toString('base64url');
+  const description = `Documentation de « ${tool.name} » (version ${v})`;
+  run(
+    `INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, progress, description, base_tool_id, mode, publish_request)
+     VALUES (?, ?, ?, ?, ?, 'generating', ?, ?, ?, 'doc', ?)`,
+    [id, user.id, module.manifest.id, card.id, card.skill, 'Rédaction de la documentation…', description, toolId, JSON.stringify({ version: v } satisfies DocRequest)],
+  );
+  addMessage(id, 'user', 'request', `Rédiger la documentation de la version ${v}.`, { intent: 'doc' });
+  audit(user.id, 'session.create', 'session', id, { mode: 'doc', baseToolId: toolId, version: v });
+  background(id, 'doc', () => docJob(id));
+  return id;
+}
+
+/** Documentation d'une version, pour tous ceux qui peuvent voir l'outil. */
+export function toolDoc(toolId: string, user: User, version?: number) {
+  const tool = getTool(toolId);
+  if (!tool || !canView(tool, user)) throw new UserError('Outil introuvable', 404);
+  const v = version ?? tool.current_version;
+  const row = one<{ doc: string | null; doc_updated_at: string | null; by: string | null }>(
+    'SELECT v.doc, v.doc_updated_at, u.display_name AS by FROM tool_versions v LEFT JOIN users u ON u.id = v.doc_updated_by WHERE v.tool_id = ? AND v.version = ?',
+    [toolId, v],
+  );
+  if (!row) throw new UserError('Version introuvable', 404);
+  const editable = canEdit(tool, user);
+  const pending = editable
+    ? all<{ id: string; status: string; publish_request: string | null }>(
+        `SELECT id, status, publish_request FROM gen_sessions WHERE base_tool_id = ? AND mode = 'doc' AND user_id = ? AND status NOT IN ${DRAFT_EXCLUDED} ORDER BY created_at DESC`,
+        [toolId, user.id],
+      ).find((p) => json.parse<DocRequest>(p.publish_request, { version: 0 }).version === v)
+    : undefined;
+  return {
+    version: v,
+    markdown: row.doc,
+    updatedAt: row.doc_updated_at,
+    updatedBy: row.by,
+    canEdit: editable,
+    pending: pending ? { sessionId: pending.id, status: pending.status } : null,
+  };
 }
 
 export function setShares(toolId: string, visibility: string, users: number[] = [], groups: number[] = []) {
@@ -2057,7 +2409,7 @@ export function sessionView(id: string, user: User, advanced: boolean, previewUr
   return {
     messages: sessionMessages(s, attempts),
     iterating: !!s.base_attempt_id,
-    canWrite: WRITABLE.includes(s.status),
+    canWrite: WRITABLE.includes(s.status) && s.mode !== 'doc',
     progressLog: ['analyzing', 'generating'].includes(s.status) ? readLog(id) : [],
     now: Date.now(),
     id: s.id,
@@ -2083,6 +2435,15 @@ export function sessionView(id: string, user: User, advanced: boolean, previewUr
     previewUrl: s.status === 'ready' && s.final_attempt_id ? previewUrl(s.final_attempt_id) : null,
     // Version d'essai affichée : l'adresse ci-dessus change à chaque lecture (jeton daté), pas la version.
     previewAttempt: s.status === 'ready' ? s.final_attempt_id : null,
+    // Documentation : brouillon en relecture, et publication qui l'attend (relecture, rédaction arrêtée ou en erreur).
+    doc: s.status === 'doc_review' ? json.parse<DocDraft | null>(s.doc, null) : null,
+    docStep: inDocStep(s),
+    publishRequest: (() => {
+      if (s.mode === 'doc' || !inDocStep(s)) return null;
+      const r = json.parse<PublishInput | null>(s.publish_request, null);
+      return r ? { name: r.name, visibility: r.visibility } : null;
+    })(),
+    docVersion: s.mode === 'doc' ? json.parse<DocRequest>(s.publish_request, { version: 0 }).version : null,
   };
 }
 

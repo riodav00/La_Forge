@@ -107,7 +107,7 @@ export function Message({ m, children }: { m: ChatMessage; children?: ReactNode 
             </div>
           )}
         </div>
-        {log && log.length > 0 && <LogSummary log={log} />}
+        {log && log.length > 0 && <LogSummary log={log} title={m.kind === 'doc' || m.data?.phase === 'doc' ? 'Détail de la rédaction' : undefined} />}
         {children}
       </div>
     </div>
@@ -207,13 +207,13 @@ export function ProgressPanel({ log, offset, fallback, onStop }: { log: Progress
 }
 
 /** Journal replié, attaché au message de résultat. */
-export function LogSummary({ log, work = 'fabrication' }: { log: ProgressStep[]; /** Ce que les essais produisent (« fabrication », « construction »). */ work?: string }) {
+export function LogSummary({ log, work = 'fabrication', title }: { log: ProgressStep[]; /** Ce que les essais produisent (« fabrication », « construction »). */ work?: string; title?: string }) {
   const end = Math.max(...log.map((st) => st.endedAt ?? st.startedAt));
   const attempts = new Set(log.map((st) => st.group).filter(Boolean)).size;
   return (
     <details className="carte bloc-bulle journal-replie">
       <summary>
-        {attempts ? `Détail de la ${work}` : "Détail de l'analyse"} <span className="aide">· {formatDuration(end - log[0].startedAt)}{attempts > 1 ? ` · ${attempts} essais` : ''}</span>
+        {title ?? (attempts ? `Détail de la ${work}` : "Détail de l'analyse")} <span className="aide">· {formatDuration(end - log[0].startedAt)}{attempts > 1 ? ` · ${attempts} essais` : ''}</span>
       </summary>
       <StepList log={log} />
     </details>

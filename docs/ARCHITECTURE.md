@@ -41,8 +41,22 @@ cadrage ─► profilage LOCAL ─► clarification/reformulation (LLM, JSON) �
    ─► génération (LLM, module + skill) ─► packaging (bibliothèques + CSP) ─► contrôles
         ▲                                                                       │ échec bloquant
         └────────────── rapport renvoyé au LLM (3 essais au total) ◄────────────┘
-   ─► relecture LLM (avertissement seulement) ─► aperçu avant/après + essai en iframe ─► publication
+   ─► relecture LLM (avertissement seulement) ─► aperçu avant/après + essai en iframe
+   ─► documentation (LLM) ─► relecture par le concepteur ─► publication
 ```
+
+- **Documentation fonctionnelle** (`pipeline/documentation.ts`). « Publier » ne publie pas tout de suite : la Forge fait
+  rédiger par l'IA la documentation de l'outil (utilisation et paramétrages, plan imposé de six parties, plus
+  « Nouveautés de cette version » quand la version précédente en avait une). L'IA reçoit le code, la demande validée et
+  les capacités déclarées, jamais les fichiers d'exemple ni le contenu des espaces : la documentation est lisible par
+  tous ceux qui voient l'outil. Les étapes s'affichent comme la fabrication, avec un compteur de mots en direct (réponse
+  diffusée au fil de l'eau, `LlmRequest.onText`). Hors format : un second essai, en citant les sections manquantes.
+  Le concepteur relit (état `doc_review`), puis publie, retouche le texte lui-même, ou demande une modification à l'IA
+  (le texte seulement ; la conversation, elle, modifie l'outil). Si la rédaction n'aboutit pas (IA en panne, budget),
+  il peut publier sans documentation. Le volet « Documentation » de l'outil affiche celle de la version ouverte
+  (téléchargeable en `.md`) ; le concepteur peut la retoucher, ou, pour une version qui n'en a pas, la faire rédiger :
+  c'est une demande en mode `doc`, suivie dans la conversation comme une publication. C'est le seul appel à l'IA
+  possible hors fabrication. L'affichage passe par un lecteur Markdown sans HTML (`web/src/documentation.tsx`).
 
 - **Fichiers d'exemple : deux modes** (`pipeline/sharing.ts`). Formats : Excel/ODS/CSV/TSV, PDF, Word, PowerPoint,
   texte/Markdown, JSON, XML, images.
@@ -268,7 +282,7 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 `users` (dont `skin`, l'apparence choisie), `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256, documentation validée), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Apparence de l'interface (skins)

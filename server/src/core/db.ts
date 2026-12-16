@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS gen_sessions (
   profiles TEXT,               -- JSON (profil des fichiers, seul élément envoyé au LLM)
   sample_files TEXT,           -- JSON (noms des fichiers temporaires)
   base_tool_id TEXT,
-  mode TEXT NOT NULL DEFAULT 'new',  -- new | version | duplicate | import
+  mode TEXT NOT NULL DEFAULT 'new',  -- new | version | duplicate | import | doc (documentation d'une version publiée)
   final_attempt_id INTEGER,
   user_message TEXT,
   skill_version INTEGER,
@@ -517,6 +517,14 @@ function migrate(d: DatabaseSync): void {
   // Import d'un outil : analyse fonctionnelle (rétro-ingénierie validée par l'utilisateur) et évaluation.
   if (!columns('gen_sessions').includes('import_analysis')) d.exec('ALTER TABLE gen_sessions ADD COLUMN import_analysis TEXT');
   if (!columns('gen_sessions').includes('import_evaluation')) d.exec('ALTER TABLE gen_sessions ADD COLUMN import_evaluation TEXT');
+  // Documentation fonctionnelle : brouillon relu avant publication (session), puis texte validé de chaque version.
+  if (!columns('gen_sessions').includes('publish_request'))
+    d.exec(`ALTER TABLE gen_sessions ADD COLUMN publish_request TEXT;
+            ALTER TABLE gen_sessions ADD COLUMN doc TEXT;`);
+  if (!columns('tool_versions').includes('doc'))
+    d.exec(`ALTER TABLE tool_versions ADD COLUMN doc TEXT;
+            ALTER TABLE tool_versions ADD COLUMN doc_updated_at TEXT;
+            ALTER TABLE tool_versions ADD COLUMN doc_updated_by INTEGER;`);
   // Consommation de l'IA : utilisateur, Tokens (réels ou estimés) et coût en dollars de chaque appel.
   if (!columns('llm_calls').includes('input_tokens')) {
     d.exec(`ALTER TABLE llm_calls ADD COLUMN user_id INTEGER;

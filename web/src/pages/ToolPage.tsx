@@ -9,7 +9,8 @@ import { ToolUsagePanel } from '../usage.tsx';
 import type { HostConfig, ToolContext } from '../forgeHost.ts';
 import { addError, ToolProblemsPanel, type ReportedError } from '../toolErrors.tsx';
 import { JournalStore, SessionJournal } from '../journal.tsx';
-import { IconAlert, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
+import { ToolDocPanel } from '../documentation.tsx';
+import { IconAlert, IconBook, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
 
 interface ToolDetail {
   id: string;
@@ -48,13 +49,15 @@ interface ToolDetail {
     file_name: string;
     request?: string;
     planSummary?: string;
+    /** La version a une documentation fonctionnelle. */
+    hasDoc?: number | boolean;
     report: UserReport | null;
     reportDetail?: CheckReport;
     prompt?: unknown;
   }[];
 }
 
-type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan' | 'problemes' | 'journal';
+type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan' | 'problemes' | 'journal' | 'documentation';
 
 export function ToolPage() {
   const { id } = useParams();
@@ -238,6 +241,7 @@ export function ToolPage() {
             <IconList />
           </button>
         )}
+        <button className={`btn icone${panel === 'documentation' ? ' actif' : ''}`} title="Documentation : utilisation et paramétrages" onClick={() => togglePanel('documentation')}><IconBook /></button>
         {tool.canEdit && (
           <button className={`btn icone${panel === 'conversation' ? ' actif' : ''}`} title="Conversation avec la Forge (historique et modifications)" onClick={() => togglePanel('conversation')}><IconMessage /></button>
         )}
@@ -278,6 +282,7 @@ export function ToolPage() {
         {panel && (
           <aside className="volet" aria-label="Détails de l'outil">
             <div className="onglets" style={{ marginBottom: 12 }}>
+              <button className={panel === 'documentation' ? 'actif' : ''} onClick={() => setPanel('documentation')}>Documentation</button>
               <button className={panel === 'infos' ? 'actif' : ''} onClick={() => setPanel('infos')}>Infos</button>
               <button className={panel === 'controles' ? 'actif' : ''} onClick={() => setPanel('controles')}>Contrôles</button>
               <button className={panel === 'versions' ? 'actif' : ''} onClick={() => setPanel('versions')}>Versions</button>
@@ -387,6 +392,8 @@ export function ToolPage() {
 
             {panel === 'bilan' && <ToolUsagePanel toolId={tool.id} />}
 
+            {panel === 'documentation' && <ToolDocPanel toolId={tool.id} toolName={tool.name} version={shownVersion} />}
+
             {panel === 'journal' && advanced && <SessionJournal store={journal} title={tool.name} />}
 
             {panel === 'problemes' && <ToolProblemsPanel toolId={tool.id} canEdit={tool.canEdit} live={live} onFix={(sid) => navigate(`/demande/${sid}`)} />}
@@ -402,6 +409,7 @@ export function ToolPage() {
                         <span>
                           {v.report && <span className={`feu ${v.report.status}`} />} <strong>v{v.version}</strong>
                           {v.version === tool.current_version && <span className="aide"> (actuelle)</span>}
+                          {!v.hasDoc && tool.canEdit && <span className="aide"> · sans documentation</span>}
                         </span>
                         <span className="court">
                           {tool.usable && v.version !== shownVersion && <button className="btn lien" onClick={() => open(v.version === tool.current_version ? undefined : v.version)}>ouvrir</button>}{' '}

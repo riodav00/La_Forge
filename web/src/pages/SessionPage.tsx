@@ -9,6 +9,7 @@ import { Composer, History, Message, ProgressPanel, useScrollToBottom } from '..
 import { BackgroundNotice } from '../activity.tsx';
 import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
 import { EvaluationCard, RetroCard, RetroOffer, type AiEstimate, type Evaluation, type Feature, type FunctionalAnalysis } from '../importAssess.tsx';
+import { DocRetry, DocReview, Markdown } from '../documentation.tsx';
 import { CardIcon, IconCheck, IconLock, IconPaperclip, IconPencil, IconRotate, IconWrench } from '../icons.tsx';
 
 const BUSY = ['analyzing', 'generating'];
@@ -34,7 +35,9 @@ function placeholderFor(s: SessionView): string {
     case 'error':
       return 'Reformulez ou précisez votre demande…';
     case 'published':
-      return 'Outil publié : adaptez-le depuis sa page pour créer une nouvelle version.';
+      return s.mode === 'doc' ? 'Documentation enregistrée.' : 'Outil publié : adaptez-le depuis sa page pour créer une nouvelle version.';
+    case 'doc_review':
+      return "Pour modifier l'outil lui-même (et non sa documentation), décrivez la modification ici…";
     case 'abandoned':
       return 'Demande abandonnée.';
     default:
@@ -105,7 +108,10 @@ export function SessionPage() {
   // posées entre-temps et leurs réponses, qui ne changent rien à la demande.
   const last = (() => {
     let i = s.messages.length - 1;
-    while (i >= 0 && s.messages[i].kind === 'answer') i -= s.messages[i - 1]?.role === 'user' ? 2 : 1;
+    // Publication annulée (retour à l'essai) : les échanges sur la documentation ne portent plus d'action.
+    const docExchange = (m: (typeof s.messages)[number]) =>
+      s.status === 'ready' && (m.kind === 'doc' || m.data?.intent === 'doc' || m.data?.intent === 'publish' || ((m.kind === 'stopped' || m.kind === 'error') && m.data?.phase === 'doc'));
+    while (i >= 0 && (s.messages[i].kind === 'answer' || docExchange(s.messages[i]))) i -= s.messages[i].kind === 'answer' && s.messages[i - 1]?.role === 'user' ? 2 : 1;
     return s.messages[i];
   })();
   const busy = BUSY.includes(s.status);
@@ -115,22 +121,24 @@ export function SessionPage() {
   const intent = s.mode !== 'import' ? null : lastUser?.fix === true ? 'fix' : (lastUser?.intent as string | undefined) ?? null;
   const fixing = intent === 'fix';
   const assessing = intent === 'retro' || intent === 'evaluate';
+  // Rédaction de la documentation (publication, ou version déjà publiée).
+  const documenting = s.mode === 'doc' || lastUser?.intent === 'doc';
 
   return (
     <div className="chat">
       <div className="chat-entete">
         <CardIcon id={s.card.id} icon={s.card.icon} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h1>{s.plan?.toolName ?? (s.mode === 'version' ? 'Adapter mon outil' : s.mode === 'import' ? 'Importer un outil' : s.card.title)}</h1>
+          <h1>{s.mode === 'doc' ? "Documentation de l'outil" : s.plan?.toolName ?? (s.mode === 'version' ? 'Adapter mon outil' : s.mode === 'import' ? 'Importer un outil' : s.card.title)}</h1>
           <div className="aide">
-            {s.mode === 'version' ? 'Nouvelle version d\'un outil' : s.mode === 'duplicate' ? 'Copie adaptée d\'un outil' : s.mode === 'import' ? 'Import d\'un outil existant' : s.card.title}
+            {s.mode === 'doc' ? s.description : s.mode === 'version' ? 'Nouvelle version d\'un outil' : s.mode === 'duplicate' ? 'Copie adaptée d\'un outil' : s.mode === 'import' ? 'Import d\'un outil existant' : s.card.title}
             {s.iterating && s.mode !== 'import' && ' · modification de la version d\'essai'}
           </div>
         </div>
         {!['published', 'abandoned'].includes(s.status) && !busy && (
           <button className="btn secondaire petit" onClick={async () => { if (confirm('Abandonner cette demande ?') && (await act('abandon'))) navigate('/'); }}>Abandonner</button>
         )}
-        {s.mode === 'version' && s.baseToolId && <Link className="btn secondaire petit" to={`/outils/${s.baseToolId}`}>Voir l'outil</Link>}
+        {(s.mode === 'version' || s.mode === 'doc') && s.baseToolId && <Link className="btn secondaire petit" to={`/outils/${s.baseToolId}`}>Voir l'outil</Link>}
       </div>
 
       <div className="fil">
@@ -148,7 +156,18 @@ export function SessionPage() {
                 <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
               </div>
             );
-          else if (isLast && m.kind === 'result' && s.status === 'ready') extra = <ReadyStep s={s} onAskFix={(message) => act('message', { message })} />;
+          else if (isLast && m.kind === 'result' && s.status === 'ready')
+            extra = <ReadyStep s={s} onAskFix={(message) => act('message', { message })} onPublishRequested={() => { load(); refreshDrafts(); }} />;
+          else if (m.kind === 'doc' && isLast && s.status === 'doc_review') extra = <DocReview s={s} act={act} />;
+          else if (m.kind === 'doc' && typeof m.data?.markdown === 'string')
+            extra = (
+              <details className="carte bloc-bulle">
+                <summary>Documentation proposée ({Number(m.data.words ?? 0).toLocaleString('fr-FR')} mots)</summary>
+                <Markdown text={m.data.markdown} />
+              </details>
+            );
+          else if (isLast && (m.kind === 'stopped' || m.kind === 'error') && m.data?.phase === 'doc' && (s.status === 'stopped' || s.status === 'error'))
+            extra = <DocRetry s={s} act={act} canRetry={s.status === 'stopped' || m.data?.retry === true} budget={m.data?.cause === 'budget'} />;
           else if (isLast && m.kind === 'error' && s.status === 'error' && m.data?.cause === 'budget')
             extra = (
               <div className="actions-bulle">
@@ -261,7 +280,13 @@ export function SessionPage() {
             les morceaux de code en cause, jamais le fichier entier. Tous les contrôles sont relancés après chaque étape.
           </p>
         )}
-        {busy && s.status === 'generating' && !(s.mode === 'import' && s.attempts.length === 0) && !fixing && !assessing && (
+        {busy && s.status === 'generating' && documenting && (
+          <p className="aide note-fil">
+            L'IA rédige la documentation à partir du code de l'outil et de ses accès déclarés, jamais de vos fichiers ni de vos données. Rien n'est publié
+            avant votre relecture : vous pourrez la retoucher ou demander une modification.
+          </p>
+        )}
+        {busy && s.status === 'generating' && !(s.mode === 'import' && s.attempts.length === 0) && !fixing && !assessing && !documenting && (
           <p className="aide note-fil">
             La Forge fabrique l'outil, vérifie qu'il respecte les règles de sécurité puis l'essaie dans un navigateur isolé. En cas de problème, elle le
             corrige automatiquement (3 essais au maximum). Si c'est trop long ou si vous voulez préciser votre demande, arrêtez-le.
@@ -348,7 +373,7 @@ function Questions({ s, onSubmit }: { s: SessionView; onSubmit: (a: Record<strin
   );
 }
 
-function ReadyStep({ s, onAskFix }: { s: SessionView; onAskFix: (message: string) => void }) {
+function ReadyStep({ s, onAskFix, onPublishRequested }: { s: SessionView; onAskFix: (message: string) => void; onPublishRequested: () => void }) {
   const navigate = useNavigate();
   const { user, advanced } = useApp();
   const [wide, setWide] = useState(false);
@@ -385,10 +410,11 @@ function ReadyStep({ s, onAskFix }: { s: SessionView; onAskFix: (message: string
   const publish = async () => {
     setError(null);
     try {
-      const r = await api<{ toolId: string }>(`/api/sessions/${s.id}/publish`, {
+      // La Forge rédige d'abord la documentation, relue avant la publication (suivie dans la conversation).
+      await api(`/api/sessions/${s.id}/publish`, {
         body: { name, description, visibility, shareUsers, shareGroups, previewConfirmed: true },
       });
-      navigate(`/outils/${r.toolId}`);
+      onPublishRequested();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -476,6 +502,7 @@ function ReadyStep({ s, onAskFix }: { s: SessionView; onAskFix: (message: string
             </label>
             <VisibilityPicker visibility={visibility} setVisibility={setVisibility} users={shareUsers} setUsers={setShareUsers} groups={shareGroups} setGroups={setShareGroups} />
             <p className="aide">En publiant, vous confirmez avoir vérifié que le résultat de l'essai est conforme à ce que vous attendiez.</p>
+            <p className="aide">La Forge rédige d'abord la documentation de l'outil (utilisation et paramétrages) : vous la relirez avant la publication.</p>
             <ErrorMsg error={error} />
             <div className="actions">
               <button className="btn" disabled={!name.trim()} onClick={publish}>Publier l'outil</button>

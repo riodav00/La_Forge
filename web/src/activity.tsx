@@ -49,9 +49,10 @@ function flowTone(f: FlowActivity): string {
   return '';
 }
 /** États où la Forge attend une action de l'utilisateur. */
-const WAITING = ['questions', 'plan', 'ready', 'nonconforming'];
+const WAITING = ['questions', 'plan', 'ready', 'nonconforming', 'doc_review'];
 
-export function draftStatusLabel(d: Pick<DraftSummary, 'status' | 'mode'>): string {
+export function draftStatusLabel(d: Pick<DraftSummary, 'status' | 'mode'> & { doc?: boolean }): string {
+  if (d.doc && d.status === 'generating') return 'Rédaction de la documentation';
   switch (d.status) {
     case 'analyzing':
       return 'Analyse en cours';
@@ -75,6 +76,8 @@ export function draftStatusLabel(d: Pick<DraftSummary, 'status' | 'mode'>): stri
       return 'Erreur';
     case 'answered':
       return 'Question répondue';
+    case 'doc_review':
+      return 'Documentation à relire';
     default:
       return d.status;
   }
@@ -92,6 +95,7 @@ function modeLabel(d: DraftSummary): string {
   if (d.mode === 'version') return d.baseToolName ? `Nouvelle version de « ${d.baseToolName} »` : 'Nouvelle version';
   if (d.mode === 'duplicate') return d.baseToolName ? `Copie adaptée de « ${d.baseToolName} »` : 'Copie adaptée';
   if (d.mode === 'import') return 'Import';
+  if (d.mode === 'doc') return d.baseToolName ? `Documentation de « ${d.baseToolName} »` : 'Documentation';
   return 'Nouvel outil';
 }
 
@@ -107,6 +111,8 @@ function doneMessage(d: DraftSummary): string {
       return d.mode === 'import' ? 'Votre outil est conforme : essayez-le puis publiez-le.' : 'Votre outil est prêt : essayez-le puis publiez-le.';
     case 'nonconforming':
       return "L'outil importé demande des corrections.";
+    case 'doc_review':
+      return d.mode === 'doc' ? 'La documentation est rédigée : relisez-la puis enregistrez-la.' : 'La documentation est rédigée : relisez-la pour publier votre outil.';
     case 'refused':
       return "La demande n'a pas pu être acceptée.";
     case 'failed':

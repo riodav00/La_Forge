@@ -26,8 +26,15 @@ import {
   listDrafts,
   resumeSession,
   stopSession,
-  publish,
+  cancelPublish,
+  createDocSession,
+  publishWithoutDoc,
+  requestPublish,
   reviseDescription,
+  reviseDoc,
+  saveToolDoc,
+  toolDoc,
+  validateDoc,
   sendMessage,
   sessionView,
   setShares,
@@ -296,8 +303,56 @@ export function userRoutes(app: FastifyInstance) {
         previewConfirmed: z.boolean(),
       })
       .parse(req.body);
-    const toolId = publish((req.params as { id: string }).id, user, body);
-    return { toolId };
+    // La publication attend la documentation : rédaction par l'IA, puis relecture (voir /doc/*).
+    requestPublish((req.params as { id: string }).id, user, body);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/doc/validate', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ markdown: z.string().max(200_000).optional() }).parse(req.body ?? {});
+    return validateDoc((req.params as { id: string }).id, user, body.markdown);
+  });
+
+  app.post('/api/sessions/:id/doc/revise', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ instruction: z.string().max(4000) }).parse(req.body);
+    reviseDoc((req.params as { id: string }).id, user, body.instruction);
+    return { ok: true };
+  });
+
+  app.post('/api/sessions/:id/doc/skip', async (req) => {
+    const user = requireUser(req);
+    return publishWithoutDoc((req.params as { id: string }).id, user);
+  });
+
+  app.post('/api/sessions/:id/doc/cancel', async (req) => {
+    const user = requireUser(req);
+    cancelPublish((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- Documentation d'un outil publié
+  const docVersion = z.object({ version: z.coerce.number().int().positive().optional() });
+
+  app.get('/api/tools/:id/doc', async (req) => {
+    const user = requireUser(req);
+    return toolDoc((req.params as { id: string }).id, user, docVersion.parse(req.query).version);
+  });
+
+  /** Retouche manuelle par le concepteur (sans IA). */
+  app.put('/api/tools/:id/doc', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ version: z.number().int().positive(), markdown: z.string().max(200_000) }).parse(req.body);
+    saveToolDoc((req.params as { id: string }).id, body.version, body.markdown, user);
+    return toolDoc((req.params as { id: string }).id, user, body.version);
+  });
+
+  /** Rédaction par l'IA de la documentation d'une version déjà publiée : demande suivie dans la conversation. */
+  app.post('/api/tools/:id/doc/draft', async (req) => {
+    const user = requireUser(req);
+    const body = docVersion.parse(req.body ?? {});
+    return { sessionId: createDocSession((req.params as { id: string }).id, user, body.version) };
   });
 
   app.post('/api/sessions/:id/abandon', async (req) => {
@@ -342,7 +397,7 @@ export function userRoutes(app: FastifyInstance) {
     const detail = (isAdvanced(req) && canEdit(tool, user)) || user.role === 'admin';
     const versions = all<{ version: number; report: string; prompt: string; [k: string]: unknown }>(
       `SELECT v.version, v.sha256, v.provider, v.model, v.skill_id, v.skill_version, v.policy_version, v.deps_version,
-              v.created_at, u.display_name AS created_by, v.report, v.prompt, v.file_name
+              v.created_at, u.display_name AS created_by, v.report, v.prompt, v.file_name, (v.doc IS NOT NULL) AS hasDoc
          FROM tool_versions v JOIN users u ON u.id = v.created_by WHERE v.tool_id = ? ORDER BY v.version DESC`,
       [tool.id],
     );

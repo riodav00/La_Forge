@@ -61,13 +61,13 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       // LiteLLM : ignore les paramètres que le modèle choisi ne supporte pas (au lieu d'une erreur 400).
       ...(this.cfg.dropParams ? { drop_params: true } : {}),
     };
-    let r = await this.send(body, key);
+    let r = await this.send(body, key, req.onText);
     // Réponse vide coupée à la limite de longueur : tout le budget est parti dans la réflexion interne du modèle
     // (raisonnement activé sur le proxy). Nouvel essai unique en demandant une réflexion courte ; LiteLLM ignore
     // ce paramètre si le modèle ne le connaît pas.
     if (!r.out.text && r.out.finish === 'length' && this.cfg.dropParams && body.reasoning_effort === undefined) {
       body.reasoning_effort = 'low';
-      r = await this.send(body, key);
+      r = await this.send(body, key, req.onText);
     }
     const { out, streamed, cost } = r;
     if (!out.text) {
@@ -97,7 +97,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
   }
 
   /** Un appel : réponse en flux ou classique, assemblée. */
-  private async send(body: Record<string, unknown>, key: string | undefined): Promise<{ out: Completion; streamed: boolean; cost: number | null }> {
+  private async send(body: Record<string, unknown>, key: string | undefined, onText?: (text: string) => void): Promise<{ out: Completion; streamed: boolean; cost: number | null }> {
     let { res, idle } = await this.post(body, key);
     try {
       if (res.status === 400) {
@@ -115,7 +115,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         throw new LlmError(`LLM HTTP ${res.status} : ${detail}`, res.status === 429 || res.status >= 500);
       }
       const streamed = /text\/event-stream/i.test(res.headers.get('content-type') ?? '');
-      const out = streamed ? await readStream(res, idle) : readJson(await res.text());
+      const out = streamed ? await readStream(res, idle, onText) : readJson(await res.text());
       // LiteLLM indique le coût réellement imputé à la clé virtuelle (connu seulement hors flux).
       const cost = Number(res.headers.get('x-litellm-response-cost'));
       return { out, streamed, cost: res.headers.has('x-litellm-response-cost') && Number.isFinite(cost) && cost >= 0 ? cost : null };
@@ -199,7 +199,7 @@ function readJson(raw: string): Completion {
 }
 
 /** Flux SSE « chat/completions » : assemble les morceaux de texte, la raison de fin et la consommation. */
-async function readStream(res: Response, idle: IdleTimer): Promise<Completion> {
+async function readStream(res: Response, idle: IdleTimer, onText?: (text: string) => void): Promise<Completion> {
   if (!res.body) return { text: '' };
   const decoder = new TextDecoder();
   const parts: string[] = [];
@@ -207,6 +207,7 @@ async function readStream(res: Response, idle: IdleTimer): Promise<Completion> {
   let reasoningChars = 0;
   let usage: Usage | undefined;
   let buffer = '';
+  let received = '';
   const handle = (line: string): void => {
     const t = line.trim();
     if (!t.startsWith('data:')) return;
@@ -220,7 +221,10 @@ async function readStream(res: Response, idle: IdleTimer): Promise<Completion> {
     }
     if (chunk.error) throw new LlmError(`Erreur du fournisseur pendant la réponse : ${String(chunk.error.message ?? '').slice(0, 300)}`, true);
     const c = chunk.choices?.[0];
-    if (c?.delta?.content) parts.push(c.delta.content);
+    if (c?.delta?.content) {
+      parts.push(c.delta.content);
+      if (onText) onText((received += c.delta.content));
+    }
     if (c?.delta?.reasoning_content) reasoningChars += c.delta.reasoning_content.length;
     if (c?.finish_reason) finish = c.finish_reason;
     if (chunk.usage) usage = chunk.usage;
