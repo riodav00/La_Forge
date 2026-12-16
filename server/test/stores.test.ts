@@ -15,6 +15,8 @@ import { packageHtml } from '../src/packaging/html.ts';
 import { deleteTool } from '../src/pipeline/orchestrator.ts';
 import { cleanupToolStorage, storageDir } from '../src/storage/stores.ts';
 import { acceptedSdkVersion } from '../src/core/sdk.ts';
+import { usableCapabilities } from '../src/http/contextRoutes.ts';
+import type { ToolRow } from '../src/catalog/access.ts';
 import { WEB_APP_MANDATORY } from './helpers.ts';
 import { execute, type EngineLimits, type Host } from '../src/workflows/engine.ts';
 import { PlanSchema } from '../src/workflows/plan.ts';
@@ -171,6 +173,47 @@ describe('espaces de stockage', () => {
     expect(full.statusCode).toBe(413);
     savePlatformCapabilities({ ...platformCapabilities(), storageMaxRecords: 10000 });
     expect((await a.call('GET', `${base}/equipe/records`)).json().total).toBe(2);
+  });
+
+  it('ancienne version demandée par le navigateur : jamais plus que la version actuelle (sauf concepteur)', async () => {
+    const T = 't-versions';
+    const v1: Capabilities = {
+      slots: [],
+      settings: false,
+      connectors: ['annuaire.rechercher', 'annuaire.supprimer'],
+      stores: [
+        { id: 'notes', type: 'data', scope: 'shared', edit: 'users', label: 'Notes' },
+        { id: 'retire', type: 'data', scope: 'shared', edit: 'users', label: 'Espace retiré' },
+      ],
+    };
+    const v2: Capabilities = { slots: [], settings: false, connectors: ['annuaire.rechercher'], stores: [{ id: 'notes', type: 'data', scope: 'shared', edit: 'owner', label: 'Notes' }] };
+    insertTool(T, pack(doc("forge.data('notes').list(); forge.data('retire').list();"), v1));
+    const c2 = pack(doc("forge.data('notes').list();"), v2);
+    run(
+      `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
+       VALUES (?, 2, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+      [T, c2, sha256(c2), alice.id],
+    );
+    run('UPDATE tools SET current_version = 2 WHERE id = ?', [T]);
+    const a = await session('alice');
+    const b = await session('bob');
+    const url = (store: string, v?: number) => `/api/tools/${T}/stores/${store}/records${v ? `?version=${v}` : ''}`;
+    // Bob : l'espace retiré en version 2 est refusé, même en demandant la version 1.
+    expect((await b.call('GET', url('retire', 1))).statusCode).toBe(403);
+    // Bob : « notes » est devenu « modifiable par le concepteur seul » : la règle actuelle s'applique à la version 1.
+    const w = await b.call('POST', url('notes', 1), { data: { t: 'x' } });
+    expect(w.statusCode).toBe(403);
+    expect(w.json().code).toBe('read_only');
+    expect((await b.call('GET', url('notes', 1))).statusCode).toBe(200);
+    expect((await b.call('GET', `/api/tools/${T}/stores?version=1`)).json().stores.map((s: { id: string }) => s.id)).toEqual(['notes']);
+    // La conceptrice garde l'accès complet à ses anciennes versions.
+    expect((await a.call('GET', url('retire', 1))).statusCode).toBe(200);
+    // Connecteurs : une opération retirée en version 2 n'est plus déclarée pour bob, même en version 1.
+    const tool = one<ToolRow>('SELECT * FROM tools WHERE id = ?', [T])!;
+    const bob = one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', ['bob'])!;
+    expect(usableCapabilities(tool, bob, 1).capabilities.connectors).toEqual(['annuaire.rechercher']);
+    expect(usableCapabilities(tool, alice, 1).capabilities.connectors).toEqual(['annuaire.rechercher', 'annuaire.supprimer']);
+    expect(usableCapabilities(tool, bob).capabilities.connectors).toEqual(['annuaire.rechercher']);
   });
 
   it('SDK 5 : putMany et replaceAll ; les outils publiés avec le SDK 4 restent acceptés', () => {

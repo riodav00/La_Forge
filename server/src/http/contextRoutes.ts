@@ -12,7 +12,7 @@ import type { User } from '../core/auth.ts';
 import { capabilitiesHash, extractCapabilities, platformCapabilities, type Capabilities } from '../core/capabilities.ts';
 import { json, one, run } from '../core/db.ts';
 import { compilePattern, currentPolicy } from '../core/policy.ts';
-import { canView, getTool, isUsable, type ToolRow } from '../catalog/access.ts';
+import { canEdit, canView, getTool, isUsable, type ToolRow } from '../catalog/access.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { requireUser } from './common.ts';
 
@@ -42,6 +42,29 @@ export function versionCapabilities(tool: ToolRow, version?: number): { version:
   if (!row) throw new UserError('Version introuvable', 404);
   const { capabilities } = extractCapabilities(row.content);
   return { version: v, capabilities, hash: capabilitiesHash(capabilities) };
+}
+
+/**
+ * Capacités utilisables pour une version demandée par le navigateur (espaces de stockage, connecteurs). La version vient
+ * du client : une ancienne version ne doit jamais donner plus que la version actuelle. Pour qui n'est ni concepteur ni
+ * administrateur, une version antérieure n'a donc droit qu'aux espaces et opérations que la version actuelle déclare
+ * encore, avec les règles ACTUELLES (portée, « modifiable par le concepteur seul »). Le concepteur garde l'accès complet
+ * à ses anciennes versions (il peut de toute façon republier).
+ */
+export function usableCapabilities(tool: ToolRow, user: User, version?: number): { version: number; capabilities: Capabilities } {
+  const requested = versionCapabilities(tool, version);
+  if (requested.version === tool.current_version || canEdit(tool, user)) return requested;
+  const current = versionCapabilities(tool).capabilities;
+  const kept = new Set((requested.capabilities.stores ?? []).map((s) => `${s.id}|${s.type}`));
+  const operations = new Set(current.connectors ?? []);
+  return {
+    version: requested.version,
+    capabilities: {
+      ...requested.capabilities,
+      stores: (current.stores ?? []).filter((s) => kept.has(`${s.id}|${s.type}`)),
+      connectors: (requested.capabilities.connectors ?? []).filter((c) => operations.has(c)),
+    },
+  };
 }
 
 function readContext(userId: number, toolId: string): ContextRow | undefined {

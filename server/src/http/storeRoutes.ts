@@ -26,7 +26,7 @@ import {
   type StoreAccess,
 } from '../storage/stores.ts';
 import { requireUser } from './common.ts';
-import { usableTool, versionCapabilities } from './contextRoutes.ts';
+import { usableCapabilities, usableTool } from './contextRoutes.ts';
 
 const versionQuery = z.object({ version: z.coerce.number().int().positive().optional() });
 const WhereSchema = z.record(z.string().max(64), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]));
@@ -43,7 +43,7 @@ async function guarded<T>(fn: () => T | Promise<T>): Promise<T> {
 
 function access(req: FastifyRequest, user: User): StoreAccess {
   const tool = usableTool(req, user);
-  const { capabilities } = versionCapabilities(tool, versionQuery.parse(req.query).version);
+  const { capabilities } = usableCapabilities(tool, user, versionQuery.parse(req.query).version);
   const storeId = (req.params as { store: string }).store;
   try {
     return storeAccess(tool, capabilities.stores, storeId, user);
@@ -68,7 +68,7 @@ export function storeRoutes(app: FastifyInstance) {
   app.get('/api/tools/:id/stores', async (req) => {
     const user = requireUser(req);
     const tool = usableTool(req, user);
-    const { capabilities } = versionCapabilities(tool, versionQuery.parse(req.query).version);
+    const { capabilities } = usableCapabilities(tool, user, versionQuery.parse(req.query).version);
     const p = platformCapabilities();
     const stores = (capabilities.stores ?? []).map((s) => {
       const a = p.storage ? storeAccess(tool, capabilities.stores, s.id, user) : null;

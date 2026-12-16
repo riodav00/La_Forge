@@ -143,7 +143,10 @@ du workflow (voir [WORKFLOWS.md](WORKFLOWS.md)).
 | `GET/POST /api/tools/:id/stores/:store/files`, `GET/DELETE …/files/:fid` | fichiers (dépôt multipart) |
 | `GET /api/tools/:id/stores/:store/export`, `DELETE /api/tools/:id/stores/:store` | export JSON, vider |
 
-Les droits sont relus côté serveur d'après la version servie de l'outil (`?version=`). Contrôle `caps.declared` :
+Les droits sont relus côté serveur d'après la version servie de l'outil (`?version=`). Cette version vient du navigateur,
+donc une version antérieure ne donne jamais plus que l'actuelle (`usableCapabilities`). Pour qui n'est ni concepteur ni
+administrateur, elle n'a droit qu'aux espaces et aux opérations de connecteurs que la version actuelle déclare encore, avec
+les règles actuelles. Contrôle `caps.declared` :
 `forge.data('id')` et `forge.store('id')` exigent un identifiant écrit en toutes lettres, un espace déclaré, du bon type.
 
 ## API du SDK (pour le prompt et les relecteurs)

@@ -36,7 +36,7 @@ import { forgetApplicationTokens } from '../connectors/oauth.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { planOperations, type Plan } from '../workflows/plan.ts';
 import { requireAdmin, requireUser } from './common.ts';
-import { usableTool, versionCapabilities } from './contextRoutes.ts';
+import { usableCapabilities, usableTool } from './contextRoutes.ts';
 
 const CallBody = z.object({
   operation: z.string().regex(OPERATION_REF),
@@ -162,7 +162,7 @@ export function connectorRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const tool = usableTool(req, user);
     const body = CallBody.parse(req.body);
-    const { capabilities } = versionCapabilities(tool, body.version);
+    const { capabilities } = usableCapabilities(tool, user, body.version);
     const r = await gatewayCall(body.operation, body.input, { userId: user.id, toolId: tool.id, declared: capabilities.connectors });
     return { value: r.value };
   });
