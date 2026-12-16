@@ -8,6 +8,7 @@ import { all, json, one, run } from '../core/db.ts';
 import { fixRequest, userReport } from '../core/reportView.ts';
 import type { CheckReport } from '../checks/types.ts';
 import { canEdit, canView, getTool, isUsable } from '../catalog/access.ts';
+import { inCatalog, listCatalog, listSubscriptions, markSeen, subscribe, subscription, unsubscribe } from '../catalog/subscriptions.ts';
 import { enabledModules } from '../modules/registry.ts';
 import {
   abandon,
@@ -86,6 +87,27 @@ export function userRoutes(app: FastifyInstance) {
 
   // ---------------------------------------------------------------- Préférences : apparence (skin)
   // Habillage seulement (web/src/skins.css) : aucun effet sur les droits ni sur le comportement.
+  // ---------------------------------------------------------------- Préférences : présentation des pages
+  // « Mes outils » : filtres cochés et affichage (vignettes ou liste). Simple confort : aucun effet sur les droits.
+  const MyToolsLayout = z.object({
+    origins: z.array(z.enum(['mine', 'shared', 'subscriptions', 'others'])).min(1).max(4),
+    kinds: z.array(z.enum(['tools', 'workflows'])).min(1).max(2),
+    archived: z.boolean(),
+    view: z.enum(['cards', 'list']),
+  });
+  app.get('/api/me/layout', async (req) => {
+    const user = requireUser(req);
+    const all = json.parse<Record<string, unknown>>(one<{ layouts: string | null }>('SELECT layouts FROM users WHERE id = ?', [user.id])?.layouts, {});
+    const myTools = MyToolsLayout.safeParse(all.myTools);
+    return { myTools: myTools.success ? myTools.data : null };
+  });
+  app.put('/api/me/layout', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ myTools: MyToolsLayout }).parse(req.body);
+    run('UPDATE users SET layouts = ? WHERE id = ?', [JSON.stringify(body), user.id]);
+    return body;
+  });
+
   app.put('/api/me/skin', async (req) => {
     const user = requireUser(req);
     const { skin } = z.object({ skin: z.enum(SKINS) }).parse(req.body);
@@ -371,13 +393,16 @@ export function userRoutes(app: FastifyInstance) {
                     FROM tools t JOIN users u ON u.id = t.owner_id`;
     let rows: unknown[];
     if (scope === 'mine') rows = all(`${base} WHERE t.owner_id = ? ORDER BY t.updated_at DESC`, [user.id]);
+    // Partages nommés seulement : les outils du catalogue n'arrivent dans « Mes outils » que par abonnement.
     else if (scope === 'shared')
       rows = all(
-        `${base} WHERE t.status = 'published' AND t.owner_id <> ? AND (t.visibility = 'public' OR (t.visibility = 'shared' AND EXISTS (
-           SELECT 1 FROM tool_shares s WHERE s.tool_id = t.id AND (s.user_id = ?${groups.length ? ` OR s.group_id IN (${groups.map(() => '?').join(',')})` : ''}))))
+        `${base} WHERE t.status = 'published' AND t.owner_id <> ? AND t.visibility = 'shared' AND EXISTS (
+           SELECT 1 FROM tool_shares s WHERE s.tool_id = t.id AND (s.user_id = ?${groups.length ? ` OR s.group_id IN (${groups.map(() => '?').join(',')})` : ''}))
          ORDER BY t.updated_at DESC`,
         [user.id, user.id, ...groups],
       );
+    else if (scope === 'subscriptions') rows = listSubscriptions(user);
+    else if (scope === 'catalog') rows = listCatalog(user);
     else if (scope === 'all' && user.role === 'admin') rows = all(`${base} ORDER BY t.updated_at DESC`);
     else throw new UserError('Portée inconnue');
     // Coût de fabrication et économies de chaque outil (affichés dans le catalogue).
@@ -417,6 +442,9 @@ export function userRoutes(app: FastifyInstance) {
       usable: isUsable(tool),
       shareUsers: shares.filter((s) => s.user_id).map((s) => s.user_id),
       shareGroups: shares.filter((s) => s.group_id).map((s) => s.group_id),
+      // Catalogue : abonnement de l'utilisateur (nouvelle version depuis sa dernière ouverture).
+      inCatalog: inCatalog(tool),
+      subscription: subscription(tool.id, user.id),
       versions: versions.map(({ report, prompt, ...v }) => {
         const r = json.parse<CheckReport | null>(report, null);
         const p = json.parse<{ description?: string; plan?: { summary: string } }>(prompt, {});
@@ -476,6 +504,7 @@ export function userRoutes(app: FastifyInstance) {
     const v = versionRow(tool.id, q.version ? Number(q.version) : undefined);
     if (!v) throw new UserError('Version introuvable', 404);
     audit(user.id, 'tool.open', 'tool', tool.id, { version: v.version });
+    if (v.version === tool.current_version) markSeen(tool, user.id);
     return { url: `${toolsOriginUrl()}/t/${signToken({ k: 'tool', vid: v.id }, 600)}` };
   });
 
@@ -491,6 +520,18 @@ export function userRoutes(app: FastifyInstance) {
       .header('content-disposition', `attachment; filename="${v.file_name}"`)
       .header('x-content-type-options', 'nosniff');
     return reply.send(v.content);
+  });
+
+  app.post('/api/tools/:id/subscription', async (req) => {
+    const user = requireUser(req);
+    subscribe((req.params as { id: string }).id, user);
+    return { ok: true };
+  });
+
+  app.delete('/api/tools/:id/subscription', async (req) => {
+    const user = requireUser(req);
+    unsubscribe((req.params as { id: string }).id, user);
+    return { ok: true };
   });
 
   app.patch('/api/tools/:id', async (req) => {
@@ -514,6 +555,8 @@ export function userRoutes(app: FastifyInstance) {
     ]);
     if (body.visibility || body.shareUsers || body.shareGroups) setShares(tool.id, body.visibility ?? tool.visibility, body.shareUsers, body.shareGroups);
     audit(user.id, 'tool.update', 'tool', tool.id, body);
+    // Retrait du catalogue par un administrateur (outil d'un autre concepteur) : tracé à part.
+    if (tool.visibility === 'public' && body.visibility && body.visibility !== 'public' && tool.owner_id !== user.id) audit(user.id, 'tool.catalog.withdraw', 'tool', tool.id);
     return { ok: true };
   });
 

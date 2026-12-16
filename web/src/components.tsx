@@ -15,7 +15,7 @@ export const STATUS_LABEL: Record<string, string> = {
 export const VISIBILITY_LABEL: Record<string, string> = {
   private: 'Privé',
   shared: 'Partagé',
-  public: 'Visible par tous',
+  public: 'Au catalogue',
 };
 
 const LIGHT_LABEL: Record<Light, string> = { green: 'Conforme', orange: 'Point d\'attention', red: 'Bloquant', na: 'Non applicable' };

@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, BUILD_CHANGED, setAdvancedHeader, type BudgetView, type DraftSummary, type User } from './api.ts';
 import { LoginPage } from './pages/LoginPage.tsx';
 import { CatalogPage } from './pages/CatalogPage.tsx';
+import { StorePage } from './pages/StorePage.tsx';
 import { NewToolPage } from './pages/NewToolPage.tsx';
 import { ImportToolPage } from './pages/ImportToolPage.tsx';
 import { SessionPage } from './pages/SessionPage.tsx';
@@ -14,7 +15,7 @@ import { WorkflowEditor } from './pages/workflows/WorkflowEditor.tsx';
 import { BudgetAlert, BudgetChip, SavingsChip } from './usage.tsx';
 import { ActivityChip, Toasts, useDrafts } from './activity.tsx';
 import { applySkin } from './skin.ts';
-import { IconGauge, IconGrid, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
+import { IconChevronDown, IconUser, IconGauge, IconGrid, IconStore, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
 
 interface Ctx {
   user: User;
@@ -94,6 +95,7 @@ export function App() {
         <a className="logo" href="/"><Logo /> La Forge</a>
         <nav>
           <NavLink to="/" end><IconGrid /> Mes outils</NavLink>
+          <NavLink to="/catalogue"><IconStore /> Catalogue</NavLink>
           <NavLink to="/nouveau"><IconPlus /> Créer un outil</NavLink>
           <NavLink to="/tableau-de-bord"><IconGauge /> Tableau de bord</NavLink>
           {user.role === 'admin' && <NavLink to="/admin"><IconShield /> Administration</NavLink>}
@@ -105,9 +107,7 @@ export function App() {
           <label className="interrupteur" title="Affiche le code et le détail des contrôles">
             <input type="checkbox" checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> Mode avancé
           </label>
-          <NavLink to="/preferences" title="Préférences (modèle d'IA)"><IconSettings /> {user.display_name}</NavLink>
-          <span className="separateur" />
-          <button className="btn icone" onClick={logout} title="Se déconnecter" aria-label="Se déconnecter"><IconLogOut /></button>
+          <UserMenu name={user.display_name} onLogout={logout} />
         </div>
       </header>
       {outdated && (
@@ -120,6 +120,7 @@ export function App() {
       <main className={location.pathname.startsWith('/outils/') || location.pathname.startsWith('/workflows/') ? 'page pleine' : 'page'}>
         <Routes>
           <Route path="/" element={<CatalogPage />} />
+          <Route path="/catalogue" element={<StorePage />} />
           <Route path="/nouveau" element={<NewToolPage />} />
           <Route path="/importer" element={<ImportToolPage />} />
           <Route path="/demande/:id" element={<SessionPage />} />
@@ -134,5 +135,42 @@ export function App() {
       </main>
       <Toasts toasts={toasts} onDismiss={dismiss} />
     </AppContext.Provider>
+  );
+}
+
+/** Menu de l'utilisateur (en-tête) : préférences et déconnexion, pour alléger la barre. */
+function UserMenu({ name, onLogout }: { name: string; onLogout: () => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  return (
+    <div className="menu-actions menu-utilisateur" ref={box}>
+      <button type="button" className="btn lien bouton-utilisateur" aria-haspopup="menu" aria-expanded={open} title={name} onClick={() => setOpen(!open)}>
+        <IconUser /> <span className="nom-utilisateur">{name}</span> <IconChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="menu-actions-liste" role="menu">
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); navigate('/preferences'); }}>
+            <IconSettings /> Préférences
+            <span className="aide">Modèle d'IA, apparence de l'interface.</span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); onLogout(); }}>
+            <IconLogOut /> Se déconnecter
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

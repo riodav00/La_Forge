@@ -144,6 +144,15 @@ CREATE TABLE IF NOT EXISTS tool_versions (
   UNIQUE (tool_id, version)
 );
 
+-- Abonnements aux outils du catalogue : l'outil entre dans « Mes outils » ; seen_version signale les nouvelles versions.
+CREATE TABLE IF NOT EXISTS tool_subscriptions (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
+  seen_version INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, tool_id)
+);
+
 CREATE TABLE IF NOT EXISTS tool_shares (
   tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
   user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -503,6 +512,8 @@ function migrate(d: DatabaseSync): void {
   const columns = (table: string) => (d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
   // Skin de l'interface choisi par l'utilisateur (null : défaut).
   if (!columns('users').includes('skin')) d.exec('ALTER TABLE users ADD COLUMN skin TEXT');
+  // Présentations enregistrées par l'utilisateur (filtres et affichage de « Mes outils »…), en JSON.
+  if (!columns('users').includes('layouts')) d.exec('ALTER TABLE users ADD COLUMN layouts TEXT');
   if (columns('connector_drafts').length && !columns('connector_drafts').includes('attachment')) d.exec('ALTER TABLE connector_drafts ADD COLUMN attachment TEXT');
   // Ce qui a été transmis au modèle : full | profile | profile-fallback
   if (!columns('gen_sessions').includes('files_shared')) d.exec('ALTER TABLE gen_sessions ADD COLUMN files_shared TEXT');

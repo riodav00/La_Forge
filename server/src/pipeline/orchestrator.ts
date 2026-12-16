@@ -1962,6 +1962,7 @@ export function deleteTool(toolId: string, user: User): void {
       run("UPDATE gen_sessions SET status = 'abandoned', progress = NULL, updated_at = datetime('now') WHERE id = ?", [p.id]);
     }
     run('DELETE FROM tool_shares WHERE tool_id = ?', [toolId]);
+    run('DELETE FROM tool_subscriptions WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_errors WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_contexts WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_versions WHERE tool_id = ?', [toolId]);

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { api, type Measure, type ToolSummary } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { ErrorMsg, formatDate, formatTokens, formatUsd, Spinner, STATUS_LABEL, VISIBILITY_LABEL } from '../components.tsx';
-import { CardIcon, IconLeaf, IconPlus, IconUpload } from '../icons.tsx';
+import { CardIcon, IconCheck, IconGrid, IconList, IconStore, IconLeaf, IconPlus, IconUpload } from '../icons.tsx';
 import { DraftList } from '../activity.tsx';
 import { RunBadge } from './workflows/RunPanel.tsx';
 import { WorkflowActions } from './workflows/WorkflowActions.tsx';
@@ -21,12 +21,33 @@ interface WorkflowItem {
   usage?: { tokens: number; costUsd: number | null; estimated: boolean; runs: number; saved: Measure | null };
 }
 
-type Kind = 'all' | 'tools' | 'workflows';
+/** Filtres de « Mes outils » : provenance et type, cumulables (tout coché par défaut). */
+type Origin = 'mine' | 'shared' | 'subscriptions' | 'others';
+type Kind = 'tools' | 'workflows';
+const ORIGINS: [Origin, string][] = [
+  ['mine', 'Mes conceptions'],
+  ['shared', 'Partagés avec moi'],
+  ['subscriptions', 'Mes abonnements'],
+];
 const KINDS: [Kind, string][] = [
-  ['all', 'Tout'],
   ['tools', 'Outils'],
   ['workflows', 'Workflows'],
 ];
+const DEFAULT_ORIGINS: Origin[] = ['mine', 'shared', 'subscriptions'];
+const DEFAULT_KINDS: Kind[] = ['tools', 'workflows'];
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+type ListedTool = ToolSummary & { origin: Origin };
+/** Affichage : vignettes sur deux colonnes, ou liste compacte (une ligne par outil). */
+type View = 'cards' | 'list';
+interface Layout {
+  origins: Origin[];
+  kinds: Kind[];
+  archived: boolean;
+  view: View;
+}
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+const sameLayout = (a: Layout, b: Layout) => sameSet(a.origins, b.origins) && sameSet(a.kinds, b.kinds) && a.archived === b.archived && a.view === b.view;
 
 const Chevron = () => (
   <svg className="ico chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
@@ -35,16 +56,62 @@ const Chevron = () => (
 export function CatalogPage() {
   const { user, drafts, refreshDrafts } = useApp();
   const location = useLocation();
-  const [scope, setScope] = useState<'mine' | 'shared' | 'all'>('mine');
-  const [tools, setTools] = useState<ToolSummary[] | null>(null);
+  const [tools, setTools] = useState<ListedTool[] | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>((location.state as { info?: string } | null)?.info ?? null);
+  const [query, setQuery] = useState('');
   const [params, setParams] = useSearchParams();
-  const kind: Kind = (['tools', 'workflows'] as const).find((k) => k === params.get('type')) ?? 'all';
-  const archived = params.get('archives') === '1';
   const navigate = useNavigate();
-  const setFilter = (key: string, value: string | null) =>
+  // Sélections dans l'adresse (liens « ?type=workflows », « ?origine=subscriptions ») ; absentes : tout est coché.
+  const list = <T extends string>(key: string, allowed: readonly T[], fallback: T[]): T[] => {
+    const v = (params.get(key) ?? '').split(',').filter((x): x is T => (allowed as readonly string[]).includes(x));
+    return v.length ? v : fallback;
+  };
+  const allowedOrigins: Origin[] = user.role === 'admin' ? [...DEFAULT_ORIGINS, 'others'] : DEFAULT_ORIGINS;
+  const origins = list<Origin>('origine', allowedOrigins, DEFAULT_ORIGINS);
+  const kinds = list<Kind>('type', ['tools', 'workflows'], DEFAULT_KINDS);
+  const archived = params.get('archives') === '1';
+  const view: View = params.get('affichage') === 'list' ? 'list' : 'cards';
+  const current: Layout = { origins, kinds, archived, view };
+
+  // Présentation enregistrée (préférences) : appliquée à l'arrivée, sauf si l'adresse impose déjà des filtres.
+  const [saved, setSaved] = useState<Layout | null | undefined>(undefined);
+  const [savedNote, setSavedNote] = useState(false);
+  useEffect(() => {
+    api<{ myTools: Layout | null }>('/api/me/layout').then(
+      (r) => {
+        setSaved(r.myTools);
+        const l = r.myTools;
+        if (!l || ['origine', 'type', 'archives', 'affichage'].some((k) => params.has(k))) return;
+        setParams(
+          (p) => {
+            const n = new URLSearchParams(p);
+            const put = (k: string, v: string | null) => (v ? n.set(k, v) : n.delete(k));
+            put('origine', sameSet(l.origins, DEFAULT_ORIGINS) ? null : l.origins.join(','));
+            put('type', sameSet(l.kinds, DEFAULT_KINDS) ? null : l.kinds.join(','));
+            put('archives', l.archived ? '1' : null);
+            put('affichage', l.view === 'list' ? 'list' : null);
+            return n;
+          },
+          { replace: true },
+        );
+      },
+      () => setSaved(null),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const saveLayout = async () => {
+    try {
+      await api('/api/me/layout', { method: 'PUT', body: { myTools: current } });
+      setSaved(current);
+      setSavedNote(true);
+      setTimeout(() => setSavedNote(false), 2500);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const setParam = (key: string, value: string | null) =>
     setParams(
       (p) => {
         const n = new URLSearchParams(p);
@@ -54,29 +121,43 @@ export function CatalogPage() {
       },
       { replace: true },
     );
+  /** Coche ou décoche un filtre ; le dernier coché d'un groupe le reste (une liste vide n'aurait pas de sens). */
+  const toggle = <T extends string>(key: string, current: T[], value: T, fallback: T[]) => {
+    const next = current.includes(value) ? current.filter((x) => x !== value) : [...current, value];
+    if (!next.length) return;
+    const same = next.length === fallback.length && fallback.every((x) => next.includes(x));
+    setParam(key, same ? null : next.join(','));
+  };
 
+  // Tout est chargé d'un coup : les filtres ne font que trier ce qui est affiché.
+  const isAdmin = user.role === 'admin';
   useEffect(() => {
-    setTools(null);
-    api<ToolSummary[]>(`/api/tools?scope=${scope}`).then(setTools, (e) => setError(e.message));
-  }, [scope]);
-
-  // Les workflows sont personnels (pas de partage pour l'instant) : ils n'apparaissent que dans « Mes outils ».
-  useEffect(() => {
-    if (scope !== 'mine') return setWorkflows([]);
-    setWorkflows(null);
+    const scope = (s: string, origin: Origin) => api<ToolSummary[]>(`/api/tools?scope=${s}`).then((l) => l.map((t) => ({ ...t, origin })));
+    Promise.all([scope('mine', 'mine'), scope('shared', 'shared'), scope('subscriptions', 'subscriptions'), isAdmin ? scope('all', 'others') : Promise.resolve([])]).then(
+      ([mine, shared, subs, all]) => {
+        const seen = new Set([...mine, ...shared, ...subs].map((t) => t.id));
+        setTools([...mine, ...shared, ...subs, ...all.filter((t) => !seen.has(t.id))]);
+      },
+      (e) => setError(e.message),
+    );
     api<{ workflows: WorkflowItem[] }>('/api/workflows?archived=all').then((r) => setWorkflows(r.workflows), (e) => setError(e.message));
-  }, [scope]);
+  }, [isAdmin]);
 
-  const shownTools = kind === 'workflows' ? [] : (tools ?? []).filter((t) => archived || t.status !== 'archived');
-  const shownFlows = kind === 'tools' ? [] : (workflows ?? []).filter((w) => archived || !w.archived);
-  const hiddenArchived = archived
-    ? 0
-    : (kind === 'workflows' ? 0 : (tools ?? []).filter((t) => t.status === 'archived').length) + (kind === 'tools' ? 0 : (workflows ?? []).filter((w) => w.archived).length);
+  const q = fold(query.trim());
+  const matches = (name: string, description: string) => !q || fold(`${name} ${description}`).includes(q);
+  const toolsShown = kinds.includes('tools') ? (tools ?? []).filter((t) => origins.includes(t.origin) && matches(t.name, t.description ?? '')) : [];
+  // Les workflows sont personnels (pas de partage pour l'instant) : ils relèvent de « Mes conceptions ».
+  const flowsShown = kinds.includes('workflows') && origins.includes('mine') ? (workflows ?? []).filter((w) => matches(w.name, w.description)) : [];
+  const shownTools = toolsShown.filter((t) => archived || t.status !== 'archived');
+  const shownFlows = flowsShown.filter((w) => archived || !w.archived);
+  const hiddenArchived = archived ? 0 : toolsShown.length - shownTools.length + flowsShown.length - shownFlows.length;
   const rows = [
     ...shownTools.map((t) => ({ at: t.updated_at, tool: t, flow: null })),
     ...shownFlows.map((w) => ({ at: w.updatedAt, tool: null, flow: w })),
   ].sort((a, b) => b.at.localeCompare(a.at));
   const loading = !tools || !workflows;
+  const showDrafts = origins.includes('mine') && kinds.includes('tools') && !q && !!drafts?.length;
+  const onlyMine = origins.length === 1 && origins[0] === 'mine';
   const dropFlow = (w: WorkflowItem, message: string, patch?: Partial<WorkflowItem>) => {
     setWorkflows((list) => (list ?? []).flatMap((x) => (x.id !== w.id ? [x] : patch ? [{ ...x, ...patch }] : [])));
     setError(null);
@@ -93,62 +174,94 @@ export function CatalogPage() {
     <div>
       <div className="actions" style={{ marginTop: 0, justifyContent: 'space-between' }}>
         <div>
-          <h1>Catalogue d'outils</h1>
+          <h1>Mes outils</h1>
           <p className="sous-titre" style={{ margin: 0 }}>
             Les outils publiés fonctionnent sans connexion et sans intelligence artificielle ; les workflows s’exécutent dans la Forge, sans IA non plus.
           </p>
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
+          <Link className="btn secondaire" to="/catalogue" title="Découvrir les outils partagés par vos collègues et vous y abonner"><IconStore /> Parcourir le catalogue</Link>
           <Link className="btn secondaire" to="/importer"><IconUpload /> Importer un outil</Link>
           <Link className="btn" to="/nouveau"><IconPlus /> Créer un outil</Link>
         </div>
       </div>
-      <div className="onglets" style={{ marginTop: 20 }}>
-        <button className={scope === 'mine' ? 'actif' : ''} onClick={() => setScope('mine')}>Mes outils</button>
-        <button className={scope === 'shared' ? 'actif' : ''} onClick={() => setScope('shared')}>Partagés avec moi</button>
-        {user.role === 'admin' && <button className={scope === 'all' ? 'actif' : ''} onClick={() => setScope('all')}>Tous les outils</button>}
-      </div>
-      {scope === 'mine' && (
-        <div className="filtres-catalogue">
-          <div className="puces" role="group" aria-label="Type">
-            {KINDS.map(([k, label]) => (
-              <button key={k} type="button" className={`puce${kind === k ? ' choisie' : ''}`} onClick={() => setFilter('type', k === 'all' ? null : k)}>
-                {label}
-              </button>
-            ))}
+      <div className="barre-mes-outils">
+        <div className="ligne-filtres">
+          <input type="search" className="recherche-catalogue" placeholder="Rechercher dans les titres et les descriptions…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Rechercher" />
+          <span className="espace" />
+        {savedNote ? (
+          <span className="aide"><IconCheck /> Présentation enregistrée</span>
+        ) : (
+          saved !== undefined &&
+          !(saved && sameLayout(saved, current)) && (
+            <button type="button" className="btn lien petit" onClick={saveLayout} title="Retrouver ces filtres et cet affichage à chaque visite">
+              Enregistrer ma présentation
+            </button>
+          )
+        )}
+          <div className="bascule-affichage" role="group" aria-label="Affichage">
+            <button type="button" aria-pressed={view === 'cards'} className={view === 'cards' ? 'actif' : ''} onClick={() => setParam('affichage', null)} title="Vignettes sur deux colonnes">
+              <IconGrid /> Vignettes
+            </button>
+            <button type="button" aria-pressed={view === 'list'} className={view === 'list' ? 'actif' : ''} onClick={() => setParam('affichage', 'list')} title="Liste compacte, une ligne par outil">
+              <IconList /> Liste
+            </button>
           </div>
-          <label className="aide">
-            <input type="checkbox" checked={archived} onChange={(e) => setFilter('archives', e.target.checked ? '1' : null)} /> Afficher les archivés
-            {hiddenArchived > 0 && ` (${hiddenArchived})`}
-          </label>
         </div>
-      )}
+        <div className="ligne-filtres">
+        <span className="etiquette-filtre">Provenance</span>
+        <div className="puces" role="group" aria-label="Provenance">
+          {ORIGINS.concat(isAdmin ? [['others', 'Autres outils (admin)']] : []).map(([o, label]) => (
+            <button key={o} type="button" aria-pressed={origins.includes(o)} className={`puce${origins.includes(o) ? ' choisie' : ''}`} onClick={() => toggle('origine', origins, o, DEFAULT_ORIGINS)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="etiquette-filtre">Type</span>
+        <div className="puces" role="group" aria-label="Type">
+          {KINDS.map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={kinds.includes(k)} className={`puce${kinds.includes(k) ? ' choisie' : ''}`} onClick={() => toggle('type', kinds, k, DEFAULT_KINDS)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <label className="aide">
+          <input type="checkbox" checked={archived} onChange={(e) => setParam('archives', e.target.checked ? '1' : null)} /> Afficher les archivés
+          {hiddenArchived > 0 && ` (${hiddenArchived})`}
+        </label>
+        </div>
+      </div>
       <ErrorMsg error={error} />
       {info && <div className="message ok">{info}</div>}
-      {scope === 'mine' && kind !== 'workflows' && drafts && drafts.length > 0 && <DraftList drafts={drafts} onChange={refreshDrafts} />}
-      {scope === 'mine' && kind !== 'workflows' && drafts && drafts.length > 0 && rows.length > 0 && <h2>Outils publiés et workflows</h2>}
+      {showDrafts && <DraftList drafts={drafts!} onChange={refreshDrafts} />}
+      {showDrafts && rows.length > 0 && <h2>Outils publiés et workflows</h2>}
       {loading ? (
         <Spinner text="Chargement…" />
       ) : rows.length === 0 ? (
         <div className="carte">
-          {scope === 'mine' && kind === 'workflows' ? (
+          {q ? (
+            <p>Aucun outil ne correspond à « {query.trim()} » avec ces filtres.</p>
+          ) : onlyMine && kinds.length === 1 && kinds[0] === 'workflows' ? (
             <p>
               {hiddenArchived ? 'Aucun workflow en cours. ' : 'Vous n’avez pas encore de workflow. '}
               <Link to="/nouveau?carte=workflow">Automatisez un premier traitement</Link> : décrivez-le, l’assistant propose les étapes.
             </p>
-          ) : scope === 'mine' && drafts?.length ? (
+          ) : showDrafts ? (
             <p>Aucun outil publié pour le moment : reprenez un brouillon ci-dessus pour le terminer.</p>
-          ) : scope === 'mine' ? (
+          ) : onlyMine ? (
             <p>
               Vous n'avez pas encore d'outil. <Link to="/nouveau">Créez le premier</Link> en quelques minutes, ou{' '}
               <Link to="/importer">importez un outil HTML existant</Link>.
             </p>
           ) : (
-            <p>Aucun outil pour le moment.</p>
+            <p>
+              Aucun outil avec ces filtres. <Link to="/nouveau">Créez un outil</Link>, ou parcourez le <Link to="/catalogue">Catalogue</Link> : essayez les outils
+              partagés par vos collègues et abonnez-vous à ceux qui vous servent.
+            </p>
           )}
         </div>
       ) : (
-        <div className="liste-outils">
+        <div className={`liste-outils ${view === 'list' ? 'affichage-liste' : 'affichage-vignettes'}`}>
           {rows.map(({ tool, flow: w }) => {
             if (w)
               return (
@@ -192,13 +305,37 @@ export function CatalogPage() {
               );
             if (!tool) return null;
             const t = tool;
+            if (t.removed)
+              return (
+                <div key={t.id} className="carte ligne-outil retire">
+                  <CardIcon id={t.card_id} />
+                  <div style={{ flex: 1 }}>
+                    <div className="titre"><strong>{t.name}</strong> <span className="badge">Retiré du catalogue</span></div>
+                    <div className="desc">{t.owner} a retiré cet outil du catalogue : vous n'y avez plus accès.</div>
+                  </div>
+                  <button
+                    className="btn secondaire petit"
+                    onClick={async () => {
+                      try {
+                        await api(`/api/tools/${t.id}/subscription`, { method: 'DELETE' });
+                        setTools((l) => (l ?? []).filter((x) => x.id !== t.id));
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}
+                  >
+                    Retirer de mes abonnements
+                  </button>
+                </div>
+              );
             return (
             <Link key={t.id} to={`/outils/${t.id}`} className="carte ligne-outil">
               <CardIcon id={t.card_id} />
               <div style={{ flex: 1 }}>
                 <div className="titre">
                   <strong>{t.name}</strong> <span className={`badge ${t.status}`}>{STATUS_LABEL[t.status]}</span>{' '}
-                  <span className="badge">{VISIBILITY_LABEL[t.visibility]}</span>
+                  <span className="badge">{t.origin === 'shared' ? 'Partagé avec moi' : t.origin === 'subscriptions' ? 'Abonnement' : VISIBILITY_LABEL[t.visibility]}</span>
+                  {t.updated && <span className="badge warning" title="Nouvelle version depuis votre dernière ouverture : voyez les nouveautés dans sa documentation">Mis à jour · v{t.current_version}</span>}
                   {t.errors ? <span className="badge problemes" title="Problèmes rencontrés pendant l'utilisation ces 7 derniers jours : ouvrez l'outil pour les voir et tenter une correction">{t.errors} problème{t.errors > 1 ? 's' : ''}</span> : null}
                 </div>
                 <div className="desc">{t.description}</div>

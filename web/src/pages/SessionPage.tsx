@@ -536,12 +536,18 @@ export function VisibilityPicker(p: {
           [
             ['private', 'Moi uniquement'],
             ['shared', 'Des personnes ou groupes'],
-            ['public', 'Tout le monde'],
+            ['public', 'Publier au catalogue'],
           ] as const
         ).map(([v, l]) => (
           <button key={v} type="button" className={`puce ${p.visibility === v ? 'choisie' : ''}`} onClick={() => p.setVisibility(v)}>{l}</button>
         ))}
       </div>
+      {p.visibility === 'shared' && <p className="aide" style={{ margin: '6px 0 0' }}>L'outil arrive directement dans « Mes outils » des personnes choisies (rubrique « Partagés avec moi »).</p>}
+      {p.visibility === 'public' && (
+        <p className="aide" style={{ margin: '6px 0 0' }}>
+          L'outil apparaît dans le Catalogue, avec sa description et sa documentation : chacun peut l'essayer, et s'y abonner pour le retrouver dans « Mes outils ».
+        </p>
+      )}
       {p.visibility === 'shared' && dir && (
         <div className="deux-colonnes" style={{ marginTop: 8 }}>
           <div>

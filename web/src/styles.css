@@ -1059,3 +1059,39 @@ aside .doc-texte { max-height: none; }
 .ligne-champ input { flex: 1; min-width: 0; }
 .doc-editeur textarea { width: 100%; font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: .84rem; box-sizing: border-box; }
 .onglets.petits { margin-bottom: 8px; }
+
+/* ------------------------------------------------------------------ Catalogue et abonnements */
+.recherche-catalogue { flex: 1; min-width: 220px; max-width: 420px; }
+.fiche-catalogue .actions { margin-top: 10px; flex-wrap: wrap; }
+.fiche-catalogue .btn.actif { border-color: var(--encre); }
+.doc-catalogue { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--bord); }
+.ligne-outil.retire { opacity: .8; }
+.menu-utilisateur .menu-actions-liste { width: 240px; }
+.bouton-utilisateur { display: inline-flex; align-items: center; gap: 6px; color: var(--encre); text-decoration: none; }
+.nom-utilisateur { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* « Mes outils » : filtres sur deux lignes, vignettes ou liste compacte */
+.barre-mes-outils { display: grid; gap: 14px; margin: 28px 0 22px; }
+.ligne-filtres { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.ligne-filtres .puces { margin: 0; }
+.ligne-filtres .espace { flex: 1; }
+.etiquette-filtre { font-size: .74rem; font-weight: 600; color: var(--texte-doux); text-transform: uppercase; letter-spacing: .05em; }
+.etiquette-filtre:not(:first-child) { margin-left: 6px; padding-left: 18px; border-left: 1px solid var(--bord); }
+.bascule-affichage { display: inline-flex; border: 1px solid var(--bord); border-radius: var(--rayon-sm); overflow: hidden; background: var(--surface); }
+.bascule-affichage button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 6px 12px; font: inherit; font-size: .84rem; color: var(--texte-doux); cursor: pointer; }
+.bascule-affichage button + button { border-left: 1px solid var(--bord); }
+.bascule-affichage button:hover { color: var(--encre); background: var(--survol); }
+.bascule-affichage button.actif { color: var(--encre); background: var(--fond); font-weight: 600; }
+.liste-outils.affichage-vignettes { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+.affichage-vignettes .ligne-outil { min-width: 0; }
+.affichage-vignettes .ligne-outil > div { min-width: 0; }
+.affichage-vignettes .desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.liste-outils.affichage-liste { gap: 4px; }
+.affichage-liste .ligne-outil { padding-top: 7px; padding-bottom: 7px; align-items: center; gap: 12px; }
+.affichage-liste .ligne-outil > div { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; column-gap: 14px; }
+.affichage-liste .titre { margin-bottom: 0; flex: none; flex-wrap: nowrap; }
+.affichage-liste .desc { flex: 1 1 160px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .84rem; color: var(--texte-doux); }
+.affichage-liste .meta { margin-top: 0; flex: none; white-space: nowrap; }
+.affichage-liste .ligne-outil > div > .message { flex-basis: 100%; }
+.affichage-liste .cout-outil { display: none; }
+.affichage-liste .pastille { transform: scale(.8); margin: -4px 0; }

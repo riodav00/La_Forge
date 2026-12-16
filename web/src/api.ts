@@ -218,6 +218,16 @@ export interface ToolSummary {
   usage?: { tokens: number; costUsd: number | null; estimated: boolean; uses: number; saved: Measure | null };
   /** « Mes outils » : erreurs relevées sur la version actuelle ces 7 derniers jours. */
   errors?: number;
+  /** Catalogue et abonnements. */
+  subscribers?: number;
+  subscribed?: boolean;
+  hasDoc?: boolean | number;
+  mine?: boolean;
+  /** Abonnement : version vue à la dernière ouverture ; une plus récente est signalée. */
+  seenVersion?: number;
+  updated?: boolean;
+  /** Abonnement à un outil retiré du catalogue (plus d'accès). */
+  removed?: boolean;
 }
 
 // ------------------------------------------------------------------ Consommation de l'IA et économies

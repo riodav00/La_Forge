@@ -277,12 +277,25 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 - API : l'outil appelle `forge.call('connecteur.operation', …)` ; la passerelle du serveur (`connectors/gateway.ts`) interroge
   le service du catalogue (URL figée, entrées contrôlées, réponse filtrée, quotas, trace). Voir [CONNECTEURS.md](CONNECTEURS.md).
 
+## Partage, catalogue et abonnements (`catalog/subscriptions.ts`)
+
+- Trois visibilités : privé, partage nommé (personnes ou groupes : l'outil arrive directement dans « Mes outils ›
+  Partagés avec moi ») et **catalogue** (valeur `public` en base).
+- Un outil du catalogue est ouvrable par tous (on peut l'essayer, lire sa fiche et sa documentation), mais n'entre dans
+  « Mes outils › Mes abonnements » que pour ceux qui s'y abonnent : publier pour tout le monde n'encombre plus la liste
+  de chacun.
+- `tool_subscriptions.seen_version` : une nouvelle version est signalée à l'abonné (« Mis à jour », « voir les
+  nouveautés » de la documentation) jusqu'à ce qu'il ouvre la version actuelle.
+- Retrait du catalogue (le concepteur repasse l'outil en privé ou en partage nommé, ou un administrateur le retire,
+  tracé `tool.catalog.withdraw`) : les abonnés perdent l'accès ; l'abonnement reste listé « Retiré du catalogue » jusqu'à
+  ce qu'ils le retirent.
+
 ## Modèle de données (SQLite)
 
 `users` (dont `skin`, l'apparence choisie), `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256, documentation validée), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256, documentation validée), `tool_shares`, `tool_subscriptions` (abonnements au catalogue), `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Apparence de l'interface (skins)

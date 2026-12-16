@@ -10,7 +10,7 @@ import type { HostConfig, ToolContext } from '../forgeHost.ts';
 import { addError, ToolProblemsPanel, type ReportedError } from '../toolErrors.tsx';
 import { JournalStore, SessionJournal } from '../journal.tsx';
 import { ToolDocPanel } from '../documentation.tsx';
-import { IconAlert, IconBook, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
+import { IconAlert, IconBook, IconCheck, IconPlus, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
 
 interface ToolDetail {
   id: string;
@@ -27,6 +27,10 @@ interface ToolDetail {
   duplicated_from: string | null;
   canEdit: boolean;
   usable: boolean;
+  owner_id: number;
+  /** Catalogue : l'outil y est publié ; abonnement de l'utilisateur (version vue à sa dernière ouverture). */
+  inCatalog: boolean;
+  subscription: { seenVersion: number } | null;
   shareUsers: number[];
   shareGroups: number[];
   last_check?: CheckReport | null;
@@ -73,6 +77,7 @@ export function ToolPage() {
   const zone = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number>(600);
   const [fixing, setFixing] = useState(false);
+  const [newsSeen, setNewsSeen] = useState(false);
   // Erreurs survenues pendant cette visite (surveillance de l'outil) : le volet « Problèmes » s'ouvre à la première.
   const [live, setLive] = useState<ReportedError[]>([]);
   const problemsShown = useRef(false);
@@ -96,6 +101,7 @@ export function ToolPage() {
     setCode(null);
     setSharing(false);
     setLive([]);
+    setNewsSeen(false);
     journal.clear();
     problemsShown.current = false;
   }, [id]);
@@ -215,6 +221,12 @@ export function ToolPage() {
         {!fullscreen && <Link to="/" title="Retour au catalogue"><IconArrowLeft /></Link>}
         <strong className="nom">{tool.name}</strong>
         {tool.status !== 'published' && <span className={`badge ${tool.status}`}>{STATUS_LABEL[tool.status]}</span>}
+        {tool.subscription && tool.subscription.seenVersion < tool.current_version && !newsSeen && (
+          <span className="badge warning">
+            Nouvelle version {tool.current_version} ·{' '}
+            <button className="btn lien" onClick={() => { setNewsSeen(true); setPanel('documentation'); }}>voir les nouveautés</button>
+          </span>
+        )}
         {shownVersion !== tool.current_version && (
           <span className="badge warning">
             Version {shownVersion} affichée · <button className="btn lien" onClick={() => open()}>revenir à la version actuelle</button>
@@ -239,6 +251,15 @@ export function ToolPage() {
         {advanced && tool.usable && (
           <button className={`btn icone${panel === 'journal' ? ' actif' : ''}`} title="Journal de la séance (actions, demandes à la Forge, erreurs)" onClick={() => togglePanel('journal')}>
             <IconList />
+          </button>
+        )}
+        {tool.inCatalog && tool.owner_id !== user.id && (
+          <button
+            className={`btn petit ${tool.subscription ? 'secondaire' : ''}`}
+            title={tool.subscription ? 'Retirer cet outil de « Mes outils »' : 'Retrouver cet outil dans « Mes outils »'}
+            onClick={() => run(() => api(`/api/tools/${tool.id}/subscription`, { method: tool.subscription ? 'DELETE' : 'POST' }))}
+          >
+            {tool.subscription ? <><IconCheck /> Abonné</> : <><IconPlus /> S'abonner</>}
           </button>
         )}
         <button className={`btn icone${panel === 'documentation' ? ' actif' : ''}`} title="Documentation : utilisation et paramétrages" onClick={() => togglePanel('documentation')}><IconBook /></button>
