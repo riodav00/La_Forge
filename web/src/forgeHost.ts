@@ -203,7 +203,29 @@ function pickerId(scope: string, slot: string): string {
 
 // ------------------------------------------------------------------ Hôte
 
+/** Demande de l'outil à la Forge, pour le journal de la séance : nature, cible, résultat ; jamais les données. */
+export interface HostLogEntry {
+  type: string;
+  target: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+
+/** Cible lisible d'une demande (opération, espace, emplacement), sans aucune valeur transmise. */
+function logTarget(type: string, payload: unknown): string {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 80) : '');
+  if (type === 'call') return s(p.operation);
+  if (type.startsWith('data.')) return [s(p.store), s(p.id)].filter(Boolean).join(' / ');
+  if (type.startsWith('store.')) return [s(p.store), s(p.name)].filter(Boolean).join(' / ');
+  if (type === 'files' || type === 'save') return [s(p.slot), s(p.name)].filter(Boolean).join(' / ');
+  return '';
+}
+
 export class ForgeHost {
+  /** Journal de la séance (mode avancé) : appelé pour chaque demande de l'outil. */
+  log: ((e: HostLogEntry) => void) | null = null;
   readonly states = new Map<string, SlotState>();
   /** Services interrogés par l'outil, tels que décrits par le serveur (libellé, disponibilité). */
   operations: OperationInfo[] = [];
@@ -649,10 +671,16 @@ export class ForgeHost {
     const m = e.data as { forge?: unknown; id?: unknown; type?: unknown; payload?: unknown } | null;
     if (!m || m.forge !== 1 || typeof m.id !== 'number' || typeof m.type !== 'string') return;
     let reply: Record<string, unknown>;
+    const start = performance.now();
     try {
       reply = { ok: true, value: await this.handle(m.type, m.payload) };
     } catch (err) {
       reply = { ok: false, error: err instanceof HostError || err instanceof Error ? err.message : 'Opération impossible.' };
+    }
+    try {
+      this.log?.({ type: m.type, target: logTarget(m.type, m.payload), ok: reply.ok === true, ms: Math.round(performance.now() - start), error: reply.ok ? undefined : String(reply.error) });
+    } catch {
+      /* le journal ne doit jamais gêner l'outil */
     }
     // Origine opaque : seule la cible « * » est possible ; la fenêtre visée est celle de l'iframe vérifiée ci-dessus.
     frame.postMessage({ forge: 1, re: m.id, ...reply }, '*');

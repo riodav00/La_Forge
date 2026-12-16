@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, type CheckReport, type ConversationSession, type UserReport } from '../api.ts';
 import { History } from '../chat.tsx';
@@ -7,7 +7,9 @@ import { DetailedReport, ErrorMsg, formatDate, SimpleReport, Spinner, STATUS_LAB
 import { VisibilityPicker } from './SessionPage.tsx';
 import { ToolUsagePanel } from '../usage.tsx';
 import type { HostConfig, ToolContext } from '../forgeHost.ts';
-import { IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
+import { addError, ToolProblemsPanel, type ReportedError } from '../toolErrors.tsx';
+import { JournalStore, SessionJournal } from '../journal.tsx';
+import { IconAlert, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
 
 interface ToolDetail {
   id: string;
@@ -30,6 +32,8 @@ interface ToolDetail {
   /** Dernier rescan (règles actuelles) : prime sur le rapport de publication de la version. */
   lastCheck: { at: string; policyVersion: number; depsVersion: number; report: UserReport | null } | null;
   canFix: boolean;
+  /** Erreurs relevées sur la version actuelle (30 jours) : pour le concepteur seulement. */
+  errors?: { total: number; people: number };
   versions: {
     version: number;
     sha256: string;
@@ -50,7 +54,7 @@ interface ToolDetail {
   }[];
 }
 
-type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan';
+type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan' | 'problemes' | 'journal';
 
 export function ToolPage() {
   const { id } = useParams();
@@ -66,6 +70,20 @@ export function ToolPage() {
   const zone = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number>(600);
   const [fixing, setFixing] = useState(false);
+  // Erreurs survenues pendant cette visite (surveillance de l'outil) : le volet « Problèmes » s'ouvre à la première.
+  const [live, setLive] = useState<ReportedError[]>([]);
+  const problemsShown = useRef(false);
+  // Journal de la séance (mode avancé) : tenu même mode avancé désactivé, pour qu'il soit complet quand on l'active.
+  // Magasin à part : écrire dans le journal ne redessine pas la page (seul le journal affiché l'écoute).
+  const journal = useMemo(() => new JournalStore(), []);
+  useEffect(() => () => journal.dispose(), [journal]);
+  const onToolError = useCallback((e: ReportedError) => {
+    setLive((l) => addError(l, e));
+    if (!problemsShown.current) {
+      problemsShown.current = true;
+      setPanel('problemes');
+    }
+  }, []);
 
   // Changement d'outil (lien « dupliqué de ») : repartir d'une page vierge.
   useEffect(() => {
@@ -74,6 +92,9 @@ export function ToolPage() {
     setPanel(null);
     setCode(null);
     setSharing(false);
+    setLive([]);
+    journal.clear();
+    problemsShown.current = false;
   }, [id]);
 
   const load = useCallback(() => {
@@ -183,6 +204,7 @@ export function ToolPage() {
   const showDetail = advanced || user.role === 'admin';
   const shownVersion = frame?.version || tool.current_version;
   const togglePanel = (p: Panel) => setPanel(panel === p ? null : p);
+  const problems = live.length + (tool.errors?.total ?? 0);
 
   return (
     <div ref={zone} className={`espace-outil${fullscreen ? ' plein-ecran' : ''}`} style={fullscreen ? undefined : { height }}>
@@ -199,6 +221,21 @@ export function ToolPage() {
         {effective && (
           <button className="btn icone" title="Contrôles de sécurité et de qualité" onClick={() => togglePanel('controles')}>
             <span className={`feu ${effective.status}`} />
+          </button>
+        )}
+        {problems > 0 && (
+          <button
+            className={`btn icone bouton-problemes${panel === 'problemes' ? ' actif' : ''}`}
+            title={tool.canEdit ? 'Problèmes rencontrés pendant l’utilisation de l’outil' : 'L’outil a rencontré un problème'}
+            onClick={() => togglePanel('problemes')}
+          >
+            <IconAlert />
+            <span className="compteur-problemes">{problems > 99 ? '99+' : problems}</span>
+          </button>
+        )}
+        {advanced && tool.usable && (
+          <button className={`btn icone${panel === 'journal' ? ' actif' : ''}`} title="Journal de la séance (actions, demandes à la Forge, erreurs)" onClick={() => togglePanel('journal')}>
+            <IconList />
           </button>
         )}
         {tool.canEdit && (
@@ -218,7 +255,7 @@ export function ToolPage() {
         <div className="zone-cadre">
           {error && <div style={{ padding: '0 16px' }}><ErrorMsg error={error} /></div>}
           {frame ? (
-            <ToolFrame url={frame.url} title={tool.name} host={frame.host} />
+            <ToolFrame url={frame.url} title={tool.name} host={frame.host} report={{ toolId: tool.id, version: frame.version || tool.current_version }} onToolError={onToolError} onJournal={journal.push} />
           ) : tool.usable ? (
             <Spinner text="Ouverture de l'outil…" />
           ) : (
@@ -246,6 +283,8 @@ export function ToolPage() {
               <button className={panel === 'versions' ? 'actif' : ''} onClick={() => setPanel('versions')}>Versions</button>
               <button className={panel === 'bilan' ? 'actif' : ''} onClick={() => setPanel('bilan')}>Bilan</button>
               {tool.canEdit && <button className={panel === 'conversation' ? 'actif' : ''} onClick={() => setPanel('conversation')}>Conversation</button>}
+              {problems > 0 && <button className={panel === 'problemes' ? 'actif' : ''} onClick={() => setPanel('problemes')}>Problèmes</button>}
+              {advanced && tool.usable && <button className={panel === 'journal' ? 'actif' : ''} onClick={() => setPanel('journal')}>Journal</button>}
               <span className="espace" />
               <button title="Fermer (Échap)" aria-label="Fermer" onClick={() => setPanel(null)}><IconX /></button>
             </div>
@@ -347,6 +386,10 @@ export function ToolPage() {
             )}
 
             {panel === 'bilan' && <ToolUsagePanel toolId={tool.id} />}
+
+            {panel === 'journal' && advanced && <SessionJournal store={journal} title={tool.name} />}
+
+            {panel === 'problemes' && <ToolProblemsPanel toolId={tool.id} canEdit={tool.canEdit} live={live} onFix={(sid) => navigate(`/demande/${sid}`)} />}
 
             {panel === 'conversation' && <ConversationPanel toolId={tool.id} onModify={() => navigate(`/nouveau?base=${tool.id}&mode=version&carte=${tool.card_id}`)} />}
 

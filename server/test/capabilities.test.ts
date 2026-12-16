@@ -11,7 +11,10 @@ import { getDb, one, run } from '../src/core/db.ts';
 import { currentDependencies, sha256 } from '../src/core/dependencies.ts';
 import { currentPolicy, resolveRules } from '../src/core/policy.ts';
 import { loadSkillFromDisk } from '../src/core/skills.ts';
-import { forgeSdk } from '../src/core/sdk.ts';
+import { acceptedWatchVersion, forgeSdk, forgeWatch } from '../src/core/sdk.ts';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ROOT } from '../src/core/paths.ts';
 import { runHtmlChecks } from '../src/checks/index.ts';
 import { closeBrowser } from '../src/checks/runtime.ts';
 import { buildApp } from '../src/http/server.ts';
@@ -147,9 +150,24 @@ describe('contrôle caps.declared', () => {
   });
 
   it('SDK modifié après packaging : refusé', async () => {
-    const html = pack(doc(GOOD), CAPS).replace("'use strict';", "'use strict'; window.x = 1;");
+    const html = pack(doc(GOOD), CAPS).replace('var caps = { slots: []', 'window.x = 1; var caps = { slots: []');
     const r = caps(await check(html));
     expect(r.findings.map((f) => f.message).join(' | ')).toMatch(/SDK de la Forge modifié/);
+  });
+
+  it('surveillance des erreurs : insérée en tête de chaque outil, refusée si modifiée', async () => {
+    const plain = pack(doc(`document.title = 'ok';`));
+    expect(plain.indexOf('data-forge-watch')).toBeGreaterThan(-1);
+    expect(plain.indexOf('data-forge-watch')).toBeLessThan(plain.indexOf("document.title = 'ok'"));
+    expect(caps(await check(plain)).verdict).toBe('pass');
+    // Une version précédente de la surveillance reste acceptée (outils publiés avant sa mise à jour).
+    const v1 = readFileSync(resolve(ROOT, 'server', 'src', 'sdk', 'forge-watch-1.js'), 'utf8').replace(/\r\n?/g, '\n');
+    const current = forgeWatch().content;
+    expect(v1).not.toBe(current);
+    expect(acceptedWatchVersion(sha256(v1))).toBe(1);
+    expect(caps(await check(plain.replace(current, () => v1))).verdict).toBe('pass');
+    const tampered = plain.replace('var MAX = 20;', 'var MAX = 20; window.y = 1;');
+    expect(caps(await check(tampered)).findings.map((f) => f.message).join(' | ')).toMatch(/Surveillance des erreurs de la Forge modifiée/);
   });
 
   it('appel au SDK sans capacité déclarée : refusé ; un objet « forge » propre à l\'outil reste permis', async () => {

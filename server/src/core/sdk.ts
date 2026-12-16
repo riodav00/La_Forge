@@ -24,6 +24,32 @@ export function forgeSdk(): { content: string; sha256: string } {
   return cached;
 }
 
+/**
+ * Surveillance des erreurs (server/src/sdk/forge-watch.js) : insérée en tête de chaque outil, quelles que soient ses
+ * capacités. Elle observe les erreurs et les signale à la Forge ; vérifiée par empreinte, non analysée (postMessage).
+ */
+export const WATCH_ATTR = 'data-forge-watch';
+export const WATCH_VERSION = '2';
+
+let cachedWatch: { content: string; sha256: string } | undefined;
+
+export function forgeWatch(): { content: string; sha256: string } {
+  cachedWatch ??= readSdk('forge-watch.js');
+  return cachedWatch;
+}
+
+let previousWatch: Map<string, number> | undefined;
+
+/**
+ * Versions de la surveillance reconnues (empreinte → version) ; null : contenu modifié. Les versions précédentes
+ * (sdk/forge-watch-N.js, à conserver telles quelles) restent acceptées : les outils qui les embarquent passent le rescan.
+ */
+export function acceptedWatchVersion(hash: string): number | null {
+  if (hash === forgeWatch().sha256) return Number(WATCH_VERSION);
+  previousWatch ??= new Map([[readSdk('forge-watch-1.js').sha256, 1]]);
+  return previousWatch.get(hash) ?? null;
+}
+
 let previous: Map<string, number> | undefined;
 
 /** Version du SDK qui a introduit chaque capacité : un outil plus ancien qui la déclare doit être republié. */

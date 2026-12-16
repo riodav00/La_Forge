@@ -12,6 +12,7 @@ import { audit } from '../core/audit.ts';
 import type { User } from '../core/auth.ts';
 import { dataDir, getAppConfig } from '../core/config.ts';
 import { all, json, one, run, tx } from '../core/db.ts';
+import { diagnosticsFor } from '../core/toolErrors.ts';
 import { currentDependencies, findDependency, type DependenciesDoc } from '../core/dependencies.ts';
 import { currentPolicy, resolveRules, type PolicyDoc, type RuleSet } from '../core/policy.ts';
 import { currentSkill, type Skill } from '../core/skills.ts';
@@ -491,6 +492,7 @@ async function analyze(id: string): Promise<void> {
       mustPlan: answers.length > 0,
       baseToolSummary: baseToolSummary(s),
       lastMessage: pending?.text,
+      diagnostics: diagnosticsFor({ id, base_attempt_id: pending ? pending.baseAttempt : s.base_attempt_id, base_tool_id: s.base_tool_id }, 3000) || undefined,
     });
   let parsed: z.infer<typeof AnalyzeSchema>;
   resetLog(id);
@@ -707,6 +709,12 @@ export function confirmPlan(id: string, user: User): void {
   setStatus(id, 'generating', { progress: 'Fabrication de votre outil…' });
   audit(user.id, 'session.confirm', 'session', id);
   background(id, 'generate', () => generate(id));
+}
+
+/** Même code, aux espaces près. */
+function sameCode(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+  return norm(a) === norm(b);
 }
 
 function failureResult(ruleId: string, title: string, message: string, category: CheckResult['category'] = 'module'): CheckResult {
@@ -928,6 +936,8 @@ async function generate(id: string): Promise<void> {
     baseSource,
     allowedCapabilities: allowedCapabilities(skill),
     allowedOperations: allowedOperations(skill),
+    // Modification : erreurs relevées sur la version de départ, services en échec, échanges précédents.
+    diagnostics: baseSource ? diagnosticsFor(s) || undefined : undefined,
   };
 
   let provider: LlmProvider;
@@ -991,7 +1001,23 @@ async function generate(id: string): Promise<void> {
       results = [failureResult('module.format', 'Réponse exploitable', (e as Error).message)];
       endStep(id, 'failed', ["La réponse de l'IA n'était pas exploitable : nouvel essai."]);
     }
-    if (draft) {
+    // Modification demandée mais code rendu à l'identique : ce n'est pas une correction, on redemande.
+    const unchanged = Boolean(draft && baseSource && sameCode(draft.source, baseSource));
+    if (unchanged) {
+      results = [
+        {
+          ...failureResult(
+            'module.unchanged',
+            'Modification effectuée',
+            "Le code renvoyé est identique à la version de départ : la modification demandée n'a pas été faite. Applique-la réellement (relis le diagnostic s'il y en a un).",
+          ),
+          userMessage: "L'IA a renvoyé l'outil sans aucun changement : la modification n'a pas pu être faite.",
+        },
+      ];
+      startStep(id, 'Vérification que le code a bien changé', { group });
+      endStep(id, 'failed', ["L'IA a renvoyé le code sans aucun changement : nouvel essai."]);
+    }
+    if (draft && !unchanged) {
       startStep(id, "Assemblage de l'outil (bibliothèques autorisées, politique de sécurité)", { group });
       try {
         artifact = module.package(draft, { policy: policy.content, dependencies: deps.content, skill, toolName: plan.toolName });
@@ -1909,6 +1935,7 @@ export function deleteTool(toolId: string, user: User): void {
       run("UPDATE gen_sessions SET status = 'abandoned', progress = NULL, updated_at = datetime('now') WHERE id = ?", [p.id]);
     }
     run('DELETE FROM tool_shares WHERE tool_id = ?', [toolId]);
+    run('DELETE FROM tool_errors WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_contexts WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_versions WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tools WHERE id = ?', [toolId]);
@@ -2054,6 +2081,8 @@ export function sessionView(id: string, user: User, advanced: boolean, previewUr
     manifest: final?.manifest ? json.parse(final.manifest, null) : null,
     beforeAfter: final?.before_after ? json.parse<BeforeAfter | null>(final.before_after, null) : null,
     previewUrl: s.status === 'ready' && s.final_attempt_id ? previewUrl(s.final_attempt_id) : null,
+    // Version d'essai affichée : l'adresse ci-dessus change à chaque lecture (jeton daté), pas la version.
+    previewAttempt: s.status === 'ready' ? s.final_attempt_id : null,
   };
 }
 

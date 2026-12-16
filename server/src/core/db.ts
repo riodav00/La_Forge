@@ -253,6 +253,28 @@ CREATE TABLE IF NOT EXISTS tool_files (
   UNIQUE (tool_id, store_id, scope_user, name)
 );
 
+-- Erreurs survenues dans les outils (surveillance insérée par la plateforme, sdk/forge-watch.js) : message, ligne,
+-- dernière action de l'utilisateur ; jamais les valeurs saisies. Conservées 30 jours (core/toolErrors.ts).
+CREATE TABLE IF NOT EXISTS tool_errors (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_at TEXT NOT NULL DEFAULT (datetime('now')),
+  tool_id TEXT,                -- outil publié (NULL : essai pendant la création)
+  version INTEGER,
+  session_id TEXT,             -- essai : la demande en cours
+  attempt_id INTEGER,          -- essai : la version d'essai affichée
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,          -- error | rejection | console
+  message TEXT NOT NULL,
+  line INTEGER,
+  col INTEGER,
+  action TEXT,
+  fingerprint TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_tool_errors_tool ON tool_errors(tool_id, version, last_at);
+CREATE INDEX IF NOT EXISTS idx_tool_errors_session ON tool_errors(session_id, attempt_id);
+
 -- Appels aux connecteurs par la passerelle (ADR-001, phase 2) : quotas, statistiques, traçabilité.
 -- Jamais le contenu des requêtes ni des réponses : opération, résultat, durée, volume.
 CREATE TABLE IF NOT EXISTS connector_calls (

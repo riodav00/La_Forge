@@ -188,6 +188,8 @@ export interface SessionView {
   manifest: { dependencies: string[]; assertions: unknown[]; capabilities?: import('./forgeHost.ts').Capabilities } | null;
   beforeAfter: { before: TablePreview[]; after?: TablePreview; error?: string } | null;
   previewUrl: string | null;
+  /** Version d'essai affichée (l'adresse change à chaque lecture, pas elle). */
+  previewAttempt: number | null;
 }
 
 export interface ToolSummary {
@@ -205,6 +207,8 @@ export interface ToolSummary {
   owner_id: number;
   /** Coût de fabrication et bilan d'utilisation. */
   usage?: { tokens: number; costUsd: number | null; estimated: boolean; uses: number; saved: Measure | null };
+  /** « Mes outils » : erreurs relevées sur la version actuelle ces 7 derniers jours. */
+  errors?: number;
 }
 
 // ------------------------------------------------------------------ Consommation de l'IA et économies

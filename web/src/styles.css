@@ -1016,3 +1016,24 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .apercu-skin { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 8px 30px; gap: 5px; padding: 6px; height: 56px; border-radius: 6px; border: 1px solid var(--bord); margin-bottom: 6px; }
 .apercu-skin i { grid-column: 1 / -1; border-radius: 2px; }
 .apercu-skin b { border-radius: 3px; }
+
+/* Erreurs des outils (toolErrors.tsx) : bouton à compteur, volet « Problèmes », essai. */
+.bouton-problemes { position: relative; color: var(--orange); }
+.compteur-problemes { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--orange-vif); color: var(--sur-couleur); font-size: .68rem; font-weight: 600; line-height: 16px; text-align: center; }
+.badge.problemes { background: var(--orange-fond); color: var(--orange-texte); border-color: var(--orange-bord); }
+.problemes-outil ul { margin: 6px 0; padding-left: 20px; }
+.liste-problemes { list-style: none; padding: 0 !important; }
+.liste-problemes li { padding: 8px 0; border-bottom: 1px solid var(--bord); }
+.detail-technique { margin-top: 8px; font-size: .82rem; }
+.detail-technique summary { cursor: pointer; color: var(--texte-doux); }
+.detail-technique code { word-break: break-word; }
+.erreurs-essai { margin-top: 12px; }
+
+/* Journal de la séance (journal.tsx, mode avancé). */
+.journal-lignes { list-style: none; margin: 8px 0 0; padding: 0; font-size: .8rem; }
+.journal-lignes li { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--bord); align-items: baseline; }
+.journal-heure { color: var(--texte-doux); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.journal-type { min-width: 46px; color: var(--texte-doux); font-size: .72rem; text-transform: uppercase; letter-spacing: .03em; }
+.journal-texte { flex: 1; min-width: 0; word-break: break-word; }
+.journal-texte code { display: block; margin-top: 2px; font-size: .76rem; }
+.journal-error .journal-type, .journal-echec .journal-type, .journal-error .journal-texte, .journal-echec .journal-texte { color: var(--rouge); }

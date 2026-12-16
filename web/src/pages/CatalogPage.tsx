@@ -199,6 +199,7 @@ export function CatalogPage() {
                 <div className="titre">
                   <strong>{t.name}</strong> <span className={`badge ${t.status}`}>{STATUS_LABEL[t.status]}</span>{' '}
                   <span className="badge">{VISIBILITY_LABEL[t.visibility]}</span>
+                  {t.errors ? <span className="badge problemes" title="Problèmes rencontrés pendant l'utilisation ces 7 derniers jours : ouvrez l'outil pour les voir et tenter une correction">{t.errors} problème{t.errors > 1 ? 's' : ''}</span> : null}
                 </div>
                 <div className="desc">{t.description}</div>
                 <div className="meta">

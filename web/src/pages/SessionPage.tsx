@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, type ConversationSession, type SessionView } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { DataTable, DetailedReport, ErrorMsg, Feu, SimpleReport, Spinner, ToolFrame } from '../components.tsx';
+import { addError, TrialErrors, type ReportedError } from '../toolErrors.tsx';
+import { JournalCount, JournalStore, SessionJournal } from '../journal.tsx';
 import { Composer, History, Message, ProgressPanel, useScrollToBottom } from '../chat.tsx';
 import { BackgroundNotice } from '../activity.tsx';
 import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
@@ -146,7 +148,7 @@ export function SessionPage() {
                 <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
               </div>
             );
-          else if (isLast && m.kind === 'result' && s.status === 'ready') extra = <ReadyStep s={s} />;
+          else if (isLast && m.kind === 'result' && s.status === 'ready') extra = <ReadyStep s={s} onAskFix={(message) => act('message', { message })} />;
           else if (isLast && m.kind === 'error' && s.status === 'error' && m.data?.cause === 'budget')
             extra = (
               <div className="actions-bulle">
@@ -346,10 +348,25 @@ function Questions({ s, onSubmit }: { s: SessionView; onSubmit: (a: Record<strin
   );
 }
 
-function ReadyStep({ s }: { s: SessionView }) {
+function ReadyStep({ s, onAskFix }: { s: SessionView; onAskFix: (message: string) => void }) {
   const navigate = useNavigate();
-  const { user } = useApp();
+  const { user, advanced } = useApp();
   const [wide, setWide] = useState(false);
+  // Erreurs relevées par la surveillance pendant l'essai de cette version (remises à zéro à chaque nouvelle version).
+  const [trialErrors, setTrialErrors] = useState<ReportedError[]>([]);
+  // Journal de l'essai (mode avancé) : repart de zéro à chaque nouvelle version d'essai.
+  const journal = useMemo(() => new JournalStore(), []);
+  useEffect(() => () => journal.dispose(), [journal]);
+  useEffect(() => {
+    setTrialErrors([]);
+    journal.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.previewAttempt]);
+  // L'adresse de l'essai change à chaque relecture de la demande (jeton daté, par exemple en activant le mode
+  // avancé) : on garde la première pour une même version d'essai, sinon l'outil serait rechargé et son état perdu.
+  const shown = useRef<{ attempt: number | null; url: string | null }>({ attempt: null, url: null });
+  if (shown.current.attempt !== s.previewAttempt || !shown.current.url) shown.current = { attempt: s.previewAttempt, url: s.previewUrl };
+  const previewUrl = shown.current.url;
   // Essai agrandi : Échap le réduit (quand le focus est dans la page de la Forge, pas dans l'outil).
   useEffect(() => {
     if (!wide) return;
@@ -409,7 +426,7 @@ function ReadyStep({ s }: { s: SessionView }) {
         </details>
       )}
 
-      {s.previewUrl && (
+      {previewUrl && (
         // Agrandir ne change que la classe : l'iframe reste montée, l'outil garde son état (fichiers chargés, saisie).
         <div className={wide ? 'essai essai-large' : 'essai'}>
           <div className="essai-entete">
@@ -419,16 +436,26 @@ function ReadyStep({ s }: { s: SessionView }) {
             </button>
           </div>
           <ToolFrame
-            url={s.previewUrl}
+            url={previewUrl}
             title="Essai de l'outil"
             host={
               s.manifest?.capabilities
                 ? { capabilities: s.manifest.capabilities, capHash: JSON.stringify(s.manifest.capabilities), scope: `session:${s.id}`, userId: user.id, sessionId: s.id }
                 : undefined
             }
+            report={{ sessionId: s.id }}
+            onToolError={(e) => setTrialErrors((l) => addError(l, e))}
+            onJournal={journal.push}
           />
         </div>
       )}
+      {previewUrl && advanced && (
+        <details className="carte bloc-bulle">
+          <summary>Journal de l'essai (<JournalCount store={journal} />)</summary>
+          <SessionJournal store={journal} title={s.plan?.toolName ?? "Essai de l'outil"} />
+        </details>
+      )}
+      <TrialErrors errors={trialErrors} onAskFix={onAskFix} />
 
       <div className="carte bloc-bulle publication">
         {!publishing ? (

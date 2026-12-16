@@ -4,13 +4,14 @@
  * - insertion des bibliothèques autorisées (contenu vérifié par empreinte) dans des <script> inline ;
  * - capacités déclarées (core/capabilities.ts) : bloc JSON de déclaration + SDK de la Forge, insérés par la plateforme ;
  *   toute déclaration ou copie du SDK présente dans le code proposé est retirée ;
+ * - surveillance des erreurs (core/sdk.ts) insérée en tête de chaque outil, avant tout autre script ;
  * - calcul des empreintes de tous les scripts et injection d'une CSP stricte en tête de <head>.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { defaultTreeAdapter as ta, html as p5, parse, serialize } from 'parse5';
 import { readDependencyFile, sha256, type DependencyEntry } from '../core/dependencies.ts';
 import { CAPS_ATTR, capabilitiesTag, isEmpty, type Capabilities } from '../core/capabilities.ts';
-import { forgeSdk, SDK_ATTR, SDK_VERSION } from '../core/sdk.ts';
+import { forgeSdk, forgeWatch, SDK_ATTR, SDK_VERSION, WATCH_ATTR, WATCH_VERSION } from '../core/sdk.ts';
 import type { PolicyDoc } from '../core/policy.ts';
 import { buildMetaCsp } from '../checks/csp.ts';
 
@@ -23,7 +24,7 @@ function findChild(node: any, tag: string): any {
 /** Retire, où qu'ils soient, les éléments réservés à la plateforme (déclaration de capacités, SDK). */
 function removeReserved(node: any) {
   for (const ch of [...(node.childNodes ?? [])]) {
-    if (ch.tagName === 'script' && ch.attrs?.some((a: any) => a.name === CAPS_ATTR || a.name === SDK_ATTR)) ta.detachNode(ch);
+    if (ch.tagName === 'script' && ch.attrs?.some((a: any) => a.name === CAPS_ATTR || a.name === SDK_ATTR || a.name === WATCH_ATTR)) ta.detachNode(ch);
     else removeReserved(ch);
   }
   if (node.content) removeReserved(node.content);
@@ -71,6 +72,15 @@ export function packageHtml(source: string, deps: DependencyEntry[], policy: Pol
       else ta.appendChild(head, el);
     }
   }
+  // Surveillance des erreurs : premier script du document, pour voir aussi les erreurs des scripts suivants.
+  const watch = forgeWatch();
+  const watcher = ta.createElement('script', p5.NS.HTML, [
+    { name: WATCH_ATTR, value: WATCH_VERSION },
+    { name: 'data-forge-sha256', value: watch.sha256 },
+  ]);
+  ta.insertText(watcher, watch.content);
+  if (head.childNodes[0]) ta.insertBefore(head, watcher, head.childNodes[0]);
+  else ta.appendChild(head, watcher);
   const charset = ta.createElement('meta', p5.NS.HTML, [{ name: 'charset', value: 'utf-8' }]);
   if (head.childNodes[0]) ta.insertBefore(head, charset, head.childNodes[0]);
   else ta.appendChild(head, charset);

@@ -10,7 +10,7 @@ import { extractCapabilities, forbiddenCapabilities, isEmpty, type CapabilityKin
 import { connectorProblems } from '../core/connectors.ts';
 import { sha256 } from '../core/dependencies.ts';
 import type { ResolvedRule, RuleSet } from '../core/policy.ts';
-import { acceptedSdkVersion, SDK_MIN_VERSION } from '../core/sdk.ts';
+import { acceptedSdkVersion, acceptedWatchVersion, SDK_MIN_VERSION } from '../core/sdk.ts';
 import type { HtmlFacts } from './static.ts';
 import type { CheckResult, Finding } from './types.ts';
 
@@ -51,6 +51,10 @@ export function capabilityCheck(
   if (forbidden) findings.push({ message: forbidden });
   if (caps.connectors.length) for (const message of connectorProblems(caps, allowedOps)) findings.push({ message });
 
+  // Surveillance des erreurs : facultative (les outils plus anciens ne l'ont pas), mais jamais modifiée ni doublée.
+  if (facts.watchScripts.length > 1) findings.push({ message: 'Surveillance des erreurs de la Forge présente plusieurs fois' });
+  for (const w of facts.watchScripts)
+    if (acceptedWatchVersion(sha256(w.content)) === null) findings.push({ message: 'Surveillance des erreurs de la Forge modifiée (empreinte différente)', location: w.line ? `ligne ${w.line}` : undefined });
   if (facts.sdkScripts.length > 1) findings.push({ message: 'SDK de la Forge présent plusieurs fois' });
   for (const s of facts.sdkScripts) {
     const version = acceptedSdkVersion(sha256(s.content));

@@ -174,6 +174,44 @@ habituel de modification. Pendant la validation de l'analyse, un message la corr
   modifier ; la session retrouve son état (outil prêt, reformulation à confirmer…). Une demande d'adaptation qui
   n'était qu'une question reste ouverte (« answered ») : le message suivant devient la demande.
 - Modification : le message complète la demande et la fabrication repart du code en cours, comme avant.
+- Toute modification reçoit un **diagnostic** (`core/toolErrors.ts`, `diagnosticsFor`), délimité comme données dans
+  l'analyse et dans la génération. Il contient trois choses :
+  - les erreurs relevées sur la version de départ, avec la ligne de code en cause, retrouvée dans l'artefact ;
+  - les appels aux connecteurs en échec : opération, code HTTP et message, jamais les réponses ;
+  - les derniers échanges de la conversation.
+- Si l'IA renvoie un code identique à la version de départ, la règle bloquante `module.unchanged` déclenche une
+  nouvelle tentative.
+
+## Erreurs des outils (`sdk/forge-watch.js`, `core/toolErrors.ts`)
+
+- **Surveillance.** Le packaging insère la surveillance en tête de chaque outil, avant tout autre script et quelles que
+  soient ses capacités. Elle est vérifiée par empreinte comme le SDK (`caps.declared`) : modifiée ou doublée, elle est
+  refusée ; absente, elle est tolérée, car les outils publiés avant elle ne l'ont pas. Ils la reçoivent à leur prochaine version.
+- **Ce qu'elle relève.** Elle relève les exceptions, les promesses rejetées et `console.error`, avec la ligne et la
+  dernière action de l'utilisateur (« Clic sur « Calculer » »), jamais les valeurs saisies.
+- **Transmission.** Dans la Forge, chaque erreur est envoyée par `postMessage` à `ToolFrame`, qui vérifie la source et
+  l'origine `null` puis la transmet à l'API. Hors de la Forge (outil téléchargé), un bandeau propose de copier le détail.
+- **Enregistrement** (`tool_errors`). Les adresses e-mail et les longs numéros sont masqués. Une erreur répétée
+  incrémente un compteur au lieu d'ajouter une ligne. Le débit est limité à 30 signalements par heure, par personne et
+  par outil. Les erreurs sont conservées 30 jours, purgées au démarrage.
+- **Affichage.** `explainError` traduit l'erreur en cause probable, en langage courant. L'utilisateur voit le volet
+  « Problèmes » s'ouvrir. Le concepteur voit en plus le résumé de la version actuelle, un badge dans « Mes outils » et
+  « Tenter une correction » (`POST /api/tools/:id/fix-errors`), qui ouvre une nouvelle version avec une demande en
+  langage courant. Pendant l'essai d'une demande, « Demander la correction » envoie un message dans la conversation.
+- **Journal de la séance** (`web/src/journal.tsx`, mode avancé). C'est un onglet du volet de l'outil, et un bloc sous
+  l'essai d'une demande. Il est alimenté par deux sources :
+  - la surveillance : actions et erreurs ;
+  - le pont `ForgeHost`, qui note chaque demande de l'outil (nature, cible, durée, réussite ou échec, sans les données).
+
+  Rien n'est envoyé ni conservé : « Copier le journal » le met dans le presse-papiers.
+
+  Un outil peut enchaîner des centaines de demandes : un import de 350 tâches en fait 700. Pour que le journal ne
+  ralentisse rien :
+  - ses lignes vont dans un magasin à part (`JournalStore`), que seul le journal affiché écoute ;
+  - elles sont publiées par paquets, toutes les 250 ms ;
+  - les demandes identiques réussies qui se suivent sont regroupées en une ligne (« ×350, 7 ms en moyenne »).
+
+  Mesure sur cet import : environ 5,5 s avec ou sans journal, volet ouvert compris, contre 11,7 s avant ces corrections.
 
 ## Traitements en arrière-plan et brouillons
 
@@ -230,7 +268,7 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
 `users` (dont `skin`, l'apparence choisie), `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Apparence de l'interface (skins)

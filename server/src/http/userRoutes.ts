@@ -40,6 +40,7 @@ import { reportPdfContent } from '../pipeline/importReport.ts';
 import { COOKIE, isAdvanced, requireUser } from './common.ts';
 import { userGroups } from '../core/auth.ts';
 import { toolsUsage, toolUsage, userBudget, userDashboard } from '../usage/usage.ts';
+import { errorCounts, toolErrorSummary } from '../core/toolErrors.ts';
 import { getLiteLlmSettings, getUserKey, listModels, modelCapabilities, setUserModel, userLlmInfo } from '../llm/litellm.ts';
 
 const previewUrl = (attemptId: number) => `${toolsOriginUrl()}/p/${signToken({ k: 'attempt', aid: attemptId }, 3600)}`;
@@ -326,9 +327,11 @@ export function userRoutes(app: FastifyInstance) {
     else throw new UserError('Portée inconnue');
     // Coût de fabrication et économies de chaque outil (affichés dans le catalogue).
     const usage = toolsUsage((rows as { id: string }[]).map((r) => r.id));
+    // Erreurs récentes (7 jours) de la version actuelle : signalées au concepteur dans « Mes outils ».
+    const errors = scope === 'mine' ? errorCounts((rows as { id: string; current_version: number }[]).map((r) => ({ id: r.id, version: r.current_version }))) : new Map<string, number>();
     return (rows as { id: string }[]).map((r) => {
       const u = usage.get(r.id)!;
-      return { ...r, usage: { tokens: u.creation.tokens, costUsd: u.creation.costUsd, estimated: u.creation.estimated, uses: u.uses, saved: u.saved } };
+      return { ...r, errors: errors.get(r.id) ?? 0, usage: { tokens: u.creation.tokens, costUsd: u.creation.costUsd, estimated: u.creation.estimated, uses: u.uses, saved: u.saved } };
     });
   });
 
@@ -354,6 +357,8 @@ export function userRoutes(app: FastifyInstance) {
       canFix: canEdit(tool, user) && tool.status !== 'revoked' && fixRequest(lastCheck) !== null && lastCheck!.status === 'red',
       owner: owner?.display_name,
       canEdit: canEdit(tool, user),
+      // Erreurs relevées sur la version actuelle (30 jours) : pour le concepteur seulement.
+      errors: canEdit(tool, user) ? (({ total, people }) => ({ total, people }))(toolErrorSummary(tool.id, tool.current_version)) : undefined,
       usable: isUsable(tool),
       shareUsers: shares.filter((s) => s.user_id).map((s) => s.user_id),
       shareGroups: shares.filter((s) => s.group_id).map((s) => s.group_id),

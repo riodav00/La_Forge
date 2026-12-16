@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CheckReport, Light, TablePreview, UserReport } from './api.ts';
 import { ForgeHost, frameSandbox, type HostConfig, type ToolDialog } from './forgeHost.ts';
 import { ToolSidePanel } from './toolPanel.tsx';
+import { hostEntry, type JournalInput } from './journal.tsx';
+import { parseWatchAction, parseWatchMessage, reportToolError, type ErrorTarget, type ReportedError } from './toolErrors.tsx';
 
 export const STATUS_LABEL: Record<string, string> = {
   published: 'Publié',
@@ -153,8 +155,45 @@ export function formatDate(s: string | null | undefined): string {
  * pour un outil qui déclare l'impression). S'il déclare des capacités (dossiers, réglages, messages…), l'hôte de la Forge
  * les sert, avec un panneau au-dessus de l'outil ; ses messages et questions s'affichent dans une fenêtre de la Forge.
  */
-export function ToolFrame({ url, title, host }: { url: string; title: string; host?: HostConfig }) {
+export function ToolFrame({
+  url,
+  title,
+  host,
+  report,
+  onToolError,
+  onJournal,
+}: {
+  url: string;
+  title: string;
+  host?: HostConfig;
+  /** Où signaler les erreurs relevées par la surveillance de l'outil (outil publié ou essai). */
+  report?: ErrorTarget;
+  onToolError?: (e: ReportedError) => void;
+  /** Journal de la séance (mode avancé) : actions, demandes à la Forge, erreurs ; rien n'est conservé. */
+  onJournal?: (e: JournalInput) => void;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
+  // Surveillance des erreurs (insérée par la Forge dans chaque outil) : écoutée pour tout outil, avec ou sans capacités.
+  const onErrorRef = useRef(onToolError);
+  onErrorRef.current = onToolError;
+  const onJournalRef = useRef(onJournal);
+  onJournalRef.current = onJournal;
+  const reportKey = report ? JSON.stringify(report) : '';
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.origin !== 'null') return;
+      const action = parseWatchAction(e.data);
+      if (action) onJournalRef.current?.({ kind: 'action', text: action });
+      const err = parseWatchMessage(e.data);
+      if (!err) return;
+      const kind = err.kind === 'rejection' ? 'Promesse rejetée' : err.kind === 'console' ? 'console.error' : 'Exception';
+      onJournalRef.current?.({ kind: 'error', text: `${kind}${err.line ? ` (ligne ${err.line})` : ''}`, detail: err.message });
+      if (report) void reportToolError(report, err).then((r) => onErrorRef.current?.(r));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reportKey]);
   const [, setTick] = useState(0);
   const caps = host?.capabilities;
   const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length));
@@ -162,12 +201,25 @@ export function ToolFrame({ url, title, host }: { url: string; title: string; ho
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
   useEffect(() => {
+    if (forgeHost) forgeHost.log = (e) => onJournalRef.current?.(hostEntry(e));
     forgeHost?.attach(frame.current);
     return () => forgeHost?.dispose();
   }, [forgeHost]);
   // Rechargement de l'outil après une modification de ses données depuis le panneau (il relit ses espaces au démarrage).
   const [reload, setReload] = useState(0);
-  const iframe = <iframe key={reload} ref={frame} className="cadre-outil" src={url} title={title} sandbox={frameSandbox(caps)} referrerPolicy="no-referrer" allow="" />;
+  const iframe = (
+    <iframe
+      key={reload}
+      ref={frame}
+      className="cadre-outil"
+      src={url}
+      title={title}
+      sandbox={frameSandbox(caps)}
+      referrerPolicy="no-referrer"
+      allow=""
+      onLoad={() => onJournalRef.current?.({ kind: 'info', text: 'Outil chargé' })}
+    />
+  );
   useEffect(() => {
     if (reload) forgeHost?.attach(frame.current);
   }, [reload, forgeHost]);

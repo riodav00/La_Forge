@@ -38,6 +38,8 @@ export interface HtmlFacts {
   depScripts: DepScript[];
   /** SDK des capacités embarqué par la plateforme (contenu, pour vérification d'empreinte). */
   sdkScripts: DepScript[];
+  /** Surveillance des erreurs insérée par la plateforme (vérifiée par empreinte). */
+  watchScripts: DepScript[];
   forgeUses: ForgeUse[];
   /** Chemins de membres référencés (ex. XLSX.writeFile, window.__forge). */
   memberPaths: Set<string>;
@@ -95,6 +97,7 @@ export function staticAnalysis(html: string, rules: RuleSet): { results: CheckRe
     elements: [],
     depScripts: [],
     sdkScripts: [],
+    watchScripts: [],
     forgeUses: [],
     memberPaths: new Set(),
     assignedPaths: new Set(),
@@ -176,6 +179,12 @@ function visitElement(node: any, c: Collector, facts: HtmlFacts, cuts: [number, 
     if (attrs.src !== undefined) c.add('html.external-script', `Script chargé depuis « ${attrs.src} »`, where);
     if (attrs['data-forge-dep'] !== undefined) {
       facts.depScripts.push({ attr: attrs['data-forge-dep'], declaredSha: attrs['data-forge-sha256'], content: text, line: node.sourceCodeLocation?.startLine });
+      const tl = node.childNodes?.[0]?.sourceCodeLocation;
+      if (tl) cuts.push([tl.startOffset, tl.endOffset]);
+      return;
+    }
+    if (attrs['data-forge-watch'] !== undefined) {
+      facts.watchScripts.push({ attr: attrs['data-forge-watch'], declaredSha: attrs['data-forge-sha256'], content: text, line: node.sourceCodeLocation?.startLine });
       const tl = node.childNodes?.[0]?.sourceCodeLocation;
       if (tl) cuts.push([tl.startOffset, tl.endOffset]);
       return;

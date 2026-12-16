@@ -30,6 +30,13 @@
   et les fichiers d'exemple ne sont plus disponibles au moment du rescan.
 - Un outil archivé puis mis en quarantaine revient « publié » (et non « archivé ») lorsqu'il est rétabli.
 - Pas de signature cryptographique des artefacts (seulement l'empreinte sha256 tracée).
+- **Erreurs des outils.**
+  - La surveillance ne voit que ce qui lève une erreur. Un résultat faux mais sans erreur (bouton sans effet, calcul
+    erroné) n'est pas détecté : l'utilisateur doit le décrire dans la conversation.
+  - Les outils publiés avant elle ne l'ont qu'à leur prochaine version.
+  - La traduction en langage courant repose sur des motifs : elle donne une cause probable, pas un diagnostic certain.
+  - Un outil peut lui-même envoyer de faux signalements. Le débit est limité et le contenu masqué, mais il n'est pas
+    authentifié.
 
 ## LLM
 - Une seule passe de questions par demande (3 au maximum). L'utilisateur peut ensuite corriger le plan, poser une question

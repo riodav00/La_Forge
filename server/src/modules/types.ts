@@ -73,6 +73,11 @@ export interface GenerationContext {
   allowedCapabilities?: CapabilityKind[];
   /** Opérations du catalogue des connecteurs permises à ce skill (« connecteur.operation »). */
   allowedOperations?: string[];
+  /**
+   * Diagnostic technique relevé par la Forge (core/toolErrors.ts), déjà délimité comme DONNÉES : erreurs de la version
+   * à modifier avec la ligne en cause, appels aux services en échec, échanges précédents de la conversation.
+   */
+  diagnostics?: string;
 }
 
 export interface DraftManifest {

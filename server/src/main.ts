@@ -9,6 +9,7 @@ import { closeBrowser } from './checks/runtime.ts';
 import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
 import { recoverInterruptedAssistants } from './workflows/assistant.ts';
 import { cleanupToolStorage } from './storage/stores.ts';
+import { purgeToolErrors } from './core/toolErrors.ts';
 
 async function main() {
   getDb();
@@ -21,6 +22,7 @@ async function main() {
   const assisted = recoverInterruptedAssistants();
   if (assisted) console.log(`  ${assisted} traitement(s) de l'assistant des workflows interrompu(s) par l'arrêt du serveur.`);
   purgeRuns();
+  purgeToolErrors();
   const storage = cleanupToolStorage();
   if (storage.removed) console.log(`  Espaces de stockage : ${storage.removed} fichier(s) orphelin(s) supprimé(s).`);
   if (storage.missing) console.log(`  Espaces de stockage : ${storage.missing} fichier(s) manquant(s) sur disque (voir data/tool-storage).`);
