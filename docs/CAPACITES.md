@@ -1,4 +1,4 @@
-# Capacités des outils : dossiers choisis, réglages conservés, impression et messages
+# Capacités des outils : dossiers choisis, réglages conservés, espaces de stockage, impression et messages
 
 Mise en œuvre du niveau **N1** de l'ADR-001 (« Capacités étendues des outils de la forge »).
 
@@ -13,6 +13,7 @@ manifeste, des capacités facultatives :
 | `settings` | un objet JSON (64 Ko au plus) relu à chaque ouverture | **dans la Forge** (table `tool_contexts`) : il suit l'utilisateur sur tous ses postes |
 | `print` | l'impression du navigateur (`window.print()`, papier ou PDF) | rien n'est conservé |
 | `dialogs` | des messages et questions (`forge.notify`, `forge.confirm`) affichés **par la Forge**, au nom de l'outil | rien n'est conservé |
+| `storage` (`stores`) | des **espaces de stockage** : données JSON (`forge.data`) ou fichiers (`forge.store`), personnels ou communs | **dans la Forge**, chiffrés (voir [Espaces de stockage](#espaces-de-stockage)) |
 
 ### Impression et messages
 
@@ -41,8 +42,11 @@ La plupart des outils n'en ont pas besoin. Dans ce cas, rien ne change : ni déc
 
 ## Parcours de l'utilisateur
 
-1. Il ouvre un outil qui déclare un dossier. Au-dessus de l'outil, le panneau **« Accès de cet outil »** liste chaque emplacement
-   avec son libellé (« Dossier des factures à traiter », lecture).
+1. Il ouvre un outil qui déclare un dossier. À droite de l'outil, le panneau **« Accès et données »** liste chaque emplacement
+   avec son libellé (« Dossier des factures à traiter », lecture). Le panneau se replie en une fine barre pour laisser
+   la place à l'outil ; il s'ouvre de lui-même tant qu'un réglage attend l'utilisateur (dossier à choisir ou à
+   autoriser, connexion à un service, espace commun à remplir, accès modifiés par une nouvelle version), et la barre
+   repliée affiche le nombre de réglages en attente. Ouvert ou replié : mémorisé par outil sur le poste.
 2. Il clique sur **Choisir le dossier** (ou directement sur le bouton de l'outil). Le sélecteur de Chrome ou d'Edge s'ouvre.
    Chrome affiche sa propre demande d'autorisation.
 3. À l'ouverture suivante sur **ce poste**, le dossier est retrouvé. Chrome peut redemander l'autorisation : un clic sur **Autoriser** suffit.
@@ -96,6 +100,52 @@ Interface (origine de la Forge)                 iframe sandbox (origine opaque, 
 - **Nouvelle version d'un outil** : l'empreinte des capacités fait partie de la clé des dossiers mémorisés. Si une version demande
   des accès différents, les dossiers reliés sont oubliés et l'utilisateur les choisit à nouveau.
 
+## Espaces de stockage
+
+Un outil peut conserver des données dans la Forge, dans des **espaces** qu'il déclare (6 au plus) :
+
+```json
+"stores": [
+  { "id": "parametrage", "type": "data",  "scope": "shared", "edit": "owner", "label": "Paramétrage", "required": true },
+  { "id": "documentation", "type": "files", "scope": "shared", "label": "Documentation", "accept": [".pdf"] },
+  { "id": "clients", "type": "data", "scope": "user", "label": "Mes clients", "personal": true }
+]
+```
+
+| Champ | Sens |
+|---|---|
+| `type` | `data` : éléments JSON (un objet par élément, 256 Ko au plus) ; `files` : fichiers (types limités par `accept`, parmi les extensions permises en écriture) |
+| `scope` | `user` : chaque utilisateur a son propre espace ; `shared` : un seul espace pour tous les utilisateurs de l'outil |
+| `edit` | espaces communs : `owner` (défaut, seul le concepteur de l'outil le modifie, les autres le lisent) ou `users` (tous le modifient) |
+| `required` | l'espace doit être rempli avant usage : le panneau le signale (« À remplir ») |
+| `personal` | contient des données personnelles : badge dans le panneau |
+
+**Stockage.** Éléments : table `tool_records`, chaque élément chiffré (AES-256-GCM, clé dérivée de `FORGE_SECRET`) avec un
+numéro de version. Fichiers : sur disque sous `data/tool-files/<outil>/`, chiffrés avec une clé propre à chaque fichier
+(elle-même chiffrée en base, table `tool_files`), empreinte SHA-256 vérifiée à la lecture. Écriture concurrente : la version
+lue est renvoyée, un écart est refusé (409) au lieu d'écraser. Quotas réglables en console (par défaut : fichier 10 Mo,
+espace commun 50 Mo, espace personnel 20 Mo par outil, 10 000 éléments par espace). Les écritures dans un espace commun
+sont tracées (`tool.store.*`). Supprimer l'outil supprime ses espaces ; au démarrage, les fichiers orphelins sont effacés.
+
+**Panneau « Accès et données ».** Pour chaque espace : portée, occupation et quota. Le concepteur (ou tous, si `edit: users`)
+y dépose les fichiers d'un espace commun et saisit ses éléments (éditeur JSON) sans écran dédié dans l'outil ; chacun peut
+exporter ses données (JSON) et **Effacer mes données**. Après une modification depuis le panneau, l'outil est rechargé.
+
+**Essai pendant la création** : les espaces fonctionnent en mémoire et rien n'est conservé.
+**Outil téléchargé** : pas d'espaces (le SDK le signale à l'outil).
+**Workflows** : étapes « Lire un espace d'outil » et « Écrire dans un espace d'outil », avec les droits du propriétaire
+du workflow (voir [WORKFLOWS.md](WORKFLOWS.md)).
+
+| Route | Rôle |
+|---|---|
+| `GET /api/tools/:id/stores` | espaces, droits, occupation, « à remplir » |
+| `GET/POST /api/tools/:id/stores/:store/records`, `GET/PUT/DELETE …/records/:rid` | éléments (`where` JSON, `limit`, `offset` ; `expectedVersion`) |
+| `GET/POST /api/tools/:id/stores/:store/files`, `GET/DELETE …/files/:fid` | fichiers (dépôt multipart) |
+| `GET /api/tools/:id/stores/:store/export`, `DELETE /api/tools/:id/stores/:store` | export JSON, vider |
+
+Les droits sont relus côté serveur d'après la version servie de l'outil (`?version=`). Contrôle `caps.declared` :
+`forge.data('id')` et `forge.store('id')` exigent un identifiant écrit en toutes lettres, un espace déclaré, du bon type.
+
 ## API du SDK (pour le prompt et les relecteurs)
 
 ```js
@@ -107,10 +157,18 @@ const reglages = (await forge.settings.get()) || {};
 await forge.settings.set({ ...reglages, remise: 10 });
 await forge.notify('Fichier enregistré.');                   // "dialogs": true ; résolue à la fermeture du message
 const ok = await forge.confirm('Remplacer ?', { ok: 'Remplacer', cancel: 'Garder' }); // true / false
+const clients = forge.data('clients');                       // "stores" : espace de données
+const { items, total } = await clients.list({ where: { ville: 'Lyon' }, limit: 100 });
+const c = await clients.put({ nom: 'Durand' });              // { id, version } ; put({ ...item }) renvoie _version : refus si modifié entre-temps
+await clients.remove(c.id);
+const doc = forge.store('documentation');                    // espace de fichiers
+const liste = await doc.list();                              // [{ name, size, type, updatedAt }]
+const pdf = await doc.read('guide.pdf');                     // File
+await doc.write('export.csv', texte);                        // remplace le fichier du même nom
 ```
 
-SDK version 3 (`forge-sdk.js`). Les versions 1 (`forge-sdk-1.js`) et 2 (`forge-sdk-2.js`) restent acceptées par
-empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3).
+SDK version 4 (`forge-sdk.js`). Les versions 1 à 3 (`forge-sdk-1.js` … `forge-sdk-3.js`) restent acceptées par
+empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3, espaces 4).
 
 **Sans hôte**, le SDK se replie sur des mécanismes du navigateur. Cela couvre l'outil téléchargé, Firefox, Safari et l'exécution de test :
 
@@ -120,6 +178,7 @@ empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSIO
 | `save` | téléchargement |
 | `settings` | réglages en mémoire |
 | `notify`, `confirm` | fenêtres du navigateur (`alert`, `confirm`) : elles fonctionnent hors de la Forge |
+| `data`, `store` | aucun : la promesse est rejetée (« ouvrez l'outil dans la Forge ») |
 
 L'outil fonctionne donc partout.
 
@@ -127,12 +186,13 @@ L'outil fonctionne donc partout.
 
 | Niveau | Où | Effet |
 |---|---|---|
-| Plateforme | console « Accès des outils », sinon `config/app.yaml` → `capabilities.localFolders`, `capabilities.settings`, `settingsMaxKb` | Interrupteur général. Couper une capacité fait échouer `caps.declared` pour les outils qui l'utilisent : un **rescan** les met en quarantaine. |
+| Plateforme | console « Accès des outils », sinon `config/app.yaml` → `capabilities.localFolders`, `capabilities.settings`, `settingsMaxKb`, `storage` et ses quotas (`storageFileMaxMb`, `storageSharedMaxMb`, `storageUserMaxMb`, `storageMaxRecords`, `storageRecordMaxKb`) | Interrupteur général. Couper une capacité fait échouer `caps.declared` pour les outils qui l'utilisent : un **rescan** les met en quarantaine. |
 | Skill | console « Accès des outils », ou `capabilities: [local-folder, settings]` dans `skill.yaml` | Le LLM n'est informé du SDK que si le skill le permet. La clarification n'écarte plus « dossier » ou « mémoriser » pour ces skills. |
 | Outil | `"capabilities"` dans le manifeste produit par le LLM | Uniquement si la demande validée le justifie. |
 
 Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`, `html-redesign` (dossiers et réglages seulement, comme `html-import`).
-Impression et messages : les quatre mêmes skills (`print`, `dialogs`).
+Impression et messages : les quatre mêmes skills (`print`, `dialogs`). Espaces de stockage : `html-app-generic` dans le
+dépôt (`storage`), **coupés par défaut** au niveau de la plateforme.
 
 > Seules les capacités écrites dans la version courante du skill s'appliquent. Une version enregistrée en console avant
 > cette évolution n'a pas le champ `capabilities` : elle n'ouvre aucun accès. Il faut alors les ajouter en console, ou
@@ -140,7 +200,7 @@ Impression et messages : les quatre mêmes skills (`print`, `dialogs`).
 
 ## Console d'administration : onglet « Accès des outils »
 
-- **Interrupteurs généraux** : dossiers, réglages, taille maximale des réglages. Ils sont enregistrés en base et remplacent
+- **Interrupteurs généraux** : dossiers, réglages, taille maximale des réglages, espaces de stockage et leurs quotas. Ils sont enregistrés en base et remplacent
   `config/app.yaml`, auquel on peut revenir. Fermer un accès signale qu'il faut relancer le rescan pour mettre en
   quarantaine les outils publiés qui l'utilisent.
 - **Accès ouverts par skill** : une case par accès. Chaque changement crée une nouvelle version du skill.

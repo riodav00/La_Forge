@@ -147,6 +147,12 @@ export function SessionPage() {
               </div>
             );
           else if (isLast && m.kind === 'result' && s.status === 'ready') extra = <ReadyStep s={s} />;
+          else if (isLast && m.kind === 'error' && s.status === 'error' && m.data?.cause === 'budget')
+            extra = (
+              <div className="actions-bulle">
+                <Link className="btn secondaire" to="/tableau-de-bord">Voir ma consommation</Link>
+              </div>
+            );
           else if (isLast && m.kind === 'error' && s.status === 'error' && m.data?.retry === true && m.data?.phase)
             extra = (
               <div className="actions-bulle">
@@ -259,7 +265,12 @@ export function SessionPage() {
             corrige automatiquement (3 essais au maximum). Si c'est trop long ou si vous voulez préciser votre demande, arrêtez-le.
           </p>
         )}
-        {showDetail && s.errorDetail && ['failed', 'error'].includes(s.status) && <pre className="code">{s.errorDetail}</pre>}
+        {showDetail && s.errorDetail && ['failed', 'error'].includes(s.status) && (
+          <details className="carte">
+            <summary>Détail technique de l'erreur</summary>
+            <pre className="code">{s.errorDetail}</pre>
+          </details>
+        )}
 
         {(s.profiles.length > 0 || (showDetail && (s.reportDetail || s.code))) && (
           <div className="details-fil">

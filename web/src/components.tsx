@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CheckReport, Light, TablePreview, UserReport } from './api.ts';
-import { ForgeHost, foldersSupported, frameSandbox, type HostConfig, type SlotState, type ToolDialog } from './forgeHost.ts';
+import { ForgeHost, frameSandbox, type HostConfig, type ToolDialog } from './forgeHost.ts';
+import { ToolSidePanel } from './toolPanel.tsx';
 
 export const STATUS_LABEL: Record<string, string> = {
   published: 'Publié',
@@ -156,7 +157,7 @@ export function ToolFrame({ url, title, host }: { url: string; title: string; ho
   const frame = useRef<HTMLIFrameElement>(null);
   const [, setTick] = useState(0);
   const caps = host?.capabilities;
-  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs));
+  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length));
   const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}|${host.sessionId ?? ''}` : '';
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
@@ -164,13 +165,20 @@ export function ToolFrame({ url, title, host }: { url: string; title: string; ho
     forgeHost?.attach(frame.current);
     return () => forgeHost?.dispose();
   }, [forgeHost]);
-  const iframe = <iframe ref={frame} className="cadre-outil" src={url} title={title} sandbox={frameSandbox(caps)} referrerPolicy="no-referrer" allow="" />;
+  // Rechargement de l'outil après une modification de ses données depuis le panneau (il relit ses espaces au démarrage).
+  const [reload, setReload] = useState(0);
+  const iframe = <iframe key={reload} ref={frame} className="cadre-outil" src={url} title={title} sandbox={frameSandbox(caps)} referrerPolicy="no-referrer" allow="" />;
+  useEffect(() => {
+    if (reload) forgeHost?.attach(frame.current);
+  }, [reload, forgeHost]);
   if (!forgeHost || !host) return iframe;
   return (
     <div className="cadre-avec-acces">
-      <AccessPanel host={forgeHost} config={host} />
-      {iframe}
-      {forgeHost.dialog && <ToolDialogBox dialog={forgeHost.dialog} toolName={title} onAnswer={(v) => forgeHost.answer(v)} />}
+      <div className="cadre-et-dialogue">
+        {iframe}
+        {forgeHost.dialog && <ToolDialogBox dialog={forgeHost.dialog} toolName={title} onAnswer={(v) => forgeHost.answer(v)} />}
+      </div>
+      <ToolSidePanel host={forgeHost} config={host} onReloadTool={() => setReload((n) => n + 1)} />
     </div>
   );
 }
@@ -202,142 +210,6 @@ function ToolDialogBox({ dialog, toolName, onAnswer }: { dialog: ToolDialog; too
           {question && <button className="btn secondaire" onClick={() => onAnswer(false)}>{dialog.cancel}</button>}
         </div>
       </div>
-    </div>
-  );
-}
-
-const STATUS_TEXT: Record<SlotState['status'], string> = {
-  unsupported: 'Choix des fichiers à chaque utilisation',
-  none: 'Aucun dossier choisi',
-  prompt: 'accès à confirmer',
-  granted: 'prêt',
-};
-
-/** Panneau « Accès de cet outil » : dossiers reliés sur ce poste, réglages conservés par la Forge. */
-function AccessPanel({ host, config }: { host: ForgeHost; config: HostConfig }) {
-  const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-  const act = (fn: () => Promise<unknown>, done?: string) => async () => {
-    setError(null);
-    setInfo(null);
-    try {
-      await fn();
-      if (done) setInfo(done);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  const supported = foldersSupported();
-  return (
-    <div className="acces-outil" aria-label="Accès de cet outil">
-      <div className="acces-titre">
-        <strong>Accès de cet outil</strong>
-        <span className="aide">L'outil n'accède qu'à ce qui est listé ici ; vous choisissez vous-même les dossiers.</span>
-      </div>
-      {config.capabilitiesChanged && <div className="message attention">Cette version de l'outil demande des accès différents : choisissez à nouveau les dossiers.</div>}
-      {!supported && config.capabilities.slots.length > 0 && (
-        <div className="aide">Ce navigateur ne donne pas accès aux dossiers : l'outil vous demandera les fichiers à chaque fois. Chrome ou Edge permettent de mémoriser les dossiers.</div>
-      )}
-      {config.capabilities.slots.map((s) => {
-        const st = host.states.get(s.id) ?? { status: 'none' };
-        const remote = config.meta?.[s.id]?.folderName;
-        return (
-          <div className="acces-ligne" key={s.id}>
-            <span className={`badge ${s.access === 'read' ? 'info' : 'warning'}`}>{s.access === 'read' ? 'Lecture' : 'Enregistrement'}</span>
-            <span className="acces-libelle">{s.label}</span>
-            <span className={`acces-etat ${st.status}`}>
-              {st.folderName ? `« ${st.folderName} » — ${STATUS_TEXT[st.status]}` : STATUS_TEXT[st.status]}
-              {st.status === 'none' && remote && <span className="aide"> (sur un autre poste : « {remote} »)</span>}
-            </span>
-            {supported && (
-              <span className="acces-actions">
-                {st.status === 'prompt' && <button className="btn petit" onClick={act(() => host.authorize(s.id))}>Autoriser</button>}
-                <button className={`btn petit${st.status === 'none' ? '' : ' secondaire'}`} onClick={act(() => host.choose(s.id))}>
-                  {st.status === 'none' ? 'Choisir le dossier' : 'Changer'}
-                </button>
-                {st.status !== 'none' && <button className="btn petit lien" onClick={act(() => host.forget(s.id))}>Oublier</button>}
-              </span>
-            )}
-          </div>
-        );
-      })}
-      {(config.capabilities.connectors ?? []).map((ref) => {
-        const op = host.operations.find((o) => o.ref === ref);
-        return (
-          <div className="acces-ligne" key={ref}>
-            <span className="badge info">Service</span>
-            <span className="acces-libelle">{op ? `${op.label} — ${op.connector}` : ref}</span>
-            <span className={`acces-etat ${op && !op.available ? 'prompt' : 'granted'}`}>
-              {op && !op.available ? `indisponible : ${op.reason}` : 'interrogé par la Forge, en lecture'}
-              {op?.provider && <span className="aide"> · source : {op.provider}</span>}
-            </span>
-          </div>
-        );
-      })}
-      {host.userConnectors.map((id) => {
-        const c = host.connections.find((x) => x.connector === id);
-        const name = c?.name ?? host.operations.find((o) => o.connectorId === id)?.connector ?? id;
-        const needed = host.connectionNeeded.has(id) && !c?.connected;
-        return (
-          <div className={`acces-ligne${needed ? ' a-faire' : ''}`} key={`connexion-${id}`}>
-            <span className={`badge ${c?.connected ? 'info' : 'warning'}`}>Connexion</span>
-            <span className="acces-libelle">Votre compte « {name} »</span>
-            <span className={`acces-etat ${c?.connected ? 'granted' : 'prompt'}`}>
-              {!c ? 'vérification…' : c.connected ? `connecté${c.since ? ` depuis le ${formatDate(c.since)}` : ''} · utilisé par tous vos outils` : needed ? "connexion nécessaire pour que l'outil interroge ce service" : 'non connecté'}
-              {c && !c.available && <span className="aide"> · indisponible : {c.reason}</span>}
-            </span>
-            {c && (
-              <span className="acces-actions">
-                {c.connected ? (
-                  <button className="btn petit lien" onClick={act(() => host.disconnect(id), `Déconnecté de « ${name} » : vos outils ne peuvent plus l'interroger avec votre compte.`)}>
-                    Se déconnecter
-                  </button>
-                ) : (
-                  <button
-                    className="btn petit"
-                    disabled={!c.available}
-                    onClick={act(async () => {
-                      const problem = await host.connect(id);
-                      if (problem) throw new Error(problem);
-                    }, `Connecté à « ${name} ». Relancez l'action dans l'outil.`)}
-                  >
-                    Se connecter
-                  </button>
-                )}
-              </span>
-            )}
-          </div>
-        );
-      })}
-      {config.capabilities.print && (
-        <div className="acces-ligne">
-          <span className="badge info">Impression</span>
-          <span className="acces-libelle">L'outil peut ouvrir l'impression de votre navigateur (sur papier ou en PDF).</span>
-        </div>
-      )}
-      {config.capabilities.dialogs && (
-        <div className="acces-ligne">
-          <span className="badge info">Messages</span>
-          <span className="acces-libelle">Les messages et questions de l'outil s'affichent dans une fenêtre de la Forge, à son nom.</span>
-        </div>
-      )}
-      {config.capabilities.settings && (
-        <div className="acces-ligne">
-          <span className="badge info">Réglages</span>
-          <span className="acces-libelle">
-            {host.persistentSettings
-              ? "Vos réglages sont conservés par la Forge et vous suivent sur tous vos postes."
-              : "Essai : les réglages ne sont pas conservés."}
-          </span>
-          {host.persistentSettings && (
-            <span className="acces-actions">
-              <button className="btn petit lien" onClick={act(() => host.resetSettings(), 'Réglages effacés. Rouvrez l\'outil pour repartir de zéro.')}>Effacer mes réglages</button>
-            </span>
-          )}
-        </div>
-      )}
-      {error && <div className="message erreur">{error}</div>}
-      {info && <div className="message ok">{info}</div>}
     </div>
   );
 }

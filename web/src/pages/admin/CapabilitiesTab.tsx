@@ -3,12 +3,18 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
 
-type Kind = 'local-folder' | 'settings' | 'connector' | 'print' | 'dialogs';
+type Kind = 'local-folder' | 'settings' | 'connector' | 'print' | 'dialogs' | 'storage';
 interface Platform {
   localFolders: boolean;
   settings: boolean;
   settingsMaxKb: number;
   connectors: boolean;
+  storage: boolean;
+  storageFileMaxMb: number;
+  storageSharedMaxMb: number;
+  storageUserMaxMb: number;
+  storageMaxRecords: number;
+  storageRecordMaxKb: number;
   source: 'console' | 'app.yaml';
 }
 interface SkillCaps {
@@ -46,7 +52,17 @@ const KIND_LABEL: Record<Kind, string> = {
   connector: 'Connecteurs du catalogue',
   print: 'Impression (navigateur)',
   dialogs: 'Messages et questions affichés par la Forge',
+  storage: 'Espaces de stockage (données et fichiers)',
 };
+
+/** Quotas des espaces de stockage : libellé, unité, bornes. */
+const STORAGE_LIMITS: { key: 'storageFileMaxMb' | 'storageSharedMaxMb' | 'storageUserMaxMb' | 'storageMaxRecords' | 'storageRecordMaxKb'; label: string; min: number; max: number }[] = [
+  { key: 'storageFileMaxMb', label: 'Taille maximale d’un fichier (Mo)', min: 1, max: 100 },
+  { key: 'storageSharedMaxMb', label: 'Volume d’un espace commun (Mo)', min: 1, max: 10_000 },
+  { key: 'storageUserMaxMb', label: 'Volume d’un espace personnel, par outil (Mo)', min: 1, max: 10_000 },
+  { key: 'storageMaxRecords', label: 'Éléments par espace de données', min: 10, max: 1_000_000 },
+  { key: 'storageRecordMaxKb', label: 'Taille maximale d’un élément (Ko)', min: 1, max: 4096 },
+];
 
 /** Accès étendus des outils (ADR-001, niveau N1) : interrupteurs généraux, ouverture par skill, outils concernés. */
 export function CapabilitiesTab() {
@@ -59,7 +75,8 @@ export function CapabilitiesTab() {
   const load = useCallback(() => {
     api<Resp>('/api/admin/capabilities').then((d) => {
       setData(d);
-      setForm({ localFolders: d.platform.localFolders, settings: d.platform.settings, settingsMaxKb: d.platform.settingsMaxKb, connectors: d.platform.connectors });
+      const { source: _s, ...platform } = d.platform;
+      setForm(platform);
     }, (e) => setError(e.message));
   }, []);
   useEffect(load, [load]);
@@ -100,7 +117,7 @@ export function CapabilitiesTab() {
 
   if (!data || !form) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
   const p = data.platform;
-  const dirty = form.localFolders !== p.localFolders || form.settings !== p.settings || form.settingsMaxKb !== p.settingsMaxKb || form.connectors !== p.connectors;
+  const dirty = (Object.keys(form) as (keyof typeof form)[]).some((k) => form[k] !== p[k]);
 
   return (
     <div>
@@ -136,6 +153,20 @@ export function CapabilitiesTab() {
           <input type="checkbox" checked={form.connectors} onChange={(e) => setForm({ ...form, connectors: e.target.checked })} /> {KIND_LABEL.connector}
           <span className="aide"> — API interrogées par la Forge, en lecture (catalogue : onglet « Connecteurs »)</span>
         </label>
+        <label className="interrupteur">
+          <input type="checkbox" checked={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.checked })} /> {KIND_LABEL.storage}
+          <span className="aide"> — données (JSON) et fichiers conservés par la Forge, chiffrés, propres à chaque utilisateur ou communs à l’outil</span>
+        </label>
+        {form.storage && (
+          <div className="grille-quotas">
+            {STORAGE_LIMITS.map((l) => (
+              <label className="champ" key={l.key}>
+                {l.label}
+                <input type="number" min={l.min} max={l.max} value={form[l.key]} onChange={(e) => setForm({ ...form, [l.key]: Number(e.target.value) })} />
+              </label>
+            ))}
+          </div>
+        )}
         <label className="champ" style={{ maxWidth: 260 }}>
           Taille maximale des réglages (Ko)
           <input type="number" min={1} max={1024} value={form.settingsMaxKb} onChange={(e) => setForm({ ...form, settingsMaxKb: Number(e.target.value) })} />

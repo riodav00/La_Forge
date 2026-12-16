@@ -263,6 +263,32 @@ Un dossier relié à un workflow ne se supprime pas ; on le coupe.
 - **limites :** taille lue, taille écrite et nombre de fichiers listés (*Administration › Workflows*) ;
 - **simulation :** les lectures sont réelles. Les dépôts et les déplacements sont calculés, nom final compris, mais **rien n'est modifié** ; l'étape renvoie `simulated: true`.
 
+## Espaces des outils
+
+Un workflow peut lire et écrire dans les **espaces de stockage des outils** de la Forge (voir [CAPACITES.md](CAPACITES.md#espaces-de-stockage)),
+avec les droits de **son propriétaire** : ses propres données dans un espace personnel, les espaces communs en lecture,
+et en écriture seulement s'il est le concepteur de l'outil ou si l'espace est ouvert à tous (`edit: users`).
+
+```json
+{ "id": "clients", "type": "read_store", "tool": "<id outil>", "store": "clients", "read": "records", "where": { "ville": { "kind": "literal", "value": "Lyon" } } }
+{ "id": "doc", "type": "read_store", "tool": "<id outil>", "store": "documentation", "read": "file", "name": { "kind": "literal", "value": "tarifs.csv" }, "as": "csv" }
+{ "id": "maj", "type": "write_store", "tool": "<id outil>", "store": "clients", "write": "record", "record_id": { "kind": "ref", "path": "ligne.siren" }, "fields": { "statut": { "kind": "literal", "value": "à jour" } }, "value": { "kind": "ref", "path": "ligne" } }
+{ "id": "export", "type": "write_store", "tool": "<id outil>", "store": "exports", "write": "file", "name": { "kind": "literal", "value": "synthese.csv" }, "content": { "kind": "ref", "path": "steps.traitement" }, "as": "csv" }
+```
+
+| Lecture (`read`) | Résultat |
+| --- | --- |
+| `records` (espace de données) | `{ items, total }` : chaque élément avec son `id` et `_version`, `_updatedAt`, `_updatedBy` ; `where` (égalité) et `limit` facultatifs |
+| `file_list` (espace de fichiers) | liste de `{ name, size, type, updatedAt }` |
+| `file` | comme `read_file` (formats texte, JSON, CSV, Excel, PDF) |
+
+Écriture (`write`) : `record` ajoute ou **remplace** l'élément de même identifiant (champs un à un dans `fields`, et/ou
+un objet issu du workflow dans `value`) ; `file` dépose un fichier et **remplace** celui du même nom, comme dans l'outil.
+En simulation, les lectures sont réelles ; les écritures sont contrôlées (droits, type, nom) mais pas faites.
+L'interrupteur « Espaces de stockage » de la console s'applique aussi aux workflows. Les écritures passent par l'hôte
+(serveur), jamais par l'exécuteur isolé. Dans l'éditeur, cartes « Lire un espace d'outil » et « Écrire dans un espace
+d'outil » (groupe « Espaces des outils ») ; l'assistant IA reçoit la liste des espaces accessibles à l'agent.
+
 ## Vérification
 
 `workflows/verify.ts` relève des erreurs, qui bloquent l'exécution, et des avertissements. Elle contrôle :
@@ -276,14 +302,17 @@ Un dossier relié à un workflow ne se supprime pas ; on le coupe.
 - **les formats :** un fichier déposé sous un nom fixe a une extension conforme à son format, et un format qui lit un type précis (Excel, PDF) ne lit que lui. Une option sans effet pour le format choisi est signalée ;
 - **les traitements :** la ligne en cours n'est connue que dans les opérations ; un regroupement a des colonnes, et ses calculs ont la colonne qu'il leur faut ;
 - **les emplacements :** chaque emplacement utilisé est déclaré et ses droits suffisent pour l'étape (lire, déposer, déplacer hors de l'emplacement). Le nom d'un fichier déposé, s'il est fixe, a une extension permise ;
+- **les espaces d'outils :** l'outil existe et est utilisable, l'espace est déclaré par sa version courante et du bon type (données ou fichiers) ; les champs utiles sont renseignés (fichier à lire, élément ou fichier à écrire) ;
 - **les références :** chacune doit exister à cet endroit du plan. Une étape suivante, une entrée non déclarée ou l'élément d'une boucle utilisé hors de cette boucle sont refusés ;
 - **la cohérence :** conditions complètes ; les étapes placées après une étape `stop` sont signalées.
 
-La vérification renvoie aussi la **déclaration** du plan (les opérations appelées), ses **effets** (lecture seulement à ce stade) et un **résumé en français**. Ce résumé est produit sans IA pour rester fidèle à ce qui s'exécutera.
+La vérification renvoie aussi la **déclaration** du plan (les opérations appelées), ses **effets** (emplacements et espaces d'outils lus ou écrits : `espace:<outil>/<espace>`) et un **résumé en français**. Ce résumé est produit sans IA pour rester fidèle à ce qui s'exécutera.
 
 Un plan incomplet s'enregistre comme brouillon, mais il ne s'exécute pas.
 
 ## Erreurs : délais, nouvelles tentatives, « En cas d'erreur »
+
+**Choisir une opération dans la palette.** « Interroger un connecteur » déplie les connecteurs ouverts aux workflows, un groupe par connecteur titré « Fournisseur · Nom » (ex. « Google · Gmail »), chacun repliable. La petite zone de recherche filtre sur le fournisseur, le nom, les types de service de la fiche (`serviceTypes`) et le libellé des opérations, sans tenir compte des accents ni des majuscules : chaque mot tapé doit s'y retrouver. « Entreprise » montre l'Annuaire Entreprise ; « Mail » montre tous les connecteurs dont la fiche déclare ce type de service (Gmail, Outlook…). Les groupes trouvés s'ouvrent d'eux-mêmes ; Échap efface la recherche.
 
 **Délai et nouvelles tentatives d'un appel.** Chaque fiche de connecteur fixe un délai (`timeoutMs`) et des nouvelles tentatives (`retry: { attempts: 0..3, backoffMs }`, 1 tentative par défaut). La passerelle réessaie seulement une panne passagère : délai dépassé, réseau, HTTP 429 ou 5xx. Un refus (4xx) n'est jamais réessayé. L'attente double à chaque essai ; un `Retry-After` du service prime, dans la limite de 10 s. Chaque essai perdu est tracé dans `connector_calls` (« essai N, nouvel essai ») et compte dans les quotas. Une carte « connecteur » peut remplacer ces réglages : `timeout_s` (1 à 60) et `retries` (0 à 3).
 

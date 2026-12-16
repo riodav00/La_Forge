@@ -15,7 +15,7 @@
 import { randomBytes } from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { ConnectorSchema, compareConnectors, connectorRecord, oauthRedirectUri, type Connector } from '../core/connectors.ts';
+import { ConnectorDefinitionSchema, compareConnectors, connectorRecord, oauthRedirectUri, type Connector, type InputField } from '../core/connectors.ts';
 import { all, one, run } from '../core/db.ts';
 import { callLlm, providerForUser } from '../llm/gateway.ts';
 import { llmUserMessage } from '../llm/explain.ts';
@@ -240,6 +240,9 @@ des connecteurs tenu par la DSI. Tu aides l'administrateur à référencer une A
 Ce que la Forge sait faire (les autres fonctions ne sont PAS utilisables, signale-les comme telles) :
 - méthode GET uniquement (lecture) : pas de POST/PUT/PATCH/DELETE, pas de corps de requête, pas d'envoi de fichier ;
 - entrées passées dans l'adresse (paramètres de requête, ou variables du chemin « {nom} »), de type string, integer, number ou boolean ;
+  chaque variable du chemin est une entrée OBLIGATOIRE de même nom (minuscules, chiffres, « _ ») ; si la documentation
+  donne une valeur fixe ou spéciale pour un paramètre du chemin (valeur désignant l'utilisateur ou le compte connecté,
+  version d'API…), écris cette valeur directement dans le chemin au lieu d'en faire une entrée ;
 - réponses JSON uniquement (pas de CSV, XML, image, fichier binaire) ;
 - adresse de base en HTTPS ;
 - authentification : aucune, clé d'API (en-tête ou paramètre), jeton Bearer applicatif, OAuth 2.0 « Client Credentials »
@@ -532,6 +535,7 @@ const CATALOG_FORMAT = `Format d'un connecteur du catalogue (JSON) :
 {
   "id": "identifiant-en-minuscules",            // minuscules, chiffres, tirets ; 2 à 32 caractères
   "name": "Nom affiché", "description": "…", "provider": "Fournisseur (éditeur du service)",
+  "serviceTypes": ["Mail", "Messagerie"],        // 1 à 4 types de service en mots simples, pour retrouver le connecteur par ce qu'il fait
   "baseUrl": "https://…",                        // sans « / » final
   "apiVersion": "1.0.0", "docsUrl": "https://…",
   "auth": {"type":"none"} | {"type":"api-key","in":"header|query","name":"X-Api-Key","secret":"CONNECTOR_…"} | {"type":"bearer","secret":"CONNECTOR_…"}
@@ -590,7 +594,7 @@ ${documentationBlock(source, selected.map((o) => o.key))}`,
   };
 }
 
-const CONNECTOR_KEYS = ['id', 'name', 'description', 'provider', 'baseUrl', 'apiVersion', 'docsUrl', 'auth', 'skills', 'timeoutMs', 'maxResponseKb', 'limits', 'operations'];
+const CONNECTOR_KEYS = ['id', 'name', 'description', 'provider', 'serviceTypes', 'baseUrl', 'apiVersion', 'docsUrl', 'auth', 'skills', 'timeoutMs', 'maxResponseKb', 'limits', 'operations'];
 const OPERATION_KEYS = ['id', 'label', 'description', 'method', 'path', 'input', 'output', 'withFolderData', 'example'];
 const INPUT_KEYS = ['type', 'label', 'required', 'param', 'minLength', 'maxLength', 'pattern', 'enum', 'min', 'max'];
 const pick = (o: unknown, keys: string[]): Record<string, unknown> =>
@@ -610,7 +614,10 @@ export function normalizeProposal(raw: unknown, source: Source, selected: Invent
     op.id = sel.existingId ?? sel.id;
     const spec = source.spec?.operations.find((s) => s.key === sel.key);
     if (spec) return alignWithSpec(op, spec);
-    return { ...op, id: op.id, label: op.label ?? sel.label, method: 'GET', path: sel.path, effect: 'read' };
+    // Sans spécification : chemin de l'inventaire, ou celui de l'IA s'il n'en diffère que par une variable remplacée
+    // par une valeur fixe ; puis variables du chemin rapprochées des entrées.
+    const path = typeof op.path === 'string' && sameRoute(sel.path, op.path) ? op.path : sel.path;
+    return { ...op, id: op.id, label: op.label ?? sel.label, method: 'GET', ...alignPathVariables(path, op.input ?? {}), effect: 'read' };
   });
   const id = existing?.id ?? (typeof c.id === 'string' && CONNECTOR_ID.test(c.id) ? c.id : inventory.connector.id);
   const auth =
@@ -632,6 +639,33 @@ export function normalizeProposal(raw: unknown, source: Source, selected: Invent
     ...(existing?.skills ? { skills: existing.skills } : {}),
     operations: uniqueIds(ops as { id: string }[]),
   };
+}
+
+/** Même route : mêmes segments, sauf qu'une variable « {…} » de l'inventaire peut y être remplacée par une valeur fixe. */
+export function sameRoute(reference: string, candidate: string): boolean {
+  const a = reference.split('/');
+  const b = candidate.split('/');
+  return a.length === b.length && a.every((seg, i) => seg === b[i] || (/^\{[^{}/]*\}$/.test(seg) && /^[A-Za-z0-9_.{}-]+$/.test(b[i])));
+}
+
+/**
+ * Variables du chemin rapprochées des entrées, quel que soit le style de nommage de l'API : « {userId} » devient
+ * l'entrée « user_id » (ou celle dont « param » vaut « userId »), qui est rendue obligatoire. Une variable sans entrée
+ * correspondante est laissée telle quelle : le contrôle de la définition la signale (et l'IA est invitée à la corriger).
+ */
+export function alignPathVariables(path: string, input: Record<string, Partial<InputField>>): { path: string; input: Record<string, Partial<InputField>> } {
+  const out = { ...input };
+  const aligned = path.replace(/\{([^{}/]*)\}/g, (whole, raw: string) => {
+    const name =
+      (raw in out ? raw : undefined) ??
+      Object.keys(out).find((n) => out[n].param === raw) ??
+      (inputName(raw) in out ? inputName(raw) : undefined);
+    if (!name) return whole;
+    const { param: _p, ...field } = out[name];
+    out[name] = { ...field, required: true };
+    return `{${name}}`;
+  });
+  return { path: aligned, input: out };
 }
 
 function issuesOf(e: z.ZodError): string[] {
@@ -783,7 +817,7 @@ export async function buildConnector(
   const req = buildRequest(source, inventory, selected, choice.answers ?? {}, choice.instructions ?? '', existing);
   const anyJson = z.record(z.string(), z.unknown());
   let proposal = normalizeProposal(await askLlm(userId, req, 'rédiger le connecteur', anyJson), source, selected, inventory, existing);
-  let check = ConnectorSchema.safeParse(proposal);
+  let check = ConnectorDefinitionSchema.safeParse(proposal);
   if (!check.success) {
     // Une correction par l'IA, avec la liste exacte des erreurs.
     const repair = {
@@ -795,15 +829,16 @@ export async function buildConnector(
       ],
     };
     proposal = normalizeProposal(await askLlm(userId, repair, 'corriger le connecteur', anyJson), source, selected, inventory, existing);
-    check = ConnectorSchema.safeParse(proposal);
+    check = ConnectorDefinitionSchema.safeParse(proposal);
   }
   const notes = [...inventory.notes];
   if (inventory.connector.auth.type !== 'none' && inventory.connector.auth.note) notes.push(inventory.connector.auth.note);
   const auth = proposal.auth as AuthProposal | undefined;
-  if (auth?.secret) notes.push(`Clé d'API : placez-la dans la variable d'environnement ${auth.secret} du serveur (fichier .env), jamais dans le catalogue.`);
+  if (auth?.secret) notes.push("Clé d'API : saisissez-la dans la chaîne d'authentification du connecteur (stockée chiffrée par la Forge, jamais dans le catalogue).");
   if (auth?.type === 'oauth2-client-credentials' || auth?.type === 'oauth2-authorization-code') {
     const vars = [auth.clientId, auth.clientSecret].filter((v): v is string => typeof v === 'string' && v.startsWith('CONNECTOR_'));
-    if (vars.length) notes.push(`Client OAuth 2.0 : placez ${vars.join(' et ')} dans le .env du serveur, jamais dans le catalogue.`);
+    if (vars.length) notes.push("Client OAuth 2.0 : saisissez l'identifiant et le secret du client dans la chaîne d'authentification du connecteur (stockés chiffrés par la Forge, jamais dans le catalogue).");
+    if (!source.spec?.oauth.length) notes.push("La documentation ne précise pas le flux OAuth : vérifiez-le chez le fournisseur (Client Credentials ou Authorization Code) avant d'essayer.");
     if (auth.type === 'oauth2-authorization-code')
       notes.push(`Enregistrez chez le fournisseur l'adresse de retour ${oauthRedirectUri()} ; chaque utilisateur se connectera ensuite avec son compte.`);
   }

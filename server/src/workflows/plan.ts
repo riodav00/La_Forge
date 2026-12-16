@@ -193,7 +193,55 @@ export type Step =
       on_error?: OnError;
     }
   | { id: string; title?: string; type: 'transform'; items: Value; as: string; operations: Operation[] }
-  | { id: string; title?: string; type: 'move_file'; from: string; path: Value; to: string; folder?: Value; if_exists: IfExists; on_error?: OnError };
+  | { id: string; title?: string; type: 'move_file'; from: string; path: Value; to: string; folder?: Value; if_exists: IfExists; on_error?: OnError }
+  | {
+      id: string;
+      title?: string;
+      type: 'read_store';
+      tool: string;
+      store: string;
+      read: StoreRead;
+      where?: Record<string, Value>;
+      limit?: number;
+      name?: Value;
+      as: FileFormat;
+      delimiter?: Delimiter;
+      header: boolean;
+      sheet?: Value;
+      on_error?: OnError;
+    }
+  | {
+      id: string;
+      title?: string;
+      type: 'write_store';
+      tool: string;
+      store: string;
+      write: StoreWrite;
+      record_id?: Value;
+      value?: Value;
+      fields?: Record<string, Value>;
+      name?: Value;
+      content?: Value;
+      as: FileFormat;
+      delimiter?: Delimiter;
+      sheet?: string;
+      heading?: Value;
+      orientation?: 'portrait' | 'landscape';
+      on_error?: OnError;
+    };
+
+/**
+ * Espaces de stockage d'un outil (données ou fichiers), lus ou écrits par un workflow avec les droits de son
+ * propriétaire : ses données personnelles dans l'outil, ou les espaces communs.
+ * records : éléments d'un espace de données ; file_list / file : fichiers d'un espace de fichiers.
+ */
+export const STORE_READS = ['records', 'file_list', 'file'] as const;
+export type StoreRead = (typeof STORE_READS)[number];
+/** record : ajoute ou remplace un élément (espace de données) ; file : dépose un fichier, qui remplace celui du même nom. */
+export const STORE_WRITES = ['record', 'file'] as const;
+export type StoreWrite = (typeof STORE_WRITES)[number];
+const TOOL_ID = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/, "identifiant d'outil invalide");
+const STORE_ID = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/, "identifiant d'espace invalide");
 
 /**
  * Lignes récupérées par une boucle : une par passage, évaluée après les étapes du passage. La ligne part de l'élément
@@ -381,6 +429,48 @@ export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
         ...recoverable,
       })
       .strict(),
+    z
+      .object({
+        ...base,
+        type: z.literal('read_store'),
+        tool: TOOL_ID,
+        store: STORE_ID,
+        read: z.enum(STORE_READS),
+        /** Éléments : filtre d'égalité sur des champs de premier niveau. */
+        where: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/), ValueSchema).optional(),
+        limit: z.number().int().min(1).max(10_000).optional(),
+        /** Fichier lu (par son nom), et son format. */
+        name: ValueSchema.optional(),
+        as: z.enum(FILE_FORMATS).default('text'),
+        delimiter: z.enum(DELIMITERS).optional(),
+        header: z.boolean().default(true),
+        sheet: ValueSchema.optional(),
+        ...recoverable,
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
+        type: z.literal('write_store'),
+        tool: TOOL_ID,
+        store: STORE_ID,
+        write: z.enum(STORE_WRITES),
+        /** Élément : identifiant (attribué par la Forge s'il est absent) et contenu (un objet). */
+        record_id: ValueSchema.optional(),
+        /** Un objet issu du workflow (ex. l'élément d'une boucle), ou des champs un à un ; les deux : les champs complètent. */
+        value: ValueSchema.optional(),
+        fields: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/), ValueSchema).optional(),
+        /** Fichier : nom, contenu et format. */
+        name: ValueSchema.optional(),
+        content: ValueSchema.optional(),
+        as: z.enum(FILE_FORMATS).default('text'),
+        delimiter: z.enum(DELIMITERS).optional(),
+        sheet: z.string().trim().min(1).max(31).optional(),
+        heading: ValueSchema.optional(),
+        orientation: z.enum(['portrait', 'landscape']).optional(),
+        ...recoverable,
+      })
+      .strict(),
   ]),
 );
 
@@ -506,7 +596,33 @@ function ownValues(step: Step): { where: string; value: Value; row?: boolean; af
       ];
     case 'move_file':
       return [{ where: 'fichier', value: step.path }, ...(step.folder ? [{ where: 'sous-dossier', value: step.folder }] : [])];
+    case 'read_store':
+      return [
+        ...Object.entries(step.where ?? {}).map(([k, value]) => ({ where: `filtre « ${k} »`, value })),
+        ...(step.name ? [{ where: 'fichier', value: step.name }] : []),
+        ...(step.sheet ? [{ where: 'feuille', value: step.sheet }] : []),
+      ];
+    case 'write_store':
+      return [
+        ...(step.record_id ? [{ where: "identifiant de l'élément", value: step.record_id }] : []),
+        ...(step.value ? [{ where: 'élément', value: step.value }] : []),
+        ...Object.entries(step.fields ?? {}).map(([k, value]) => ({ where: `champ « ${k} »`, value })),
+        ...(step.name ? [{ where: 'fichier', value: step.name }] : []),
+        ...(step.content ? [{ where: 'contenu', value: step.content }] : []),
+        ...(step.heading ? [{ where: 'titre du document', value: step.heading }] : []),
+      ];
   }
+}
+
+/** Espaces d'outils utilisés par le plan, avec le droit nécessaire (« outil/espace »). */
+export function planStores(plan: Pick<Plan, 'steps'>): { read: string[]; write: string[] } {
+  const read = new Set<string>();
+  const write = new Set<string>();
+  walk(plan.steps, (s) => {
+    if (s.type === 'read_store') read.add(`${s.tool}/${s.store}`);
+    if (s.type === 'write_store') write.add(`${s.tool}/${s.store}`);
+  });
+  return { read: [...read].sort(), write: [...write].sort() };
 }
 
 /** Emplacements utilisés par une étape, avec le droit nécessaire. */

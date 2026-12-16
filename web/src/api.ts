@@ -225,6 +225,8 @@ export interface KeyBudget {
   resetAt: string | null;
   ratio: number | null;
   level: 'none' | 'ok' | 'warning' | 'critical' | 'exceeded';
+  /** Tous les budgets de la clé (par jour, sur 30 jours…), du plus entamé au moins entamé ; les champs ci-dessus = le premier. */
+  windows?: { spend: number; maxBudget: number; duration: string | null; resetAt: string | null; ratio: number; level: KeyBudget['level'] }[];
 }
 
 export interface BudgetView {

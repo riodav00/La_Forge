@@ -1,0 +1,267 @@
+/** Espaces de stockage des outils : portée, droits, concurrence, quotas, chiffrement, purge. */
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { seedUsers, type User } from '../src/core/auth.ts';
+import { platformCapabilities, savePlatformCapabilities, type Capabilities, type CapabilityKind } from '../src/core/capabilities.ts';
+import { getDb, one, run } from '../src/core/db.ts';
+import { currentDependencies, sha256 } from '../src/core/dependencies.ts';
+import { currentPolicy, resolveRules } from '../src/core/policy.ts';
+import { runHtmlChecks } from '../src/checks/index.ts';
+import { closeBrowser } from '../src/checks/runtime.ts';
+import { buildApp } from '../src/http/server.ts';
+import { loadModules } from '../src/modules/registry.ts';
+import { packageHtml } from '../src/packaging/html.ts';
+import { deleteTool } from '../src/pipeline/orchestrator.ts';
+import { cleanupToolStorage, storageDir } from '../src/storage/stores.ts';
+import { WEB_APP_MANDATORY } from './helpers.ts';
+import { execute, type EngineLimits, type Host } from '../src/workflows/engine.ts';
+import { PlanSchema } from '../src/workflows/plan.ts';
+import { ServerStoreHost } from '../src/workflows/toolStores.ts';
+import { verifyPlan } from '../src/workflows/verify.ts';
+
+const CAPS: Capabilities = {
+  slots: [],
+  settings: false,
+  connectors: [],
+  stores: [
+    { id: 'parametrage', type: 'data', scope: 'shared', edit: 'owner', label: 'Paramétrage', required: true },
+    { id: 'equipe', type: 'data', scope: 'shared', edit: 'users', label: 'Liste de l’équipe' },
+    { id: 'clients', type: 'data', scope: 'user', label: 'Mes clients', personal: true },
+    { id: 'documentation', type: 'files', scope: 'shared', edit: 'owner', label: 'Documentation', accept: ['.pdf', '.txt'] },
+    { id: 'pieces', type: 'files', scope: 'user', label: 'Mes pièces' },
+  ],
+};
+
+const doc = (script: string) => `<!doctype html><html lang="fr"><head><title>Outil</title></head><body><button id="b">Go</button><script>\n${script}\n</script></body></html>`;
+const pack = (source: string, caps?: Capabilities) => packageHtml(source, [], currentPolicy().content, 'test', caps);
+
+let alice: User;
+const TOOL = 't-espaces';
+const base = `/api/tools/${TOOL}/stores`;
+
+async function session(username: string) {
+  const app = await buildApp();
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: username } });
+  const cookies = { forge_sid: login.cookies.find((c) => c.name === 'forge_sid')!.value };
+  const call = (method: 'GET' | 'PUT' | 'POST' | 'DELETE', url: string, payload?: unknown) =>
+    app.inject({ method, url, cookies, ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}) });
+  const upload = (url: string, name: string, content: string | Buffer, type = 'application/octet-stream') => {
+    const boundary = '----forge' + Math.random().toString(16).slice(2);
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`),
+      Buffer.isBuffer(content) ? content : Buffer.from(content),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    return app.inject({ method: 'POST', url, cookies, payload: body, headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } });
+  };
+  return { call, upload };
+}
+
+function insertTool(id: string, content: string) {
+  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'mini-app', 'published', 'public', 1)`, [
+    id,
+    alice.id,
+    'Outil à espaces',
+  ]);
+  run(
+    `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
+     VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+    [id, content, sha256(content), alice.id],
+  );
+}
+
+beforeAll(async () => {
+  getDb();
+  seedUsers();
+  await loadModules();
+  alice = one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', ['alice'])!;
+  insertTool(TOOL, pack(doc("document.getElementById('b').onclick = async () => { await forge.data('clients').list(); };"), CAPS));
+  savePlatformCapabilities({ ...platformCapabilities(), storage: true });
+});
+afterAll(() => closeBrowser());
+
+describe('espaces de stockage', () => {
+  it('coupés par l’administration : refusés', async () => {
+    savePlatformCapabilities({ ...platformCapabilities(), storage: false });
+    const { call } = await session('alice');
+    const r = await call('GET', `${base}/clients/records`);
+    expect(r.statusCode).toBe(403);
+    expect(r.json().code).toBe('disabled');
+    savePlatformCapabilities({ ...platformCapabilities(), storage: true });
+  });
+
+  it('portée : chacun ses données personnelles, un seul espace commun', async () => {
+    const a = await session('alice');
+    const b = await session('bob');
+    expect((await a.call('PUT', `${base}/clients/records/c1`, { data: { id: 'c1', nom: 'Dupont', ville: 'Nantes' } })).json()).toEqual({ id: 'c1', version: 1 });
+    expect((await b.call('PUT', `${base}/clients/records/c1`, { data: { id: 'c1', nom: 'Martin', ville: 'Lyon' } })).statusCode).toBe(200);
+    expect((await a.call('GET', `${base}/clients/records/c1`)).json().record.data.nom).toBe('Dupont');
+    expect((await b.call('GET', `${base}/clients/records/c1`)).json().record.data.nom).toBe('Martin');
+    // Filtre d'égalité sur les champs de premier niveau.
+    await a.call('POST', `${base}/clients/records`, { data: { nom: 'Durand', ville: 'Lyon' } });
+    const lyon = (await a.call('GET', `${base}/clients/records?where=${encodeURIComponent(JSON.stringify({ ville: 'Lyon' }))}`)).json();
+    expect(lyon.total).toBe(1);
+    expect(lyon.items[0].data.nom).toBe('Durand');
+    // Espace commun modifiable par tous : bob écrit, alice lit.
+    expect((await b.call('PUT', `${base}/equipe/records/bob`, { data: { nom: 'Bob' } })).statusCode).toBe(200);
+    expect((await a.call('GET', `${base}/equipe/records`)).json().items.map((r: { id: string }) => r.id)).toEqual(['bob']);
+  });
+
+  it('espace commun réservé au concepteur : lecture pour tous, écriture refusée aux autres', async () => {
+    const a = await session('alice');
+    const b = await session('bob');
+    const before = (await b.call('GET', base)).json().stores.find((s: { id: string }) => s.id === 'parametrage');
+    expect(before).toMatchObject({ canWrite: false, pending: true });
+    const refused = await b.call('PUT', `${base}/parametrage/records/config`, { data: { taux: 20 } });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().code).toBe('read_only');
+    expect((await a.call('PUT', `${base}/parametrage/records/config`, { data: { taux: 20 } })).statusCode).toBe(200);
+    expect((await b.call('GET', `${base}/parametrage/records/config`)).json().record).toMatchObject({ data: { taux: 20 }, version: 1, updatedBy: alice.display_name });
+    expect((await b.call('GET', base)).json().stores.find((s: { id: string }) => s.id === 'parametrage').pending).toBe(false);
+    // Écriture tracée (jamais le contenu).
+    const trace = one<{ details: string }>("SELECT details FROM audit_log WHERE action = 'tool.store.create' AND target_id = ? ORDER BY id DESC", [TOOL]);
+    expect(JSON.parse(trace!.details)).toEqual({ store: 'parametrage', target: 'config' });
+  });
+
+  it('modification concurrente refusée au lieu d’écraser', async () => {
+    const a = await session('alice');
+    await a.call('PUT', `${base}/equipe/records/x`, { data: { v: 1 } });
+    expect((await a.call('PUT', `${base}/equipe/records/x`, { data: { v: 2 }, expectedVersion: 1 })).json()).toEqual({ id: 'x', version: 2 });
+    const late = await a.call('PUT', `${base}/equipe/records/x`, { data: { v: 3 }, expectedVersion: 1 });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().code).toBe('conflict');
+  });
+
+  it('données chiffrées en base ; quotas ; espace non déclaré refusé', async () => {
+    const a = await session('alice');
+    const row = one<{ data: string }>("SELECT data FROM tool_records WHERE tool_id = ? AND record_id = 'c1' AND scope_user = ?", [TOOL, alice.id]);
+    expect(row!.data).not.toContain('Dupont');
+    savePlatformCapabilities({ ...platformCapabilities(), storageRecordMaxKb: 1 });
+    expect((await a.call('PUT', `${base}/clients/records/gros`, { data: { t: 'x'.repeat(2000) } })).statusCode).toBe(413);
+    savePlatformCapabilities({ ...platformCapabilities(), storageRecordMaxKb: 256 });
+    expect((await a.call('GET', `${base}/inconnu/records`)).statusCode).toBe(403);
+    expect((await a.call('GET', `${base}/documentation/records`)).json().code).toBe('type');
+  });
+
+  it('fichiers : dépôt, liste, lecture, remplacement, types, chiffrement sur disque', async () => {
+    const a = await session('alice');
+    const b = await session('bob');
+    const up = await a.upload(`${base}/documentation/files`, 'Guide utilisateur.pdf', '%PDF-1.4 contenu du guide', 'application/pdf');
+    expect(up.statusCode, up.body).toBe(200);
+    const file = up.json().file;
+    expect(file).toMatchObject({ name: 'Guide utilisateur.pdf', size: 25 });
+    // Sur disque : identifiant aléatoire, contenu chiffré.
+    const onDisk = readdirSync(storageDir(TOOL));
+    expect(onDisk).toEqual([file.id]);
+    expect(readFileSync(resolve(storageDir(TOOL), file.id)).toString('latin1')).not.toContain('contenu du guide');
+    // Lecture par un autre utilisateur (espace commun), en téléchargement.
+    const dl = await b.call('GET', `${base}/documentation/files/${file.id}`);
+    expect(dl.body).toBe('%PDF-1.4 contenu du guide');
+    expect(dl.headers['content-disposition']).toMatch(/^attachment; .*Guide/);
+    expect((await b.upload(`${base}/documentation/files`, 'autre.pdf', 'x')).statusCode).toBe(403);
+    // Même nom : remplacé ; type refusé ; nom avec chemin neutralisé.
+    const again = (await a.upload(`${base}/documentation/files`, 'Guide utilisateur.pdf', 'v2')).json().file;
+    expect((await a.call('GET', `${base}/documentation/files`)).json().files.map((f: { name: string; size: number }) => [f.name, f.size])).toEqual([['Guide utilisateur.pdf', 2]]);
+    expect(readdirSync(storageDir(TOOL))).toEqual([again.id]);
+    expect((await a.upload(`${base}/documentation/files`, 'script.html', '<script>')).statusCode).toBe(415);
+    expect((await a.upload(`${base}/pieces/files`, '../../evil.txt', 'ok')).json().file.name).toBe('evil.txt');
+    // Effacer ses données personnelles.
+    expect((await a.call('DELETE', `${base}/pieces`)).json().cleared).toMatchObject({ files: 1 });
+    expect((await a.call('GET', `${base}/pieces/files`)).json().files).toEqual([]);
+  });
+
+  it('ménage au démarrage et purge à la suppression de l’outil', async () => {
+    writeFileSync(resolve(storageDir(TOOL), 'orphelin'), 'x');
+    expect(cleanupToolStorage().removed).toBe(1);
+    deleteTool(TOOL, alice);
+    expect(existsSync(storageDir(TOOL))).toBe(false);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM tool_records WHERE tool_id = ?', [TOOL])!.n).toBe(0);
+  });
+});
+
+describe('contrôle : espaces déclarés et bien utilisés', () => {
+  const check = async (script: string, caps: Capabilities, allowed: CapabilityKind[] = ['storage']) => {
+    const policy = currentPolicy().content;
+    const rules = resolveRules(policy, { ...WEB_APP_MANDATORY, 'caps.declared': 'blocking' });
+    const { results } = await runHtmlChecks(pack(doc(script), caps), { rules, policy, dependencies: currentDependencies().content, runtime: false }, undefined, allowed);
+    return results.find((r) => r.ruleId === 'caps.declared')!;
+  };
+
+  it('accepte forge.data / forge.store sur un espace déclaré du bon type, refuse le reste', async () => {
+    const ok = await check("const c = forge.data('clients'); c.list(); forge.store('documentation').list();", CAPS);
+    expect(ok.verdict, JSON.stringify(ok.findings)).toBe('pass');
+    const bad = await check("forge.data('documentation'); forge.store('inconnu'); const id = 'x'; forge.data(id);", CAPS);
+    expect(bad.findings.map((f) => f.message).join('\n')).toMatch(/déclaré pour des fichiers[\s\S]*non déclaré[\s\S]*en toutes lettres/);
+    const forbidden = await check("forge.data('clients').list();", CAPS, []);
+    expect(forbidden.findings.map((f) => f.message).join('\n')).toMatch(/espaces de stockage/);
+  });
+});
+
+describe('espaces des outils dans les workflows', () => {
+  const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 20, maxValueKb: 64, maxRows: 1000 };
+  const user = (name: string) => one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', [name])!;
+  const host = (u: User, mode: 'real' | 'simulation'): Host => ({
+    call: async () => {
+      throw new Error('aucun connecteur');
+    },
+    files: undefined as never,
+    stores: new ServerStoreHost(u, mode),
+  });
+  const plan = (steps: unknown[]) =>
+    PlanSchema.parse({ format: 1, name: 'Espaces', description: '', trigger: { type: 'manual', inputs: [] }, locations: [], steps });
+  const lit = (value: unknown) => ({ kind: 'literal', value });
+  // Outil propre à ces tests (celui des tests précédents est supprimé par le test de purge).
+  const WF = 't-wf-espaces';
+  beforeAll(() => insertTool(WF, pack(doc("document.getElementById('b').onclick = async () => { await forge.data('clients').list(); };"), CAPS)));
+
+  it('vérification : outil, espace déclaré, type et champs utiles', () => {
+    const v = verifyPlan(
+      plan([
+        { id: 'a', type: 'read_store', tool: WF, store: 'inconnu', read: 'records' },
+        { id: 'b', type: 'read_store', tool: WF, store: 'documentation', read: 'records' },
+        { id: 'c', type: 'write_store', tool: WF, store: 'pieces', write: 'file', name: lit('note.exe'), content: lit('x') },
+        { id: 'd', type: 'read_store', tool: 'absent', store: 'clients', read: 'records' },
+        { id: 'e', type: 'write_store', tool: WF, store: 'clients', write: 'record' },
+      ]),
+    );
+    const msg = (id: string) => v.issues.filter((i) => i.stepId === id && i.severity === 'error').map((i) => i.message).join(' | ');
+    expect(msg('a')).toMatch(/ne déclare pas d'espace « inconnu »/);
+    expect(msg('b')).toMatch(/contient des fichiers/);
+    expect(msg('c')).toMatch(/jamais permise/);
+    expect(msg('d')).toMatch(/introuvable/);
+    expect(msg('e')).toMatch(/élément à enregistrer/);
+    const ok = verifyPlan(plan([{ id: 'lire', type: 'read_store', tool: WF, store: 'clients', read: 'records' }]));
+    expect(ok.ok).toBe(true);
+    expect(ok.effects.read).toContain(`espace:${WF}/clients`);
+    expect(ok.summary.map((l) => l.text).join('\n')).toMatch(/Lire les éléments de l'espace « Mes clients — Outil à espaces »/);
+  });
+
+  it("exécution : écrit et relit avec les droits du propriétaire du workflow ; rien n'est écrit en simulation", async () => {
+    const steps = [
+      { id: 'ecrire', type: 'write_store', tool: WF, store: 'clients', write: 'record', record_id: lit('wf-1'), fields: { nom: lit('Durand'), ville: lit('Lyon') } },
+      { id: 'fichier', type: 'write_store', tool: WF, store: 'pieces', write: 'file', name: lit('liste.csv'), content: { kind: 'ref', path: 'steps.lire.items' }, as: 'csv' },
+      { id: 'lire', type: 'read_store', tool: WF, store: 'clients', read: 'records', where: { ville: lit('Lyon') } },
+      { id: 'relire', type: 'read_store', tool: WF, store: 'pieces', read: 'file', name: lit('liste.csv'), as: 'csv' },
+    ];
+    // L'ordre compte : la lecture précède le dépôt du fichier.
+    const p = plan([steps[0], steps[2], steps[1], steps[3]]);
+    expect(verifyPlan(p).ok).toBe(true);
+
+    const bob = user('bob');
+    const sim = await execute(p, { inputs: {}, host: host(bob, 'simulation'), limits: LIMITS, mode: 'simulation' });
+    expect(sim.status).toBe('failure'); // le fichier n'a pas été déposé : sa relecture échoue
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM tool_records WHERE tool_id = ? AND scope_user = ? AND record_id = ?', [WF, bob.id, 'wf-1'])!.n).toBe(0);
+
+    const real = await execute(p, { inputs: {}, host: host(bob, 'real'), limits: LIMITS, mode: 'real' });
+    expect(real.status).toBe('success');
+    const rows = one<{ n: number }>('SELECT COUNT(*) AS n FROM tool_records WHERE tool_id = ? AND scope_user = ? AND record_id = ?', [WF, bob.id, 'wf-1'])!;
+    expect(rows.n).toBe(1);
+
+    // Espace commun réservé au concepteur : bob ne peut pas y écrire, même par un workflow.
+    const shared = plan([{ id: 'w', type: 'write_store', tool: WF, store: 'parametrage', write: 'record', fields: { taux: lit(20) } }]);
+    const refused = await execute(shared, { inputs: {}, host: host(bob, 'real'), limits: LIMITS, mode: 'real' });
+    expect(refused).toMatchObject({ status: 'failure', failedStep: 'w' });
+    expect(refused.message).toMatch(/seul son concepteur/);
+  });
+});

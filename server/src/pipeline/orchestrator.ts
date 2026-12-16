@@ -23,7 +23,7 @@ import { InfraError } from '../checks/runtime.ts';
 import { summarize, type BeforeAfter, type CheckReport, type CheckResult } from '../checks/types.ts';
 import { callLlm, providerForUser, reviewProviderForUser } from '../llm/gateway.ts';
 import { LlmConfigError, LlmError, type LlmProvider, type LlmRequest, type LlmResponse } from '../llm/types.ts';
-import { classifyLlmError, llmUserMessage, providerDetail, type LlmSituation } from '../llm/explain.ts';
+import { budgetSentence, classifyLlmError, llmUserMessage, providerDetail, type LlmSituation } from '../llm/explain.ts';
 import { findCard, getModule } from '../modules/registry.ts';
 import {
   PackagingError,
@@ -58,6 +58,7 @@ import { canEdit, canView, getTool } from '../catalog/access.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest } from './prompts.ts';
 import { isTable, profileFile, type FileProfile } from './profile.ts';
 import { prepareFiles, profileOnly, type SharedFiles } from './sharing.ts';
+import { purgeToolStorage } from '../storage/stores.ts';
 import { closeStep, estimate, openStep, plural, type ProgressStep, type StepOptions } from './progress.ts';
 
 export class UserError extends Error {
@@ -249,7 +250,10 @@ function setStatus(id: string, status: string, fields: Record<string, string | n
  */
 function llmFailed(id: string, e: unknown, action: string, situation: LlmSituation, phase: Phase) {
   const info = classifyLlmError(e);
-  setStatus(id, 'error', { progress: null, user_message: llmUserMessage(e, action, situation), error_detail: (e as Error)?.message ?? String(e) }, { phase, retry: info.retry, cause: info.kind });
+  const raw = (e as Error)?.message ?? String(e);
+  // Cause reconnue : le message du fournisseur, sans son enveloppe JSON ; sinon la réponse brute, pour le diagnostic.
+  const detail = info.kind === 'other' ? raw : providerDetail(raw);
+  setStatus(id, 'error', { progress: null, user_message: llmUserMessage(e, action, situation), error_detail: detail }, { phase, retry: info.retry, cause: info.kind });
 }
 
 function progress(id: string, text: string) {
@@ -733,7 +737,9 @@ async function llmReview(source: string, sessionId: string, userId: number, rule
       note: 'Avis consultatif : jamais bloquant',
     };
   } catch (e) {
-    return { ...base, verdict: 'skipped', findings: [], note: `Relecture indisponible : ${providerDetail((e as Error).message)}` };
+    const info = classifyLlmError(e);
+    const note = info.kind === 'budget' ? `Relecture non faite : ${budgetSentence(info.budget)}` : `Relecture indisponible : ${providerDetail((e as Error).message)}`;
+    return { ...base, verdict: 'skipped', findings: [], note };
   }
 }
 
@@ -825,7 +831,7 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
       endStep(
         id,
         review.verdict === 'fail' ? 'warning' : review.verdict === 'skipped' ? 'skipped' : 'done',
-        [review.verdict === 'fail' ? `${plural(review.findings.length, "point")} signalé${review.findings.length > 1 ? 's' : ''} (avis consultatif, non bloquant).` : review.verdict === 'skipped' ? 'Relecture indisponible.' : 'Aucun problème signalé.'],
+        [review.verdict === 'fail' ? `${plural(review.findings.length, "point")} signalé${review.findings.length > 1 ? 's' : ''} (avis consultatif, non bloquant).` : review.verdict === 'skipped' ? `${review.note?.startsWith('Relecture non faite') ? review.note : 'Relecture indisponible.'} Avis consultatif : l'outil a passé les contrôles de sécurité.` : 'Aucun problème signalé.'],
       );
     }
   }
@@ -851,6 +857,10 @@ function describeCapabilities(c: Capabilities | undefined): string[] {
     ...(c.settings ? ["Accès déclaré : réglages de l'utilisateur conservés par la Forge."] : []),
     ...(c.print ? ["Accès déclaré : impression par le navigateur (papier ou PDF)."] : []),
     ...(c.dialogs ? ["Accès déclaré : messages et questions affichés par la Forge, au nom de l'outil."] : []),
+    ...(c.stores ?? []).map(
+      (s) =>
+        `Espace de stockage : « ${s.label} » (${s.type === 'data' ? 'données' : 'fichiers'}, ${s.scope === 'user' ? 'propre à chaque utilisateur' : s.edit === 'users' ? 'commun, modifiable par tous les utilisateurs' : 'commun, modifiable par le concepteur seul'}${s.personal ? ', données personnelles' : ''}), conservé par la Forge.`,
+    ),
     ...(c.connectors ?? []).map((ref) => {
       const d = describeOperation(ref);
       return `Accès déclaré : « ${d?.label ?? ref} » (${d?.connector ?? 'connecteur'}), interrogé par la Forge, en lecture.`;
@@ -1903,6 +1913,7 @@ export function deleteTool(toolId: string, user: User): void {
     run('DELETE FROM tool_versions WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tools WHERE id = ?', [toolId]);
   });
+  purgeToolStorage(toolId);
   for (const p of pending) deleteSamples(p.id);
   audit(user.id, 'tool.delete', 'tool', toolId, { name: tool.name, owner: tool.owner_id, versions });
 }

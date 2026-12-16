@@ -51,7 +51,10 @@ export function BudgetChip({ view }: { view: BudgetView | null }) {
   if (!view) return null;
   const b = view.budget;
   if (b && b.maxBudget !== null && b.ratio !== null) {
-    const title = `${formatUsd(b.spend)} sur ${formatUsd(b.maxBudget)} ${periodLabel(b.duration)}${b.resetAt ? ` — renouvelé le ${dateOnly(b.resetAt)}` : ''}`;
+    const windows = b.windows?.length ? b.windows : [{ spend: b.spend, maxBudget: b.maxBudget, duration: b.duration, resetAt: b.resetAt, ratio: b.ratio }];
+    const title = windows
+      .map((w) => `${pct(w.ratio)} : ${formatUsd(w.spend)} sur ${formatUsd(w.maxBudget)} ${periodLabel(w.duration)}${w.resetAt ? ` — renouvelé le ${dateOnly(w.resetAt)}` : ''}`)
+      .join('\n');
     return (
       <Link to="/tableau-de-bord" className={`puce-budget ${b.level}`} title={title}>
         {b.level === 'ok' ? <IconGauge /> : <IconAlert />}

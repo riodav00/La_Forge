@@ -50,6 +50,8 @@ export interface ConnectorDef {
   name: string;
   description?: string;
   provider?: string;
+  /** Types de service (« Mail », « Annuaire »…) : recherche dans la palette des workflows. */
+  serviceTypes?: string[];
   baseUrl: string;
   apiVersion?: string;
   docsUrl?: string;

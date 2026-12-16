@@ -5,7 +5,13 @@ import { ErrorMsg, formatDate, Spinner } from '../../../components.tsx';
 import { ConnectorEditor, ImpactView, TestPanel } from './ConnectorEditor.tsx';
 import { AUTH_LABEL, SOURCE_LABEL, type ConnectorDef, type Impact } from './types.ts';
 import { AuthChain } from './AuthChain.tsx';
-import { notifyAuthChanged } from '../../../connections.ts';
+import { AUTH_CHANGED, notifyAuthChanged } from '../../../connections.ts';
+
+interface Dependents {
+  tools: { id: string; name: string; owner: string | null; status: 'published' | 'quarantined' }[];
+  workflows: { id: string; name: string; owner: string | null }[];
+  blocking: boolean;
+}
 
 interface Detail {
   connector: ConnectorDef;
@@ -34,11 +40,43 @@ export function ConnectorDetail() {
   const [info, setInfo] = useState<string | null>(null);
   const [rescan, setRescan] = useState(false);
   const [impact, setImpact] = useState<Impact | null>(null);
+  const [dependents, setDependents] = useState<Dependents | null>(null);
 
   const load = useCallback(() => {
     api<Detail>(`/api/admin/connectors/${id}`).then(setD, (e) => setError(e.message));
   }, [id]);
   useEffect(load, [load]);
+  // Fiche retirée : ce qui l'utilise encore, préalable à sa suppression définitive.
+  const archived = d?.archived ?? false;
+  useEffect(() => {
+    if (!archived) return setDependents(null);
+    api<Dependents>(`/api/admin/connectors/${id}/dependents`).then(setDependents, (e) => setError((e as Error).message));
+  }, [id, archived]);
+  // Identifiants saisis ou connexion faite dans la chaîne d'authentification : disponibilité à relire.
+  useEffect(() => {
+    window.addEventListener(AUTH_CHANGED, load);
+    return () => window.removeEventListener(AUTH_CHANGED, load);
+  }, [load]);
+
+  // Irréversible : confirmation qui dit ce qui disparaît et ce qui reste (journal d'audit).
+  const deleteForever = async () => {
+    if (!d) return;
+    const tools = (dependents?.tools ?? []).map((t) => t.name);
+    const message =
+      `Supprimer définitivement « ${d.connector.name} » (${d.connector.id}) ?\n\n` +
+      `Seront effacés : ses ${d.versions.length} version(s), les connexions des utilisateurs, ses identifiants saisis dans la Forge, ` +
+      `les brouillons de l’assistant et son historique d’appels. Le journal d’audit garde la trace de la suppression.\n` +
+      (tools.length ? `\nOutils en quarantaine qui le déclarent encore (ils ne pourront plus être corrigés avec ce connecteur) : ${tools.join(', ')}.\n` : '') +
+      `\nCette action est irréversible. L’identifiant « ${d.connector.id} » redeviendra libre.`;
+    if (!window.confirm(message)) return;
+    setError(null);
+    try {
+      await api(`/api/admin/connectors/${id}`, { method: 'DELETE' });
+      navigate('/admin/connecteurs');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   const act = async (fn: () => Promise<string>) => {
     setError(null);
@@ -89,8 +127,44 @@ export function ConnectorDetail() {
             setRescan(r.rescanAdvised);
             return d.archived ? 'Connecteur remis au catalogue, coupé : réactivez-le quand vous le souhaitez.' : 'Connecteur retiré du catalogue (restaurable).';
           })}>{d.archived ? 'Remettre au catalogue' : 'Retirer du catalogue'}</button>
+          {d.archived && (
+            <button
+              className="btn danger petit"
+              disabled={!dependents || dependents.blocking}
+              title={dependents?.blocking ? 'Encore utilisé : voir « Avant de supprimer »' : undefined}
+              onClick={deleteForever}
+            >
+              Supprimer définitivement
+            </button>
+          )}
         </div>
       </div>
+
+      {dependents && (dependents.blocking || dependents.tools.length > 0) && (
+        <div className={dependents.blocking ? 'message attention' : 'message info'}>
+          <strong>Avant de supprimer</strong>
+          {dependents.blocking ? ' : ce connecteur est encore utilisé ; la suppression définitive reste impossible tant que ces éléments en dépendent.' : ''}
+          <ul style={{ margin: '6px 0 0' }}>
+            {dependents.tools.map((t) => (
+              <li key={t.id}>
+                Outil <Link to={`/outils/${t.id}`}>{t.name}</Link>
+                {t.owner ? ` (${t.owner})` : ''} —{' '}
+                {t.status === 'published' ? (
+                  <>publié : lancez le <Link to="/admin/regles">rescan</Link>, il passera en quarantaine.</>
+                ) : (
+                  'en quarantaine : ne bloque pas, mais ne pourra plus être corrigé avec ce connecteur.'
+                )}
+              </li>
+            ))}
+            {dependents.workflows.map((w) => (
+              <li key={w.id}>
+                Workflow <Link to={`/workflows/${w.id}`}>{w.name}</Link>
+                {w.owner ? ` (${w.owner})` : ''} — à modifier ou archiver par son propriétaire.
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {c.description && <p>{c.description}</p>}
       {!d.available && d.reason && !d.archived && <div className="message attention">{d.reason}</div>}
@@ -114,8 +188,7 @@ export function ConnectorDetail() {
         <>
           <p className="aide">
             Adresse : <span className="mono">{c.baseUrl}</span> · Authentification : {AUTH_LABEL[c.auth.type]}
-            {'secret' in c.auth && <> ({c.auth.secret})</>}
-            {'clientSecret' in c.auth && c.auth.clientSecret && <> ({c.auth.clientSecret})</>} · Limites : {c.limits?.perUserPerMinute}/min et {c.limits?.perUserPerDay}/jour par utilisateur,{' '}
+            {' '}· Limites : {c.limits?.perUserPerMinute}/min et {c.limits?.perUserPerDay}/jour par utilisateur,{' '}
             {c.limits?.maxPerSecond}/s vers le service{c.skills && <> · Skills : {c.skills.join(', ')}</>}
             {c.docsUrl && <> · <a href={c.docsUrl} target="_blank" rel="noreferrer">documentation</a></>}
           </p>

@@ -10,6 +10,8 @@ import { getAppConfig, setAppConfig } from '../src/core/config.ts';
 import {
   allowedOperations,
   connectorProblems,
+  ConnectorDefinitionSchema,
+  ConnectorSchema,
   ConnectorsDocSchema,
   currentConnectors,
   findOperation,
@@ -22,7 +24,8 @@ import { all, getDb, one, run } from '../src/core/db.ts';
 import { currentDependencies, sha256 } from '../src/core/dependencies.ts';
 import { currentPolicy, resolveRules } from '../src/core/policy.ts';
 import { loadSkillFromDisk } from '../src/core/skills.ts';
-import { buildUrl, callOperation, pickFields, validateInput } from '../src/connectors/gateway.ts';
+import { alignPathVariables, sameRoute } from '../src/connectors/assistant.ts';
+import { buildUrl, callOperation, pickFields, upstreamMessage, validateInput } from '../src/connectors/gateway.ts';
 import { runHtmlChecks } from '../src/checks/index.ts';
 import { closeBrowser } from '../src/checks/runtime.ts';
 import { buildApp } from '../src/http/server.ts';
@@ -133,6 +136,50 @@ describe('catalogue', () => {
     expect(bad({ operations: [{ ...base.operations[0], method: 'POST' }] })).toBe(false); // lecture seule à ce stade
     expect(bad({ inconnu: true })).toBe(false);
     expect(bad({})).toBe(true);
+  });
+});
+
+describe('variables du chemin et motifs de refus (toutes API)', () => {
+  const base = () => loadConnectorsFromDisk().connectors[0];
+  const withPath = (path: string, input: object = {}) => ({ ...base(), operations: [{ ...base().operations[0], id: 'lire', path, input }] });
+
+  it('une variable sans entrée correspondante est refusée à l’enregistrement, quelle que soit son écriture', () => {
+    for (const v of ['{userId}', '{user-id}', '{User}', '{}']) {
+      const r = ConnectorDefinitionSchema.safeParse(withPath(`/users/${v}/items`));
+      expect(r.success, v).toBe(false);
+      expect(JSON.stringify(r.error?.issues)).toMatch(/ne correspond à aucune entrée/);
+    }
+    expect(ConnectorDefinitionSchema.safeParse(withPath('/users/{user_id}/items', { user_id: { type: 'string', label: 'U', required: true } })).success).toBe(true);
+    expect(ConnectorDefinitionSchema.safeParse(withPath('/users/me/items')).success).toBe(true);
+    // Une fiche déjà enregistrée reste lisible (chargement du catalogue)…
+    const stored = ConnectorSchema.parse(withPath('/users/{userId}/items'));
+    // … mais la passerelle refuse l'appel au lieu d'envoyer « {userId} » en clair.
+    expect(() => buildUrl(stored, stored.operations[0], new Map())).toThrow(/variable « \{userId\} » .* ne correspond à aucune entrée/);
+  });
+
+  it('assistant : variables rapprochées des entrées, valeur fixe acceptée à la place d’une variable', () => {
+    expect(alignPathVariables('/users/{userId}/items/{id}', { user_id: { type: 'string' }, id: { type: 'string', param: 'id' } })).toEqual({
+      path: '/users/{user_id}/items/{id}',
+      input: { user_id: { type: 'string', required: true }, id: { type: 'string', required: true } },
+    });
+    expect(alignPathVariables('/v/{accountKey}', { compte: { type: 'string', param: 'accountKey' } }).path).toBe('/v/{compte}');
+    expect(alignPathVariables('/v/{inconnue}', {}).path).toBe('/v/{inconnue}'); // laissée : le contrôle la signale
+    expect(sameRoute('/users/{userId}/items', '/users/me/items')).toBe(true);
+    expect(sameRoute('/users/{userId}/items', '/admin/me/items')).toBe(false);
+    expect(sameRoute('/users/{userId}/items', '/users/me/items/x')).toBe(false);
+  });
+
+  it('motif de refus lu quelle que soit la forme de la réponse', () => {
+    expect(upstreamMessage({ message: 'Clé invalide' })).toBe('Clé invalide');
+    expect(upstreamMessage({ error: { code: 403, message: 'Delegation denied for x', status: 'PERMISSION_DENIED' } })).toBe('Delegation denied for x');
+    expect(upstreamMessage({ error: { code: 'Forbidden', message: 'Insufficient privileges to complete the operation.' } })).toMatch(/^Insufficient privileges/);
+    expect(upstreamMessage({ errors: [{ message: 'Field "x" not found' }] })).toBe('Field "x" not found');
+    expect(upstreamMessage({ type: 'about:blank', title: 'Forbidden', detail: 'Accès refusé à cette ressource' })).toBe('Accès refusé à cette ressource');
+    expect(upstreamMessage({ error: 'invalid_token', error_description: 'The access token expired' })).toBe('The access token expired');
+    expect(upstreamMessage({ fault: { faultstring: 'Invalid ApiKey for given resource', detail: { errorcode: 'x' } } })).toBe('Invalid ApiKey for given resource');
+    expect(upstreamMessage({ error: 'invalid_grant' })).toBe('invalid_grant');
+    expect(upstreamMessage({ données: [] })).toBeNull();
+    expect(upstreamMessage('texte')).toBeNull();
   });
 });
 
@@ -252,7 +299,7 @@ describe('passerelle', () => {
     await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/Entra ID non configurée/);
 
     catalog((d) => (d.connectors[0].auth = { type: 'api-key', in: 'header', name: 'X-Api-Key', secret: 'CONNECTOR_TEST_KEY' }));
-    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/CONNECTOR_TEST_KEY absent/);
+    await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/CONNECTOR_TEST_KEY non renseigné/);
     process.env.CONNECTOR_TEST_KEY = 'cle-secrete-123';
     try {
       fetchMock.mockResolvedValueOnce(json(API_ANSWER));

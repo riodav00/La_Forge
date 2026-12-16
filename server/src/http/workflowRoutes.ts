@@ -49,6 +49,8 @@ import {
   workflowVersions,
 } from '../workflows/store.ts';
 import { verifyRaw } from '../workflows/verify.ts';
+import { toolStoresFor } from '../workflows/toolStores.ts';
+import { platformCapabilities } from '../core/capabilities.ts';
 import { assistantActivity, assistantState, confirmScenario, createFromDescription, noteRestore, resumeAssistant, sendAssistantMessage, stopAssistant } from '../workflows/assistant.ts';
 import { requireAdmin, requireUser } from './common.ts';
 import { bindLocation, deleteFileRoot, fileRoot, fileRoots, rootReachable, rootsFor, rootUsage, saveFileRoot, workflowBindings } from '../workflows/files.ts';
@@ -90,6 +92,7 @@ export function workflowRoutes(app: FastifyInstance) {
           connectorId: c.id,
           connector: c.name,
           provider: c.provider,
+          serviceTypes: c.serviceTypes ?? [],
           label: o.label,
           description: o.description,
           effect: o.effect,
@@ -111,6 +114,21 @@ export function workflowRoutes(app: FastifyInstance) {
       operations,
       calculations,
       aggregates: AGGREGATES,
+      // Espaces des outils que l'agent peut lire ou écrire (étapes « Lire / Écrire dans un espace d'outil »).
+      stores: platformCapabilities().storage
+        ? toolStoresFor(user).flatMap((t) =>
+            t.stores.map((st) => ({
+              tool: t.tool.id,
+              toolName: t.tool.name,
+              store: st.id,
+              label: st.label,
+              type: st.type,
+              scope: st.scope,
+              accept: st.accept ?? [],
+              canWrite: t.canWrite(st),
+            })),
+          )
+        : [],
       formats: FILE_FORMATS.map((f) => ({ format: f, read: FORMAT_READ_EXTENSIONS[f] ?? null, write: FORMAT_WRITE_EXTENSIONS[f] })),
     };
   });

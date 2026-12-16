@@ -76,9 +76,23 @@ export interface FileHost {
   move(from: string, path: string, to: string, folder: string, ifExists: IfExists): Promise<FileChange>;
 }
 
+/**
+ * Espaces de stockage des outils, avec les droits du propriétaire du workflow. En simulation, les lectures sont
+ * réelles et les écritures ne sont pas faites (simulated vaut true).
+ */
+export interface StoreHost {
+  records(tool: string, store: string, where: Record<string, string | number | boolean | null> | null, limit: number | null): Promise<{ items: Record<string, unknown>[]; total: number }>;
+  put(tool: string, store: string, recordId: string | null, data: unknown): Promise<{ id: string; version: number | null; simulated: boolean }>;
+  list(tool: string, store: string): Promise<{ name: string; size: number; type: string; updatedAt: string }[]>;
+  read(tool: string, store: string, name: string): Promise<{ name: string; size: number; base64: string }>;
+  write(tool: string, store: string, name: string, base64: string): Promise<{ name: string; size: number; simulated: boolean }>;
+}
+
 export interface Host {
   call(operation: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; retries?: number }): Promise<unknown>;
   files: FileHost;
+  /** Absent : hôte sans espaces d'outils (les étapes correspondantes échouent). */
+  stores?: StoreHost;
 }
 
 export interface StepEvent {
@@ -219,6 +233,11 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
   };
   let recovered = 0;
 
+  const storeHost = (step: Step): StoreHost => {
+    if (!host.stores) throw new StepFailure("Espaces des outils indisponibles pour cette exécution", step.id, 'unavailable');
+    return host.stores;
+  };
+
   /** Effet demandé à l'hôte : son refus devient l'échec de l'étape, avec son message. */
   async function viaHost<T>(step: Step, fn: () => Promise<T>): Promise<T> {
     try {
@@ -345,6 +364,65 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
           results[step.id] = output;
           break;
         }
+        case 'read_store': {
+          const stores = storeHost(step);
+          const base = { outil: step.tool, espace: step.store, lecture: step.read };
+          input = base;
+          if (step.read === 'records') {
+            const where: Record<string, string | number | boolean | null> = {};
+            for (const [k, v] of Object.entries(step.where ?? {})) {
+              const r = resolveValue(v, scope);
+              if (r !== null && typeof r === 'object') throw new StepFailure(`Filtre « ${k} » : une valeur simple est attendue (texte, nombre, oui/non)`, step.id);
+              where[k] = (r ?? null) as string | number | boolean | null;
+            }
+            input = { ...base, filtre: where };
+            output = await viaHost(step, () => stores.records(step.tool, step.store, Object.keys(where).length ? where : null, step.limit ?? null));
+          } else if (step.read === 'file_list') {
+            output = await viaHost(step, () => stores.list(step.tool, step.store));
+          } else {
+            const path = asText(resolveValue(step.name ?? { kind: 'literal', value: '' }, scope));
+            const sheet = step.sheet ? asText(resolveValue(step.sheet, scope)) || undefined : undefined;
+            input = { ...base, fichier: path, format: step.as };
+            const allowed = FORMAT_READ_EXTENSIONS[step.as];
+            if (allowed && !allowed.includes(extensionOf(path)))
+              throw new StepFailure(`Le format « ${step.as} » ne lit que les fichiers ${allowed.join(', ')} (fichier « ${path} »)`, step.id);
+            const file = await viaHost(step, () => stores.read(step.tool, step.store, path));
+            const bytes = new Uint8Array(Buffer.from(file.base64, 'base64'));
+            output = await readFormat(step, bytes, { name: file.name, path: file.name, size: file.size }, sheet, file.name);
+          }
+          dataInChars += textSize(output);
+          results[step.id] = output;
+          break;
+        }
+        case 'write_store': {
+          const stores = storeHost(step);
+          const base = { outil: step.tool, espace: step.store, ecriture: step.write };
+          input = base;
+          if (step.write === 'record') {
+            const base = step.value ? resolveValue(step.value, scope) : {};
+            if (!base || typeof base !== 'object' || Array.isArray(base)) throw new StepFailure("L'élément enregistré doit être un objet (des champs et leurs valeurs)", step.id);
+            const value: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+            for (const [k, v] of Object.entries(step.fields ?? {})) setField(value, k, resolveValue(v, scope));
+            checkSize(step, value, 'Élément enregistré');
+            const recordId = step.record_id ? asText(resolveValue(step.record_id, scope)) || null : null;
+            input = { ...base, identifiant: recordId };
+            output = await viaHost(step, () => stores.put(step.tool, step.store, recordId, value));
+            dataOutChars += textSize(value);
+          } else {
+            const path = asText(resolveValue(step.name ?? { kind: 'literal', value: '' }, scope));
+            const ext = extensionOf(path);
+            if (!FORMAT_WRITE_EXTENSIONS[step.as].includes(ext))
+              throw new StepFailure(`Le format « ${step.as} » s'écrit dans un fichier ${FORMAT_WRITE_EXTENSIONS[step.as].join(', ')} (fichier « ${path} »)`, step.id);
+            const value = resolveValue(step.content ?? { kind: 'literal', value: null }, scope);
+            const heading = step.heading ? asText(resolveValue(step.heading, scope)) : undefined;
+            const bytes = await writeFormat(step, value, ext, heading);
+            input = { ...base, fichier: path, format: step.as, taille: bytes.byteLength };
+            output = await viaHost(step, () => stores.write(step.tool, step.store, path, Buffer.from(bytes).toString('base64')));
+            dataOutChars += textSize(value) + textSize(heading);
+          }
+          results[step.id] = output;
+          break;
+        }
         case 'stop': {
           const message = step.message ? String(resolveValue(step.message, scope) ?? '') : null;
           output = { outcome: step.outcome, message };
@@ -450,8 +528,8 @@ function collectRow(collect: Collect, item: unknown, scope: Scope, position: num
   return row;
 }
 
-type ReadStep = Extract<Step, { type: 'read_file' }>;
-type WriteStep = Extract<Step, { type: 'write_file' }>;
+type ReadStep = Pick<Extract<Step, { type: 'read_file' }>, 'id' | 'as' | 'delimiter' | 'header'>;
+type WriteStep = Pick<Extract<Step, { type: 'write_file' }>, 'id' | 'as' | 'delimiter' | 'sheet' | 'orientation'>;
 
 /** Contenu d'un fichier lu, selon le format demandé. Les bibliothèques ne sont chargées que si le plan en a besoin. */
 async function readFormat(step: ReadStep, bytes: Uint8Array, head: { name: string; path: string; size: number }, sheet: string | undefined, path: string) {

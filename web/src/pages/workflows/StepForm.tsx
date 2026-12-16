@@ -2,6 +2,7 @@ import { createContext, useContext, useId } from 'react';
 import { FolderBinding, type Binding, type RootOption } from './PlanSettings.tsx';
 import { IconPlus, IconX } from '../../icons.tsx';
 import { ConditionInput, ValueInput, type ValueCtx } from './ValueInput.tsx';
+import { connectorTitle } from './ConnectorPalette.tsx';
 import {
   AGGREGATE_LABEL,
   FORMAT_LABEL,
@@ -12,6 +13,7 @@ import {
   type Aggregate,
   type OnError,
   type Catalog,
+  type CatalogStore,
   type FileFormat,
   type Location,
   type Operation,
@@ -272,6 +274,12 @@ export function StepForm(p: FormProps<Step>) {
     case 'transform':
       body = <TransformForm {...(p as FormProps<StepOf<'transform'>>)} />;
       break;
+    case 'read_store':
+      body = <ReadStoreForm {...(p as FormProps<StepOf<'read_store'>>)} />;
+      break;
+    case 'write_store':
+      body = <WriteStoreForm {...(p as FormProps<StepOf<'write_store'>>)} />;
+      break;
   }
   return (
     <div className="formulaire-etape">
@@ -354,15 +362,16 @@ function IfExistsField({ value, onChange }: { value: 'fail' | 'rename'; onChange
 
 function ConnectorForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'connector'>>) {
   const op = catalog.operations.find((o) => o.ref === step.operation);
-  const connectors = [...new Set(catalog.operations.map((o) => o.connector))];
+  // Un groupe par connecteur, titré « Fournisseur · Nom » comme dans la palette.
+  const connectors = [...new Set(catalog.operations.map((o) => o.connectorId))];
   return (
     <>
       <Field label="Opération">
         <select value={step.operation} onChange={(e) => onChange({ ...step, operation: e.target.value, input: {} })}>
           {!op && <option value={step.operation}>{step.operation} (absente du catalogue)</option>}
           {connectors.map((c) => (
-            <optgroup key={c} label={c}>
-              {catalog.operations.filter((o) => o.connector === c).map((o) => (
+            <optgroup key={c} label={connectorTitle(catalog.operations.find((o) => o.connectorId === c)!)}>
+              {catalog.operations.filter((o) => o.connectorId === c).map((o) => (
                 <option key={o.ref} value={o.ref} disabled={!o.available}>
                   {o.label}{o.available ? '' : ` — ${o.reason ?? 'indisponible'}`}
                 </option>
@@ -455,6 +464,168 @@ function WriteForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'wri
         </>
       )}
       <IfExistsField value={step.if_exists} onChange={(if_exists) => onChange({ ...step, if_exists })} />
+    </>
+  );
+}
+
+/** Choix de l'espace : outils accessibles à l'agent ; en écriture, seulement ceux où il peut écrire. */
+function StoreSelect({ step, catalog, write, onPick }: { step: { tool: string; store: string }; catalog: Catalog; write: boolean; onPick: (st: CatalogStore) => void }) {
+  const stores = (catalog.stores ?? []).filter((st) => !write || st.canWrite);
+  const key = (st: { tool: string; store: string }) => `${st.tool}/${st.store}`;
+  const current = (catalog.stores ?? []).find((st) => key(st) === key(step));
+  return (
+    <>
+      <select value={key(step)} onChange={(e) => onPick(stores.find((st) => key(st) === e.target.value)!)}>
+        {!stores.some((st) => key(st) === key(step)) && <option value={key(step)}>{step.store} — outil {step.tool} (inaccessible)</option>}
+        {stores.map((st) => (
+          <option key={key(st)} value={key(st)}>
+            {st.toolName} — {st.label} ({st.type === 'data' ? 'données' : 'fichiers'}, {st.scope === 'user' ? 'personnel' : 'commun'})
+          </option>
+        ))}
+      </select>
+      {current && (
+        <span className="aide">
+          {current.scope === 'user' ? 'Espace personnel : celui du propriétaire du workflow.' : 'Espace commun à tous les utilisateurs de l’outil.'}
+          {current.canWrite ? '' : ' Lecture seule pour vous.'}
+        </span>
+      )}
+    </>
+  );
+}
+
+const DELIMITER_OPTIONS = (
+  <>
+    <option value=";">Point-virgule</option>
+    <option value=",">Virgule</option>
+    <option value={'\t'}>Tabulation</option>
+    <option value="|">Barre verticale</option>
+  </>
+);
+
+function ReadStoreForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'read_store'>>) {
+  const st = (catalog.stores ?? []).find((x) => x.tool === step.tool && x.store === step.store);
+  const pick = (x: CatalogStore) =>
+    onChange({ id: step.id, title: step.title, type: 'read_store', tool: x.tool, store: x.store, read: x.type === 'data' ? 'records' : 'file_list', as: 'text', header: true, on_error: step.on_error });
+  return (
+    <>
+      <Field label="Espace">
+        <StoreSelect step={step} catalog={catalog} write={false} onPick={pick} />
+      </Field>
+      {st?.type === 'files' && (
+        <Field label="Lire">
+          <select value={step.read} onChange={(e) => onChange({ ...step, read: e.target.value as 'file' | 'file_list', name: e.target.value === 'file' ? step.name ?? lit('') : undefined })}>
+            <option value="file_list">La liste des fichiers</option>
+            <option value="file">Un fichier</option>
+          </select>
+        </Field>
+      )}
+      {step.read === 'records' && (
+        <>
+          <Field label="Filtre (facultatif)" hint="Seuls les éléments dont ces champs ont exactement ces valeurs. Vide : tous les éléments.">
+            <PairsInput values={step.where ?? {}} onChange={(where) => onChange({ ...step, where: Object.keys(where).length ? where : undefined })} ctx={ctx} />
+          </Field>
+          <Field label="Nombre maximal (facultatif)">
+            <input type="number" min={1} max={10000} value={step.limit ?? ''} onChange={(e) => onChange({ ...step, limit: e.target.value ? Math.min(10000, Math.max(1, Math.round(Number(e.target.value)))) : undefined })} />
+          </Field>
+          <p className="aide">Résultat : steps.{step.id}.items (la liste des éléments, avec leur id), steps.{step.id}.total.</p>
+        </>
+      )}
+      {step.read === 'file_list' && <p className="aide">Résultat : la liste des fichiers ({'{'} name, size, type, updatedAt {'}'}).</p>}
+      {step.read === 'file' && (
+        <>
+          <Field label="Fichier" hint="Son nom dans l’espace ; dans une boucle sur la liste des fichiers : element.name.">
+            <ValueInput value={step.name} onChange={(name) => onChange({ ...step, name })} ctx={ctx} />
+          </Field>
+          <Field label="Format">
+            <select value={step.as} onChange={(e) => onChange({ ...step, as: e.target.value as FileFormat, delimiter: undefined, sheet: undefined, header: true })}>
+              {READ_FORMATS.map((f) => <option key={f} value={f}>{FORMAT_LABEL[f]}</option>)}
+            </select>
+          </Field>
+          {step.as === 'csv' && (
+            <Field label="Séparateur">
+              <select value={step.delimiter ?? ''} onChange={(e) => onChange({ ...step, delimiter: e.target.value || undefined })}>
+                <option value="">Deviné</option>
+                {DELIMITER_OPTIONS}
+              </select>
+            </Field>
+          )}
+          {step.as === 'excel' && (
+            <Field label="Feuille (facultatif)" hint="Vide : la première feuille.">
+              <ValueInput value={step.sheet} onChange={(sheet) => onChange({ ...step, sheet })} ctx={ctx} />
+            </Field>
+          )}
+          {(step.as === 'csv' || step.as === 'excel') && (
+            <label className="interrupteur">
+              <input type="checkbox" checked={step.header} onChange={(e) => onChange({ ...step, header: e.target.checked })} /> La première ligne donne les noms de colonnes
+            </label>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function WriteStoreForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'write_store'>>) {
+  const st = (catalog.stores ?? []).find((x) => x.tool === step.tool && x.store === step.store);
+  const pick = (x: CatalogStore) =>
+    onChange(
+      x.type === 'data'
+        ? { id: step.id, title: step.title, type: 'write_store', tool: x.tool, store: x.store, write: 'record', fields: { nom: lit('') }, as: 'text', on_error: step.on_error }
+        : { id: step.id, title: step.title, type: 'write_store', tool: x.tool, store: x.store, write: 'file', name: lit('resultat.txt'), content: lit(''), as: 'text', on_error: step.on_error },
+    );
+  return (
+    <>
+      <Field label="Espace">
+        <StoreSelect step={step} catalog={catalog} write onPick={pick} />
+      </Field>
+      {step.write === 'record' ? (
+        <>
+          <Field label="Identifiant de l’élément (facultatif)" hint="Un élément de même identifiant est remplacé. Vide : un nouvel élément, identifiant attribué par la Forge.">
+            <ValueInput value={step.record_id} onChange={(record_id) => onChange({ ...step, record_id })} ctx={ctx} />
+          </Field>
+          <Field label="Champs" hint="Le contenu de l’élément, champ par champ.">
+            <PairsInput values={step.fields ?? {}} onChange={(fields) => onChange({ ...step, fields: Object.keys(fields).length ? fields : undefined })} ctx={ctx} />
+          </Field>
+          <Field label="À partir d’un objet (facultatif)" hint="Ex. l’élément d’une boucle : ses champs sont repris, complétés par les champs ci-dessus.">
+            <ValueInput value={step.value} onChange={(value) => onChange({ ...step, value })} ctx={ctx} kinds={['ref']} />
+          </Field>
+        </>
+      ) : (
+        <>
+          <Field label="Format">
+            <select value={step.as} onChange={(e) => onChange({ ...step, as: e.target.value as FileFormat, delimiter: undefined, sheet: undefined, heading: undefined, orientation: undefined })}>
+              {catalog.formats.map((f) => <option key={f.format} value={f.format}>{FORMAT_LABEL[f.format]} ({f.write.join(' ')})</option>)}
+            </select>
+          </Field>
+          <Field label="Nom du fichier" hint={`Un fichier du même nom est remplacé.${st?.accept.length ? ` Types permis : ${st.accept.join(' ')}.` : ''}`}>
+            <ValueInput value={step.name} onChange={(name) => onChange({ ...step, name })} ctx={ctx} kinds={['literal', 'template', 'ref', 'calc']} />
+          </Field>
+          <Field label="Contenu">
+            <ValueInput value={step.content} onChange={(content) => onChange({ ...step, content })} ctx={ctx} multiline={step.as === 'text'} />
+          </Field>
+          {step.as === 'csv' && (
+            <Field label="Séparateur">
+              <select value={step.delimiter ?? ''} onChange={(e) => onChange({ ...step, delimiter: e.target.value || undefined })}>
+                <option value="">Point-virgule (Excel en France)</option>
+                <option value=",">Virgule</option>
+                <option value={'\t'}>Tabulation</option>
+                <option value="|">Barre verticale</option>
+              </select>
+            </Field>
+          )}
+          {step.as === 'excel' && (
+            <Field label="Nom de la feuille (facultatif)">
+              <input type="text" maxLength={31} value={step.sheet ?? ''} onChange={(e) => onChange({ ...step, sheet: e.target.value || undefined })} />
+            </Field>
+          )}
+          {step.as === 'pdf' && (
+            <Field label="Titre du document (facultatif)">
+              <ValueInput value={step.heading} onChange={(heading) => onChange({ ...step, heading })} ctx={ctx} />
+            </Field>
+          )}
+        </>
+      )}
+      <p className="aide">En simulation, rien n’est écrit : la carte indique ce qui serait enregistré.</p>
     </>
   );
 }

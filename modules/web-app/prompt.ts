@@ -22,13 +22,14 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
   const settings = allowed.includes('settings');
   const print = allowed.includes('print');
   const dialogs = allowed.includes('dialogs');
+  const storage = allowed.includes('storage');
   const operations = allowed.includes('connector') ? (ctx.allowedOperations ?? []) : [];
   return [
     '## Accès facultatifs fournis par la Forge (objet global « forge »)',
     "La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si",
     "la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas \"capabilities\" dans le manifeste).",
     "Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.",
-    `Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false${operations.length ? ', "connectors": ["connecteur.operation", ...]' : ''}${print ? ', "print": true|false' : ''}${dialogs ? ', "dialogs": true|false' : ''}}`,
+    `Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false${operations.length ? ', "connectors": ["connecteur.operation", ...]' : ''}${print ? ', "print": true|false' : ''}${dialogs ? ', "dialogs": true|false' : ''}${storage ? ', "stores": [...]' : ''}}`,
     ...(folders
       ? [
           "- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :",
@@ -63,6 +64,34 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
           '  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.',
         ]
       : []),
+    ...(storage
+      ? [
+          "- Espaces de stockage conservés par la Forge (ils survivent aux nouvelles versions de l'outil) : \"stores\": [...].",
+          "  Chaque espace : {\"id\": \"clients\", \"type\": \"data\"|\"files\", \"scope\": \"user\"|\"shared\", \"label\": \"Mes clients\",",
+          '   "description": "ce qu\'il contient", "edit": "owner"|"users" (espace commun seulement), "accept": [".pdf"] (fichiers),',
+          '   "required": true (à remplir avant d\'utiliser l\'outil), "personal": true (données personnelles)}.',
+          "  scope \"user\" : un espace propre à chaque utilisateur (ex. ses clients, ses saisies) ; \"shared\" : un seul espace, commun à",
+          "  tous les utilisateurs de l'outil (ex. paramétrage, documentation). edit \"owner\" : seul le concepteur modifie l'espace",
+          "  commun (les autres le lisent) ; \"users\" : tous le modifient. Suis EXACTEMENT les choix de portée de la demande validée.",
+          "  Le concepteur et l'utilisateur gèrent aussi les espaces depuis la Forge (dépôt de fichiers, saisie des données) :",
+          "  l'outil n'a pas besoin d'écran d'administration pour un espace commun réservé au concepteur, il le lit simplement.",
+          "  Données (type \"data\") : enregistrements JSON (objets), identifiés par \"id\" (texte) :",
+          "  → const clients = forge.data('clients');",
+          "    const liste = await clients.list();                       // tableau d'objets ; filtre : list({ where: { ville: 'Nantes' } })",
+          "    const c = await clients.get('c1');                        // objet ou null",
+          "    const r = await clients.put({ ...c, nom: 'Dupont' });     // crée ou remplace ; sans id, la Forge en attribue un (r.id)",
+          "    await clients.remove('c1');",
+          "    Les objets lus portent _version : renvoie-le tel quel dans put() ; si quelqu'un a modifié l'élément entre-temps, put()",
+          "    échoue (message à afficher) au lieu d'écraser sa modification. Pour un paramétrage unique : get('config') / put({ id: 'config', … }).",
+          "    Les données peuvent dater d'une version précédente de l'outil : lis-les avec tolérance (champ absent = valeur par défaut).",
+          "  Fichiers (type \"files\") : → const docs = forge.store('documentation');",
+          "    const fichiers = await docs.list();                       // [{ name, size, type, updatedAt }]",
+          "    const f = await docs.read('guide.pdf');                   // File (à lire, afficher ou proposer au téléchargement)",
+          "    await docs.write('export.xlsx', donnees); await docs.remove('ancien.csv');   // un fichier de même nom est remplacé",
+          "  Hors de la Forge (outil téléchargé), ces espaces sont indisponibles : affiche-le clairement, sans bloquer le reste.",
+          "  Jamais de mot de passe ni de clé dans un espace.",
+        ]
+      : []),
     ...(operations.length
       ? [
           "- Services de données référencés par la Forge (lecture seule) : c'est la Forge qui les interroge pour l'outil.",
@@ -78,6 +107,7 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
       : []),
     'Règles d\'usage (contrôlées automatiquement) :',
     "- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),",
+    ...(storage ? ["  forge.data('id'), forge.store('id'),"] : []),
     ...(dialogs ? ["  forge.notify('…'), forge.confirm('…')"] : []),
     "  DIRECTEMENT, avec l'identifiant écrit",
     '  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.',

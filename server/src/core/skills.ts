@@ -33,8 +33,8 @@ export const SkillSchema = z.object({
   dependencies: z.array(z.object({ name: z.string(), version: z.string() })).default([]),
   /** "forge-run" : l'outil expose window.__forge.run(files) pour le test sur les fichiers d'exemple. */
   contract: z.enum(['none', 'forge-run']).default('none'),
-  /** Capacités que les outils de ce skill peuvent déclarer (voir core/capabilities.ts). Absent = aucune. */
-  capabilities: z.array(z.enum(['local-folder', 'settings', 'connector', 'print', 'dialogs'])).default([]),
+  /** Capacités que les outils de ce skill peuvent déclarer (voir core/capabilities.ts, CAPABILITY_KINDS : même liste). Absent = aucune. */
+  capabilities: z.array(z.enum(['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage'])).default([]),
   checks: z.array(SkillCheckSchema).default([]),
 });
 

@@ -17,7 +17,7 @@ import type { CheckResult, Finding } from './types.ts';
 /** Règle par défaut, si la politique en base est antérieure à la règle (elle reste exécutée, bloquante). */
 export const CAPS_RULE: ResolvedRule = {
   id: 'caps.declared',
-  title: 'Accès déclarés et respectés (dossiers, réglages, connecteurs, messages)',
+  title: 'Accès déclarés et respectés (dossiers, réglages, connecteurs, messages, espaces de stockage)',
   description: 'Le code n\'utilise que les accès déclarés, par le SDK de la Forge, sans détour.',
   enabled: true,
   severity: 'blocking',
@@ -28,6 +28,8 @@ const SLOT_METHODS: Record<string, 'read' | 'write'> = { 'forge.files': 'read', 
 const OTHER_METHODS = new Set(['forge.ready', 'forge.slot']);
 const SETTINGS_METHODS = new Set(['forge.settings.get', 'forge.settings.set']);
 const DIALOG_METHODS = new Set(['forge.notify', 'forge.confirm']);
+/** Espaces de stockage : forge.data('id') (données), forge.store('id') (fichiers). */
+const STORE_METHODS: Record<string, 'data' | 'files'> = { 'forge.data': 'data', 'forge.store': 'files' };
 
 export function capabilityCheck(
   html: string,
@@ -59,6 +61,8 @@ export function capabilityCheck(
         findings.push({ message: `SDK de la Forge version ${version} : les connecteurs demandent la version ${SDK_MIN_VERSION.connectors} ou plus (republier l'outil)`, location });
       if (caps.dialogs && version < SDK_MIN_VERSION.dialogs)
         findings.push({ message: `SDK de la Forge version ${version} : les messages demandent la version ${SDK_MIN_VERSION.dialogs} ou plus (republier l'outil)`, location });
+      if (caps.stores?.length && version < SDK_MIN_VERSION.stores)
+        findings.push({ message: `SDK de la Forge version ${version} : les espaces de stockage demandent la version ${SDK_MIN_VERSION.stores} ou plus (republier l'outil)`, location });
     }
   }
   const declared = !isEmpty(caps);
@@ -69,10 +73,15 @@ export function capabilityCheck(
   const uses =
     declared || facts.sdkScripts.length
       ? facts.forgeUses
-      : facts.forgeUses.filter((u) => u.kind === 'call' && (u.path in SLOT_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call'));
+      : facts.forgeUses.filter(
+          (u) => u.kind === 'call' && (u.path in SLOT_METHODS || u.path in STORE_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call'),
+        );
   for (const u of uses) {
     if (u.kind === 'indirect') {
-      findings.push({ message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.confirm('…') ou forge.notify('…') directement`, location: u.line });
+      findings.push({
+        message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.data('…'), forge.store('…'), forge.confirm('…') ou forge.notify('…') directement`,
+        location: u.line,
+      });
       continue;
     }
     const access = SLOT_METHODS[u.path];
@@ -90,6 +99,15 @@ export function capabilityCheck(
       else if (!caps.connectors.includes(u.slot)) findings.push({ message: `forge.call('${u.slot}') : opération non déclarée dans le manifeste ("connectors")`, location: u.line });
     } else if (SETTINGS_METHODS.has(u.path)) {
       if (!caps.settings) findings.push({ message: `${u.path}() : réglages non déclarés dans le manifeste ("settings": true)`, location: u.line });
+    } else if (u.path in STORE_METHODS) {
+      const type = STORE_METHODS[u.path];
+      if (typeof u.slot !== 'string') findings.push({ message: `${u.path}() doit recevoir l'identifiant de l'espace écrit en toutes lettres (ex. ${u.path}('clients'))`, location: u.line });
+      else {
+        const store = (caps.stores ?? []).find((s) => s.id === u.slot);
+        if (!store) findings.push({ message: `${u.path}('${u.slot}') : espace de stockage non déclaré dans le manifeste ("stores")`, location: u.line });
+        else if (store.type !== type)
+          findings.push({ message: `${u.path}('${u.slot}') : l'espace est déclaré ${store.type === 'data' ? 'pour des données (forge.data)' : 'pour des fichiers (forge.store)'}`, location: u.line });
+      }
     } else if (DIALOG_METHODS.has(u.path)) {
       if (!caps.dialogs) findings.push({ message: `${u.path}() : messages non déclarés dans le manifeste ("dialogs": true)`, location: u.line });
     } else if (!OTHER_METHODS.has(u.path)) {

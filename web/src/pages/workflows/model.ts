@@ -47,7 +47,7 @@ export interface OnError {
   value?: Value;
 }
 /** Cartes dont l'échec peut être contourné. */
-export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file'];
+export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'read_store', 'write_store'];
 
 export type Step = Base &
   (
@@ -74,7 +74,50 @@ export type Step = Base &
       }
     | { type: 'move_file'; from: string; path: Value; to: string; folder?: Value; if_exists: IfExists; on_error?: OnError }
     | { type: 'transform'; items: Value; as: string; operations: Operation[] }
+    | {
+        type: 'read_store';
+        tool: string;
+        store: string;
+        read: 'records' | 'file_list' | 'file';
+        where?: Record<string, Value>;
+        limit?: number;
+        name?: Value;
+        as: FileFormat;
+        delimiter?: string;
+        header: boolean;
+        sheet?: Value;
+        on_error?: OnError;
+      }
+    | {
+        type: 'write_store';
+        tool: string;
+        store: string;
+        write: 'record' | 'file';
+        record_id?: Value;
+        value?: Value;
+        fields?: Record<string, Value>;
+        name?: Value;
+        content?: Value;
+        as: FileFormat;
+        delimiter?: string;
+        sheet?: string;
+        heading?: Value;
+        orientation?: 'portrait' | 'landscape';
+        on_error?: OnError;
+      }
   );
+
+/** Espace de stockage d'un outil, que l'agent peut lire (et écrire si canWrite) depuis un workflow. */
+export interface CatalogStore {
+  tool: string;
+  toolName: string;
+  store: string;
+  label: string;
+  type: 'data' | 'files';
+  scope: 'user' | 'shared';
+  accept: string[];
+  canWrite: boolean;
+}
 export type StepType = Step['type'];
 export type StepOf<T extends StepType> = Extract<Step, { type: T }>;
 
@@ -123,6 +166,8 @@ export interface CatalogOperation {
   connectorId: string;
   connector: string;
   provider: string;
+  /** Types de service du connecteur (« Mail », « Annuaire »…), pour la recherche de la palette. */
+  serviceTypes?: string[];
   label: string;
   description: string;
   effect: string;
@@ -151,6 +196,7 @@ export interface Catalog {
   calculations: Calculation[];
   aggregates: Aggregate[];
   formats: { format: FileFormat; read: string[] | null; write: string[] }[];
+  stores?: CatalogStore[];
 }
 
 export interface ConnectorQuota {
@@ -268,7 +314,7 @@ export const RUN_STATUS: Record<RunStatus, { label: string; tone: 'ok' | 'ko' | 
 export interface Brick {
   type: StepType;
   label: string;
-  group: 'Données' | 'Fichiers' | 'Logique' | 'Résultat';
+  group: 'Données' | 'Fichiers' | 'Espaces des outils' | 'Logique' | 'Résultat';
   help: string;
   /** Préfixe des identifiants d'étape. */
   prefix: string;
@@ -282,6 +328,8 @@ export const BRICKS: Brick[] = [
   { type: 'read_file', label: 'Lire un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF.', prefix: 'lecture' },
   { type: 'write_file', label: 'Déposer un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF ; jamais d’écrasement.', prefix: 'depot' },
   { type: 'move_file', label: 'Déplacer un fichier', group: 'Fichiers', help: 'D’un emplacement à un autre (archivage).', prefix: 'deplacement' },
+  { type: 'read_store', label: 'Lire un espace d’outil', group: 'Espaces des outils', help: 'Données ou fichiers conservés par un outil de la Forge.', prefix: 'espace' },
+  { type: 'write_store', label: 'Écrire dans un espace d’outil', group: 'Espaces des outils', help: 'Enregistre un élément ou dépose un fichier dans un espace d’outil.', prefix: 'enregistrement' },
   { type: 'for_each', label: 'Pour chaque élément', group: 'Logique', help: 'Répète des étapes pour chaque élément d’une liste.', prefix: 'boucle' },
   { type: 'if', label: 'Si… sinon', group: 'Logique', help: 'Exécute des étapes selon une condition.', prefix: 'condition' },
   { type: 'stop', label: 'Arrêter', group: 'Logique', help: 'Termine l’exécution, en succès ou en échec.', prefix: 'arret' },
@@ -293,7 +341,7 @@ export const lit = (value: string | number | boolean | null): Value => ({ kind: 
 export const ref = (path: string): Value => ({ kind: 'ref', path });
 
 /** Nouvelle étape, de forme valide (les emplacements manquants sont ajoutés au plan par l'appelant). */
-export function newStep(type: StepType, id: string, ctx: { operation?: string; readLocation?: string; writeLocation?: string; moveFrom?: string }): Step {
+export function newStep(type: StepType, id: string, ctx: { operation?: string; readLocation?: string; writeLocation?: string; moveFrom?: string; store?: CatalogStore }): Step {
   switch (type) {
     case 'connector':
       return { id, type, operation: ctx.operation!, input: {} };
@@ -317,6 +365,16 @@ export function newStep(type: StepType, id: string, ctx: { operation?: string; r
       return { id, type, outcome: 'success' };
     case 'output':
       return { id, type, label: 'Résultat', value: lit('') };
+    case 'read_store': {
+      const st = ctx.store!;
+      return { id, type, tool: st.tool, store: st.store, read: st.type === 'data' ? 'records' : 'file_list', as: 'text', header: true };
+    }
+    case 'write_store': {
+      const st = ctx.store!;
+      return st.type === 'data'
+        ? { id, type, tool: st.tool, store: st.store, write: 'record', fields: { nom: lit('') }, as: 'text' }
+        : { id, type, tool: st.tool, store: st.store, write: 'file', name: lit(`resultat${st.accept.find((e) => ['.txt', '.csv', '.json'].includes(e)) ?? '.txt'}`), content: lit(''), as: 'text' };
+    }
   }
 }
 
@@ -480,6 +538,12 @@ function ownFields(s: Step, catalog: Catalog | null): string[] {
     case 'write_file':
     case 'move_file':
       return ['name', 'path', 'renamed', 'simulated'];
+    case 'read_store':
+      if (s.read === 'records') return ['items', 'total'];
+      if (s.read === 'file') return ['content', 'name', 'size', ...(s.as === 'csv' || s.as === 'excel' ? ['columns', 'rowCount'] : []), ...(s.as === 'pdf' ? ['pages', 'pageCount'] : [])];
+      return [];
+    case 'write_store':
+      return s.write === 'record' ? ['id', 'version', 'simulated'] : ['name', 'size', 'simulated'];
     case 'for_each':
       return s.collect ? ['count', 'rows'] : ['count'];
     case 'if':
@@ -691,9 +755,23 @@ export function stepSubtitle(s: Step, plan: Plan, catalog: Catalog | null): stri
       return `${valueText(s.path, c)} dans ${loc(s.location)} · ${FORMAT_LABEL[s.as]}`;
     case 'move_file':
       return `${valueText(s.path, c)} : ${loc(s.from)} → ${loc(s.to)}`;
+    case 'read_store': {
+      const st = storeLabel(s.tool, s.store, catalog);
+      return s.read === 'records' ? `éléments de ${st}` : s.read === 'file_list' ? `fichiers de ${st}` : `${valueText(s.name, c)} de ${st} · ${FORMAT_LABEL[s.as]}`;
+    }
+    case 'write_store': {
+      const st = storeLabel(s.tool, s.store, catalog);
+      return s.write === 'record' ? `élément dans ${st}` : `${valueText(s.name, c)} dans ${st} · ${FORMAT_LABEL[s.as]}`;
+    }
     case 'transform':
       return `${valueText(s.items, c)} · ${s.operations.map((o) => OPERATION_LABEL[o.op].toLowerCase()).join(', ')}`;
   }
+}
+
+/** « Paramétrage (Mon outil) » d'après le catalogue, ou les identifiants. */
+export function storeLabel(tool: string, store: string, catalog: Catalog | null): string {
+  const st = catalog?.stores?.find((x) => x.tool === tool && x.store === store);
+  return st ? `« ${st.label} » (${st.toolName})` : `« ${store} » (outil ${tool})`;
 }
 
 export function emptyPlan(name = 'Nouveau workflow'): Plan {

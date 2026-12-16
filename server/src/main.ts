@@ -8,6 +8,7 @@ import { buildApp, buildToolsApp } from './http/server.ts';
 import { closeBrowser } from './checks/runtime.ts';
 import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
 import { recoverInterruptedAssistants } from './workflows/assistant.ts';
+import { cleanupToolStorage } from './storage/stores.ts';
 
 async function main() {
   getDb();
@@ -20,6 +21,9 @@ async function main() {
   const assisted = recoverInterruptedAssistants();
   if (assisted) console.log(`  ${assisted} traitement(s) de l'assistant des workflows interrompu(s) par l'arrêt du serveur.`);
   purgeRuns();
+  const storage = cleanupToolStorage();
+  if (storage.removed) console.log(`  Espaces de stockage : ${storage.removed} fichier(s) orphelin(s) supprimé(s).`);
+  if (storage.missing) console.log(`  Espaces de stockage : ${storage.missing} fichier(s) manquant(s) sur disque (voir data/tool-storage).`);
   await loadModules();
   const cfg = getAppConfig();
   const app = await buildApp();

@@ -222,6 +222,37 @@ CREATE TABLE IF NOT EXISTS tool_contexts (
   PRIMARY KEY (user_id, tool_id)
 );
 
+-- Espaces de stockage des outils (storage/stores.ts) : données (un enregistrement JSON chiffré par ligne) et fichiers
+-- (contenu chiffré sur disque, sous data/tool-storage/<outil>/<id>, métadonnées ici). scope_user = 0 : espace commun.
+CREATE TABLE IF NOT EXISTS tool_records (
+  tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
+  store_id TEXT NOT NULL,
+  scope_user INTEGER NOT NULL DEFAULT 0,
+  record_id TEXT NOT NULL,
+  data TEXT NOT NULL,          -- JSON chiffré (AES-256-GCM)
+  size INTEGER NOT NULL,       -- taille du JSON en clair (octets) : quotas
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  PRIMARY KEY (tool_id, store_id, scope_user, record_id)
+);
+CREATE TABLE IF NOT EXISTS tool_files (
+  id TEXT PRIMARY KEY,         -- identifiant aléatoire : nom du fichier sur disque
+  tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
+  store_id TEXT NOT NULL,
+  scope_user INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,          -- nom affiché (jamais utilisé sur disque)
+  mime TEXT,
+  size INTEGER NOT NULL,       -- taille en clair
+  sha256 TEXT NOT NULL,        -- empreinte du contenu en clair (intégrité)
+  file_key TEXT NOT NULL,      -- clé propre au fichier, chiffrée par la clé de la Forge
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tool_id, store_id, scope_user, name)
+);
+
 -- Appels aux connecteurs par la passerelle (ADR-001, phase 2) : quotas, statistiques, traçabilité.
 -- Jamais le contenu des requêtes ni des réponses : opération, résultat, durée, volume.
 CREATE TABLE IF NOT EXISTS connector_calls (
@@ -255,6 +286,15 @@ CREATE TABLE IF NOT EXISTS connector_tokens (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   last_used_at TEXT,
   PRIMARY KEY (user_id, connector_id)
+);
+
+-- Secrets des connecteurs saisis dans la console (identifiant et secret du client OAuth, clés d'API) : chiffrés
+-- (AES-256-GCM, clé dérivée de FORGE_SECRET), jamais renvoyés au navigateur. La fiche ne porte que le nom CONNECTOR_….
+CREATE TABLE IF NOT EXISTS connector_secrets (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 
 -- Catalogue des connecteurs : une fiche par connecteur, chacune avec ses versions (docs/CONNECTEURS.md).

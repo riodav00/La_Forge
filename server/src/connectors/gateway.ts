@@ -12,7 +12,7 @@
  * 7. trace (connector_calls) : qui, quel outil, quelle opération, résultat, durée, volume — jamais le contenu.
  */
 import { all, one, run } from '../core/db.ts';
-import { connectorAvailability, connectorRecords, currentConnectors, findOperation, type Connector, type InputField, type Operation } from '../core/connectors.ts';
+import { connectorAvailability, connectorRecords, currentConnectors, findOperation, PATH_VARIABLE, type Connector, type InputField, type Operation } from '../core/connectors.ts';
 import { readSecret } from '../core/secrets.ts';
 import { applicationToken, consentMessage, rejectUserAuthorization, userToken } from './oauth.ts';
 
@@ -122,7 +122,13 @@ export function validateInput(op: Operation, raw: unknown): Map<string, string> 
 /** URL figée du catalogue : chemin (entrées « {nom} » encodées) puis paramètres de requête. */
 export function buildUrl(c: Connector, op: Operation, values: Map<string, string>): URL {
   const used = new Set<string>();
-  const path = op.path.replace(/\{([a-z][a-z0-9_]*)\}/g, (_m, name: string) => {
+  const path = op.path.replace(PATH_VARIABLE, (_m, name: string) => {
+    if (!(name in op.input))
+      throw new ConnectorError(
+        `Fiche du connecteur à corriger : la variable « {${name}} » du chemin de « ${op.label} » ne correspond à aucune entrée (voir la fiche du connecteur, paramètres de l'opération).`,
+        500,
+        'definition',
+      );
     used.add(name);
     return encodeURIComponent(values.get(name) ?? '');
   });
@@ -281,11 +287,41 @@ async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array>
   return out;
 }
 
-function upstreamMessage(data: unknown): string | null {
-  if (!isRecord(data)) return null;
-  for (const k of ['erreur', 'message', 'error', 'detail']) if (typeof data[k] === 'string') return (data[k] as string).slice(0, 200);
+/** Clés où les API rangent le motif d'un refus, de la plus explicite à la plus vague. */
+const REASON_KEYS = ['error_description', 'message', 'detail', 'erreur', 'description', 'faultstring', 'title', 'reason', 'error', 'msg'];
+/** Enveloppes d'erreur dans lesquelles chercher plus profond (objet ou liste). */
+const ENVELOPE_KEYS = ['error', 'errors', 'erreur', 'erreurs', 'fault', 'problem', 'details', 'error_details'];
+
+/**
+ * Motif d'un refus, quelle que soit la forme de la réponse : texte à la racine (« message », « detail »…),
+ * enveloppe (« error »: {"message": …}, « errors »: [{"message": …}], « fault »: {"faultstring": …}), RFC 7807
+ * (« title » / « detail »), OAuth 2.0 (« error_description »). Recherche en largeur, sur 4 niveaux au plus.
+ */
+export function upstreamMessage(data: unknown): string | null {
+  let level: unknown[] = [data];
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const next: unknown[] = [];
+    for (const node of level) {
+      if (Array.isArray(node)) {
+        next.push(...node.slice(0, 3));
+        continue;
+      }
+      if (!isRecord(node)) continue;
+      for (const k of REASON_KEYS) {
+        const v = node[k];
+        // Un code seul (« invalid_request », « PERMISSION_DENIED ») est moins parlant qu'une phrase : gardé en dernier recours.
+        if (typeof v === 'string' && v.trim() && /\s/.test(v.trim())) return clean(v);
+      }
+      for (const k of ENVELOPE_KEYS) if (node[k] && typeof node[k] === 'object') next.push(node[k]);
+    }
+    level = next;
+  }
+  // Pas de phrase : premier code d'erreur trouvé à la racine (ex. {"error": "invalid_grant"}).
+  if (isRecord(data)) for (const k of REASON_KEYS) if (typeof data[k] === 'string' && (data[k] as string).trim()) return clean(data[k] as string);
   return null;
 }
+
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
 
 export async function callOperation(ref: string, rawInput: unknown, ctx: CallContext): Promise<CallResult> {
   if (ctx.test && ctx.declared !== null) throw new ConnectorError('Essai réservé à la console.', 403, 'undeclared');

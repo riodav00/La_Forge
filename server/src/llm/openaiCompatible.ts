@@ -1,5 +1,5 @@
 import type { LlmProviderConfig } from '../core/config.ts';
-import { LlmConfigError, LlmError, type LlmCapabilities, type LlmMessage, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
+import { LlmConfigError, LlmBudgetError, LlmError, type LlmCapabilities, type LlmMessage, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
 
 /** Tout service exposant /chat/completions (OpenAI, Azure OpenAI, Mistral, vLLM, Ollama...). */
 export class OpenAiCompatibleProvider implements LlmProvider {
@@ -111,6 +111,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       if (!res.ok) {
         const detail = (await res.text()).slice(0, 500);
         if (res.status === 401 || res.status === 403) throw new LlmConfigError("Votre clé d'accès au service d'intelligence artificielle a été refusée (invalide, expirée ou budget atteint). Contactez un administrateur.");
+        if (isBudgetRefusal(detail)) throw new LlmBudgetError(`LLM HTTP ${res.status} : ${detail}`, budgetFromRefusal(detail));
         throw new LlmError(`LLM HTTP ${res.status} : ${detail}`, res.status === 429 || res.status >= 500);
       }
       const streamed = /text\/event-stream/i.test(res.headers.get('content-type') ?? '');
@@ -263,4 +264,17 @@ function withAttachments(req: LlmRequest): unknown[] {
       ],
     };
   });
+}
+
+/** Refus de budget du proxy LiteLLM (« budget_exceeded », « ExceededBudget ») ou d'un fournisseur (crédit épuisé). */
+export function isBudgetRefusal(detail: string): boolean {
+  return /budget_exceeded|ExceededBudget|over (its |the )?\S* ?budget|insufficient.?(funds|credit|quota)|credit balance/i.test(detail);
+}
+
+/** « Key over 30d budget. Spend=$20.1040, Limit=$20.00 » → dépense, plafond et période. */
+export function budgetFromRefusal(detail: string): { spend?: number; maxBudget?: number; duration?: string | null } {
+  const spend = detail.match(/Spend\s*=\s*\$?\s*([\d.]+)/i)?.[1];
+  const limit = detail.match(/(?:Limit|Max(?:imum)?[ _]?budget|Budget)\s*=\s*\$?\s*([\d.]+)/i)?.[1];
+  const duration = detail.match(/over (\d+(?:s|m|h|d|w|mo))\b budget/i)?.[1] ?? null;
+  return { ...(spend ? { spend: Number(spend) } : {}), ...(limit ? { maxBudget: Number(limit) } : {}), duration };
 }

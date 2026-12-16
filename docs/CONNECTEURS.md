@@ -52,7 +52,8 @@ Ci-dessous, les champs d'un connecteur, tels qu'en mode expert :
 
 | Champ | Rôle |
 |---|---|
-| `id`, `name`, `provider`, `description` | identité affichée à l'administrateur, à l'utilisateur (panneau « Accès de cet outil ») et à l'IA |
+| `id`, `name`, `provider`, `description` | identité affichée à l'administrateur, à l'utilisateur (panneau « Accès et données ») et à l'IA |
+| `serviceTypes` | facultatif : types de service en mots simples (« Mail », « Messagerie », « Annuaire »…, 10 au plus). La palette des workflows les cherche avec le fournisseur et le nom ; sans effet sur les appels |
 | `baseUrl` | adresse du service, **HTTPS obligatoire** |
 | `apiVersion`, `docsUrl` | version de l'API décrite et lien vers sa documentation |
 | `auth` | `none` · `api-key` (`in: header\|query`, `name`, `secret`) · `bearer` (`secret`) · `oauth2-client-credentials` · `oauth2-authorization-code` (voir « OAuth 2.0 ») · `entra-delegated` (`scopes`) |
@@ -66,7 +67,7 @@ Chaque opération décrit :
 | Champ | Rôle |
 |---|---|
 | `id`, `label`, `description` | identifiant (`connecteur.operation` dans le code de l'outil) et libellés |
-| `method`, `path` | `GET` uniquement à ce stade. Chemin relatif ; `{nom}` est remplacé par l'entrée de même nom, encodée |
+| `method`, `path` | `GET` uniquement à ce stade. Chemin relatif ; `{nom}` est remplacé par l'entrée **obligatoire** de même nom (minuscules, chiffres, `_`), encodée. Toute autre variable (`{userId}`…) est refusée à l'enregistrement : la renommer comme une entrée, ou écrire dans le chemin la valeur fixe que donne la documentation (ex. valeur désignant l'utilisateur connecté). L'assistant rapproche lui-même `{userId}` de l'entrée `user_id` (ou de celle dont `param` vaut `userId`) |
 | `input` | entrées permises : `type` (`string`, `integer`, `number`, `boolean`), `required`, `minLength`, `maxLength` (200 par défaut), `pattern`, `enum`, `min`, `max`, `param` (nom envoyé à l'API). **Tout autre paramètre est refusé.** |
 | `output.pick` | **facultatif**. Sans lui, la réponse est transmise **en entier**. Avec lui, la réponse est restreinte aux champs listés (`total`, `items[].code`, `items[].adresse.ville`), sur décision de la DSI, par exemple pour une API interne qui renvoie plus que nécessaire. |
 | `output.fields` | **facultatif** : description des champs utiles, pour l'IA qui écrit l'outil. Ne filtre rien. |
@@ -142,6 +143,16 @@ Les clés d'API ne figurent jamais dans le catalogue, en base, dans le navigateu
 que le **nom** du secret, qui commence obligatoirement par `CONNECTOR_`. Ainsi, aucun connecteur ne peut emporter une clé
 de la plateforme (`FORGE_SECRET`, clés des LLM).
 
+**Saisie dans la console (recommandé).** La chaîne d'authentification de chaque connecteur propose « Saisir les
+identifiants » : clé d'API, ou Client ID et Client secret OAuth. C'est possible dès la création, avant l'enregistrement.
+- Les valeurs sont chiffrées en base (table `connector_secrets`, AES-256-GCM, clé dérivée de `FORGE_SECRET`).
+- Le navigateur ne les relit jamais : seuls leur présence, leur date et leur auteur sont affichés. « Effacer » les retire.
+- La fiche ne porte que leur référence `CONNECTOR_…`, créée automatiquement d'après l'identifiant du connecteur.
+- Saisie, remplacement et effacement figurent au journal d'audit (`connector.secret.*`), sans la valeur.
+- Changer `FORGE_SECRET` rend ces valeurs illisibles : il faut les ressaisir.
+
+Une valeur saisie dans la console prime sur les sources ci-dessous, qui restent possibles :
+
 | `secrets.provider` (`config/app.yaml`) | Source |
 |---|---|
 | `env` (par défaut) | variable d'environnement, par exemple `CONNECTOR_SIRENE_KEY=…` dans `.env`. Le fichier est relu quand il change, pour les seuls noms `CONNECTOR_…` : pas besoin de redémarrer. Une valeur du `.env` prime sur l'environnement du processus. |
@@ -199,7 +210,7 @@ expiration. Une seule demande part à la fois. Console : « Tester l'obtention d
 
 **Authorization Code.** Chaque utilisateur autorise la Forge **une fois par service**. L'autorisation sert à tous ses
 outils et à ses workflows :
-- **Se connecter / Se déconnecter** : dans la zone « Accès de cet outil » de chaque outil qui utilise le service, et dans
+- **Se connecter / Se déconnecter** : dans la panneau « Accès et données » de l’outil de chaque outil qui utilise le service, et dans
   **Préférences › Connexions aux services** (utile aux workflows, qui n'ont pas de zone d'accès). Si l'utilisateur est
   déjà connecté depuis un autre outil, la connexion est reprise telle quelle.
 - **Sans connexion**, l'appel est refusé avec le code `consent_required`. L'outil affiche le message, et la zone d'accès
@@ -265,7 +276,7 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
 
 ## Pour l'utilisateur
 
-- **Panneau « Accès de cet outil »** : chaque service utilisé y figure (« Rechercher une entreprise — Annuaire des
+- **Panneau « Accès et données »** : chaque service utilisé y figure (« Rechercher une entreprise — Annuaire des
   entreprises, interrogé par la Forge, en lecture »), avec sa source, ou le motif d'indisponibilité.
 - **Pendant l'essai d'un outil en création** : les appels passent par la demande en cours, et seul son auteur peut les faire.
 - **Outil téléchargé** : `forge.call` échoue avec le message « ouvrez l'outil dans la Forge ». Le reste de l'outil fonctionne.
@@ -281,6 +292,8 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
 | `POST /api/admin/connectors` · `PUT …/:id` (`baseVersion`) · `POST …/:id/restore` | création (coupée), nouvelle version, retour arrière : objet (`connector`) ou YAML (`yaml`) |
 | `POST /api/admin/connectors/validate` | vérification sans enregistrement, avec l'impact sur la version en vigueur |
 | `PUT /api/admin/connectors/:id/status` · `PUT …/:id/archived` | interrupteur d'urgence ; retrait du catalogue, restaurable |
+| `GET /api/admin/connectors/:id/dependents` | outils (publiés ou en quarantaine) et workflows non archivés qui utilisent encore le connecteur |
+| `DELETE /api/admin/connectors/:id` | suppression définitive d'une fiche **déjà retirée**, **refusée** tant qu'un outil publié ou un workflow non archivé l'utilise (rescan d'abord : les outils passent en quarantaine) : versions, connexions des utilisateurs, identifiants saisis dans la Forge que nul autre connecteur ne désigne, brouillons de l'assistant, historique d'appels ; l'identifiant redevient libre, l'audit garde la trace |
 | `POST /api/admin/connectors/test` | essai par l'administrateur, éventuellement d'une définition non enregistrée (`connector`) |
 | `POST /api/admin/connector-assistant` · `POST …/:id/build` · `GET`/`DELETE …/:id` | assistant : analyse (lien, fichier ou texte ; `connectorId` pour une mise à jour), définition, reprise |
 

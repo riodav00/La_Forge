@@ -12,7 +12,7 @@ import {
   IconFilter,
   IconFlag,
   IconFolder,
-  IconMove,
+  IconMove, IconDatabase,
   IconPin,
   IconPlug,
   IconPlay,
@@ -24,6 +24,7 @@ import {
 } from '../../icons.tsx';
 import { PlanSettings, type Binding, type RootOption } from './PlanSettings.tsx';
 import { AssistantPanel } from './AssistantPanel.tsx';
+import { ConnectorPalette } from './ConnectorPalette.tsx';
 import { RunBadge, RunHistory, RunLauncher, RunResult, StepRuns } from './RunPanel.tsx';
 import { WorkflowUsagePanel } from '../../usage.tsx';
 import { PlacesContext, StepForm } from './StepForm.tsx';
@@ -85,6 +86,8 @@ const TYPE_ICON: Record<StepType, typeof IconPlug> = {
   read_file: IconFileIn,
   write_file: IconFileOut,
   move_file: IconMove,
+  read_store: IconDatabase,
+  write_store: IconDatabase,
   for_each: IconRepeat,
   if: IconBranch,
   stop: IconFlag,
@@ -305,6 +308,11 @@ function WorkflowEditorPage() {
       const w = ensureLocation(p, 'write', { id: 'archive', label: 'Archive' }, r.id);
       p = w.plan;
       ctx.writeLocation = w.id;
+    }
+    if (type === 'read_store' || type === 'write_store') {
+      // Premier espace utilisable (en écriture pour « Écrire ») : l'agent en choisit un autre sur la carte.
+      ctx.store = (catalog?.stores ?? []).find((st) => type === 'read_store' || st.canWrite);
+      if (!ctx.store) return;
     }
     if (type === 'write_file') {
       const w = ensureLocation(p, 'write', { id: 'sortie', label: 'Sortie' });
@@ -544,17 +552,24 @@ function WorkflowEditorPage() {
                           <Icon /> {b.label}
                         </button>
                         {!availableOps.length && <div className="aide">Aucun connecteur ouvert aux workflows.</div>}
-                        {paletteOps && (
-                          <div className="sous-briques">
-                            {availableOps.map((o) => (
-                              <button key={o.ref} type="button" className="brique petite" disabled={!o.available} title={o.available ? o.description : o.reason ?? ''} onClick={() => add('connector', o.ref)}>
-                                {o.label} <span className="aide">· {o.connector}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        {paletteOps && availableOps.length > 0 && <ConnectorPalette operations={availableOps} onPick={(ref) => add('connector', ref)} />}
                       </div>
                     );
+                  if (b.type === 'read_store' || b.type === 'write_store') {
+                    const usable = (catalog?.stores ?? []).filter((st) => b.type === 'read_store' || st.canWrite);
+                    return (
+                      <button
+                        key={b.type}
+                        type="button"
+                        className="brique"
+                        disabled={!usable.length}
+                        title={usable.length ? b.help : b.type === 'read_store' ? 'Aucun outil à espaces de stockage accessible.' : 'Aucun espace d’outil où vous pouvez écrire.'}
+                        onClick={() => add(b.type)}
+                      >
+                        <Icon /> {b.label}
+                      </button>
+                    );
+                  }
                   return (
                     <button key={b.type} type="button" className="brique" title={b.help} onClick={() => add(b.type)}>
                       <Icon /> {b.label}

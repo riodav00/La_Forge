@@ -64,6 +64,7 @@ export function buildAnalyzeRequest(args: {
   const caps = allowedCapabilities(args.skill);
   const folders = caps.includes('local-folder');
   const settings = caps.includes('settings');
+  const storage = caps.includes('storage');
   const services = allowedOperations(args.skill).map((ref) => {
     const d = describeOperation(ref);
     return d ? `${d.label} (${d.connector})` : ref;
@@ -77,6 +78,15 @@ export function buildAnalyzeRequest(args: {
         ]
       : []),
     ...(settings ? ["mémoriser les réglages de l'utilisateur d'une utilisation à l'autre (préférences, dernières valeurs saisies)"] : []),
+    ...(storage
+      ? [
+          "conserver dans la Forge des données (ex. une liste de clients, un paramétrage) ou des fichiers (ex. une documentation PDF), " +
+            "soit propres à chaque utilisateur, soit communs à tous ceux qui utilisent l'outil ; un espace commun est modifiable " +
+            "par le concepteur seul ou par tous les utilisateurs, au choix. Le plan doit dire, pour chaque espace, ce qu'il contient, " +
+            "s'il est propre à chaque utilisateur ou commun, et qui peut modifier un espace commun ; si ce n'est pas clair, pose la question. " +
+            "Les données personnelles (ex. coordonnées de clients) sont possibles : le plan le signale",
+        ]
+      : []),
     ...(services.length
       ? [`interroger, par la Forge et en lecture seule, ces services de données référencés : ${services.join(' ; ')}`]
       : []),
@@ -84,8 +94,8 @@ export function buildAnalyzeRequest(args: {
   const outOfScope = [
     services.length ? "accès à un site ou à un service non référencé ci-dessus, envoi d'e-mails" : "accès à Internet ou à un site, envoi d'e-mails",
     folders ? "accès à un dossier précis imposé par l'outil (chemin écrit dans l'outil)" : 'dossiers partagés',
-    'base de données',
-    ...(settings ? [] : ['conservation de données entre deux utilisations']),
+    storage ? 'base de données extérieure à la Forge' : 'base de données',
+    ...(settings || storage ? [] : ['conservation de données entre deux utilisations']),
     'données sensibles',
   ].join(', ');
   const system = [

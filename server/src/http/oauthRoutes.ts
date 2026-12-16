@@ -8,6 +8,8 @@
  * - Console : nombre de connectés, déconnexion de tous, essai d'obtention d'un jeton (Client Credentials).
  * - Console, sur la définition affichée (enregistrée ou non, dès la création) : chaîne d'authentification
  *   POST /api/admin/connectors/auth/{check,token,connect,disconnect}  { connector }
+ * - Console, secrets des connecteurs saisis dans la Forge (chiffrés en base, jamais relus par le navigateur) :
+ *   GET /api/admin/connectors/secrets?names=  ·  PUT|DELETE /api/admin/connectors/secrets/:name
  */
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -23,7 +25,7 @@ import {
   oauthRedirectUri,
   type Connector,
 } from '../core/connectors.ts';
-import { secretStatus } from '../core/secrets.ts';
+import { deleteStoredSecret, secretSource, secretStatus, setStoredSecret, storedSecretInfo } from '../core/secrets.ts';
 import {
   AuthorizationFlowError,
   completeAuthorization,
@@ -54,6 +56,15 @@ function setFlowCookie(reply: FastifyReply, nonce: string) {
   });
 }
 
+const SECRET_NAME = /^CONNECTOR_[A-Z0-9_]{1,60}$/;
+
+/** État d'un secret pour la console : présent ou non, d'où il vient, quand il a été saisi. Jamais sa valeur. */
+function secretState(name: string) {
+  const s = secretStatus(name);
+  const stored = storedSecretInfo(name);
+  return { name, configured: s.ok, reason: s.ok ? null : s.reason, source: secretSource(name), updatedAt: stored?.updatedAt ?? null, updatedBy: stored?.updatedBy ?? null };
+}
+
 const SECRET_ROLE: Record<string, string> = { secret: 'clé', clientId: 'identifiant du client', clientSecret: 'secret du client' };
 
 /** Chaîne d'authentification d'une définition, vue par l'administrateur qui l'essaie : rien de secret n'en sort. */
@@ -62,10 +73,7 @@ function authCheck(c: Connector, userId: number) {
   const names = new Set(authSecrets(c.auth));
   const secrets = Object.entries(SECRET_ROLE)
     .filter(([k]) => typeof a[k] === 'string' && names.has(a[k] as string))
-    .map(([k, role]) => {
-      const s = secretStatus(a[k] as string);
-      return { name: a[k] as string, role, configured: s.ok, reason: s.ok ? null : s.reason };
-    });
+    .map(([k, role]) => ({ ...secretState(a[k] as string), role }));
   const own = c.auth.type === 'oauth2-authorization-code' ? connectionStatuses(userId, [c])[0] : null;
   return {
     type: c.auth.type,
@@ -205,6 +213,37 @@ export function oauthRoutes(app: FastifyInstance) {
     const r = await disconnect(c, admin.id).catch(toUserError);
     audit(admin.id, 'connector.oauth.disconnect', 'connector', c.id, { revoked: r.revoked, draft: true });
     return r;
+  });
+
+  // ---------------------------------------------------------------- Console : secrets saisis dans la Forge
+
+  app.get('/api/admin/connectors/secrets', async (req) => {
+    requireAdmin(req);
+    const q = z.object({ names: z.string().max(2000).default('') }).parse(req.query);
+    return q.names.split(',').filter((n) => SECRET_NAME.test(n)).slice(0, 20).map(secretState);
+  });
+
+  /** Saisie (ou remplacement) d'un secret : chiffré en base ; la réponse ne rend que son état. */
+  app.put('/api/admin/connectors/secrets/:name', async (req) => {
+    const admin = requireAdmin(req);
+    const name = (req.params as { name: string }).name;
+    if (!SECRET_NAME.test(name)) throw new UserError('Nom de secret refusé (CONNECTOR_… attendu).');
+    const body = z.object({ value: z.string().min(1).max(8192) }).parse(req.body);
+    if (!body.value.trim()) throw new UserError('Valeur vide.');
+    setStoredSecret(name, body.value, admin.id);
+    forgetApplicationTokens(); // un jeton obtenu avec l'ancienne valeur ne doit plus servir
+    audit(admin.id, 'connector.secret.set', 'secret', name);
+    return secretState(name);
+  });
+
+  app.delete('/api/admin/connectors/secrets/:name', async (req) => {
+    const admin = requireAdmin(req);
+    const name = (req.params as { name: string }).name;
+    if (!SECRET_NAME.test(name)) throw new UserError('Nom de secret refusé (CONNECTOR_… attendu).');
+    const removed = deleteStoredSecret(name);
+    forgetApplicationTokens();
+    if (removed) audit(admin.id, 'connector.secret.delete', 'secret', name);
+    return secretState(name);
   });
 
   // ---------------------------------------------------------------- Console

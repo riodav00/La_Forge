@@ -2,7 +2,7 @@
  * Erreurs du service d'IA traduites pour l'utilisateur : on reconnaît la cause (demande trop longue, quota,
  * modèle indisponible, filtre de contenu…) pour dire ce qu'il faut faire, et surtout s'il est utile de réessayer.
  */
-import { LlmConfigError, LlmContextError, LlmError } from './types.ts';
+import { LlmBudgetError, LlmConfigError, LlmContextError, LlmError } from './types.ts';
 
 export type LlmErrorKind = 'config' | 'context' | 'budget' | 'rate' | 'content' | 'model' | 'unavailable' | 'exhausted' | 'length' | 'other';
 
@@ -14,6 +14,8 @@ export interface LlmErrorInfo {
   detail: string;
   tokens?: number;
   limit?: number;
+  /** Budget épuisé : dépense, plafond, période et renouvellement, quand on les connaît. */
+  budget?: LlmBudgetError['budget'];
 }
 
 const num = (s: string) => Number(s.replace(/[\s,.  ]/g, ''));
@@ -45,6 +47,7 @@ export function classifyLlmError(e: unknown): LlmErrorInfo {
   const detail = providerDetail(raw);
   const status = Number(raw.match(/HTTP (\d{3})/)?.[1] ?? 0);
   if (e instanceof LlmContextError) return { kind: 'context', retry: false, detail, tokens: e.tokens, limit: e.limit };
+  if (e instanceof LlmBudgetError) return { kind: 'budget', retry: false, detail, budget: e.budget };
   if (e instanceof LlmConfigError) return { kind: 'config', retry: false, detail: raw };
   if (/context.?window|context.?length|prompt is too long|too many tokens|maximum context|exceeds the maximum number of tokens|input is too long|request (entity )?too large/i.test(raw) || status === 413)
     return { kind: 'context', retry: false, detail, ...tokenCounts(raw) };
@@ -77,6 +80,31 @@ const CONTEXT_ADVICE: Record<LlmSituation, string> = {
   request: "Inutile de relancer : raccourcissez votre demande, ou choisissez dans vos préférences un modèle qui accepte des contenus plus longs.",
 };
 
+const usd = (n: number) => `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
+const frDate = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' });
+};
+
+/** « 24h » → « par jour », « 30d » → « sur 30 jours »… */
+export function budgetPeriod(duration: string | null | undefined): string {
+  const m = duration?.match(/^(\d+)\s*(s|m|h|d|w|mo)$/);
+  if (!m) return '';
+  const n = Number(m[1]);
+  if ((m[2] === 'h' && n === 24) || (m[2] === 'd' && n === 1)) return 'par jour';
+  if ((m[2] === 'd' && n === 7) || (m[2] === 'w' && n === 1)) return 'par semaine';
+  if (m[2] === 'mo' && n === 1) return 'par mois';
+  const unit: Record<string, string> = { s: 'secondes', m: 'minutes', h: 'heures', d: 'jours', w: 'semaines', mo: 'mois' };
+  return `sur ${n} ${unit[m[2]]}`;
+}
+
+/** « votre budget d'IA est épuisé (20,10 $ dépensés sur 20,00 $ sur 30 jours). » */
+export function budgetSentence(b: LlmBudgetError['budget'] = {}): string {
+  const period = budgetPeriod(b.duration);
+  const amounts = b.spend !== undefined && b.maxBudget !== undefined ? `${usd(b.spend)} dépensés sur ${usd(b.maxBudget)}${period ? ` ${period}` : ''}` : period ? `budget ${period}` : '';
+  return `votre budget d'IA est épuisé${amounts ? ` (${amounts})` : ''}.`;
+}
+
 /** Message affiché dans la conversation. `action` : ce que la Forge essayait de faire (« analyser votre demande »…). */
 export function llmUserMessage(e: unknown, action: string, situation: LlmSituation = 'request'): string {
   const info = classifyLlmError(e);
@@ -88,7 +116,7 @@ export function llmUserMessage(e: unknown, action: string, situation: LlmSituati
       return `Impossible ${de(action)} : le contenu à transmettre dépasse la capacité du modèle d'IA choisi${size}. ${CONTEXT_ADVICE[situation]}`;
     }
     case 'budget':
-      return `Impossible ${de(action)} : le budget ou le quota d'utilisation du service d'IA est atteint. Inutile de relancer : contactez un administrateur.`;
+      return `Impossible ${de(action)} : ${budgetSentence(info.budget)} Inutile de relancer avant ${info.budget?.resetAt ? `le ${frDate(info.budget.resetAt)}` : 'son renouvellement'} ; vos outils déjà publiés restent utilisables, ils n'ont pas besoin de l'IA. Pour continuer dès maintenant, demandez à un administrateur de relever votre budget.`;
     case 'rate':
       return `Impossible ${de(action)} pour l'instant : le service d'IA reçoit trop de demandes. Relancez dans une ou deux minutes.`;
     case 'content':

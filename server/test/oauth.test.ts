@@ -10,6 +10,9 @@ import { getDb, one, run } from '../src/core/db.ts';
 import { callOperation } from '../src/connectors/gateway.ts';
 import { forgetApplicationTokens } from '../src/connectors/oauth.ts';
 import { readOpenApi } from '../src/connectors/openapi.ts';
+import { sha256 } from '../src/core/dependencies.ts';
+import { currentPolicy } from '../src/core/policy.ts';
+import { packageHtml } from '../src/packaging/html.ts';
 import { buildApp } from '../src/http/server.ts';
 import { loadModules } from '../src/modules/registry.ts';
 
@@ -175,7 +178,7 @@ describe('déclaration', () => {
     const crm = currentConnectors().content.connectors.find((c) => c.id === 'crm')!;
     delete process.env.CONNECTOR_CRM_SECRET;
     try {
-      expect(connectorAvailability(crm).reason).toMatch(/CONNECTOR_CRM_SECRET absent/);
+      expect(connectorAvailability(crm).reason).toMatch(/CONNECTOR_CRM_SECRET non renseigné/);
     } finally {
       process.env.CONNECTOR_CRM_SECRET = 'secret-crm';
     }
@@ -241,7 +244,7 @@ describe('Client Credentials', () => {
   it('refus du point de jeton : message explicite, sans secret', async () => {
     fetchMock.mockImplementationOnce(async () => json({ error: 'invalid_client', error_description: 'bad secret' }, 401));
     const e = await callOperation('paie.lister', {}, ctx(alice.id)).catch((x: Error) => x);
-    expect((e as Error).message).toBe("Le service d'authentification de « Paie » a refusé la demande de jeton : invalid_client (bad secret).");
+    expect((e as Error).message).toMatch(/^Le service d'authentification de « Paie » a refusé la demande de jeton : invalid_client \(bad secret\)\. Vérifiez l'identifiant et le secret du client/);
     expect((e as Error).message).not.toContain('secret-paie');
   });
 
@@ -390,8 +393,8 @@ describe("chaîne d'authentification dès la création (fiche non enregistrée)"
     const r1 = (await app.inject({ method: 'POST', url: '/api/admin/connectors/auth/check', cookies, payload: { connector: missing } })).json();
     expect(r1).toMatchObject({ type: 'oauth2-authorization-code', available: false, redirectUri: oauthRedirectUri(), connection: { connected: false } });
     expect(r1.secrets).toEqual([
-      { name: 'CONNECTOR_CRM_ID', role: 'identifiant du client', configured: true, reason: null },
-      { name: 'CONNECTOR_ABSENT_SECRET', role: 'secret du client', configured: false, reason: expect.any(String) },
+      expect.objectContaining({ name: 'CONNECTOR_CRM_ID', role: 'identifiant du client', configured: true, source: 'env' }),
+      expect.objectContaining({ name: 'CONNECTOR_ABSENT_SECRET', role: 'secret du client', configured: false, source: null }),
     ]);
     expect(JSON.stringify(r1)).not.toContain('secret-crm');
     const alice = await session('alice');
@@ -438,6 +441,115 @@ describe("chaîne d'authentification dès la création (fiche non enregistrée)"
     const { app, cookies } = await session('admin');
     const draft = { ...APP, id: 'cle', auth: { type: 'api-key', in: 'header', name: 'X-Api-Key', secret: 'CONNECTOR_PAIE_SECRET' } };
     const r = (await app.inject({ method: 'POST', url: '/api/admin/connectors/auth/check', cookies, payload: { connector: draft } })).json();
-    expect(r).toEqual({ type: 'api-key', secrets: [{ name: 'CONNECTOR_PAIE_SECRET', role: 'clé', configured: true, reason: null }], available: true, reason: null, redirectUri: null, connection: null });
+    expect(r).toEqual({
+      type: 'api-key',
+      secrets: [{ name: 'CONNECTOR_PAIE_SECRET', role: 'clé', configured: true, reason: null, source: 'env', updatedAt: null, updatedBy: null }],
+      available: true,
+      reason: null,
+      redirectUri: null,
+      connection: null,
+    });
+  });
+
+  it('identifiant et secret du client saisis dans la console : chiffrés en base, jamais relus, utilisés pour le jeton', async () => {
+    const { app, cookies } = await session('admin');
+    const draft = { ...APP, id: 'saisie', auth: { ...APP.auth, clientId: 'CONNECTOR_SAISIE_CLIENT_ID', clientSecret: 'CONNECTOR_SAISIE_CLIENT_SECRET' } };
+    const before = (await app.inject({ url: '/api/admin/connectors/secrets?names=CONNECTOR_SAISIE_CLIENT_ID,CONNECTOR_SAISIE_CLIENT_SECRET', cookies })).json();
+    expect(before.map((s: { configured: boolean }) => s.configured)).toEqual([false, false]);
+
+    for (const [name, value] of [['CONNECTOR_SAISIE_CLIENT_ID', 'id-saisi'], ['CONNECTOR_SAISIE_CLIENT_SECRET', 'secret-saisi']]) {
+      const r = await app.inject({ method: 'PUT', url: `/api/admin/connectors/secrets/${name}`, cookies, payload: { value } });
+      expect(r.json()).toMatchObject({ name, configured: true, source: 'forge', updatedBy: expect.any(String) });
+      expect(r.body).not.toContain(value);
+    }
+    const stored = one<{ value: string }>("SELECT value FROM connector_secrets WHERE name = 'CONNECTOR_SAISIE_CLIENT_SECRET'")!;
+    expect(stored.value).not.toContain('secret-saisi');
+
+    const tok = await app.inject({ method: 'POST', url: '/api/admin/connectors/auth/token', cookies, payload: { connector: draft } });
+    expect(tok.statusCode, tok.body).toBe(200);
+    expect(p.tokenCalls.at(-1)!.auth).toBe(`Basic ${Buffer.from('id-saisi:secret-saisi').toString('base64')}`);
+
+    const alice = await session('alice');
+    expect((await alice.app.inject({ method: 'PUT', url: '/api/admin/connectors/secrets/CONNECTOR_SAISIE_CLIENT_ID', cookies: alice.cookies, payload: { value: 'x' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: '/api/admin/connectors/secrets/FORGE_SECRET', cookies, payload: { value: 'x' } })).statusCode).toBe(400);
+
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/connectors/secrets/CONNECTOR_SAISIE_CLIENT_SECRET', cookies });
+    expect(del.json()).toMatchObject({ configured: false, source: null });
+    run('DELETE FROM connector_secrets');
+  });
+
+  it('fournisseur qui refuse Client Credentials : message qui oriente vers Authorization Code', async () => {
+    const { app, cookies } = await session('admin');
+    const draft = { ...APP, id: 'refus', auth: { ...APP.auth, tokenUrl: 'https://auth.test/token', scopes: ['refus'] } };
+    fetchMock.mockImplementationOnce(async () => json({ error: 'unsupported_grant_type', error_description: 'Invalid grant_type' }, 400));
+    const r = await app.inject({ method: 'POST', url: '/api/admin/connectors/auth/token', cookies, payload: { connector: draft } });
+    expect(r.json().error).toMatch(/unsupported_grant_type \(Invalid grant_type\)\. Ce fournisseur n'accepte pas « Client Credentials »/);
+  });
+});
+
+describe('suppression définitive', () => {
+  it("refusée tant que la fiche est au catalogue ; puis efface versions, connexions, identifiants propres, historique ; l'identifiant redevient libre", async () => {
+    const { app, cookies } = await session('admin');
+    const def = { ...USER, id: 'jetable', name: 'Jetable', auth: { ...USER.auth, clientId: 'CONNECTOR_JETABLE_CLIENT_ID', clientSecret: 'CONNECTOR_CRM_SECRET' } };
+    install(def);
+    install({ ...def, description: 'v2' });
+    await app.inject({ method: 'PUT', url: '/api/admin/connectors/secrets/CONNECTOR_JETABLE_CLIENT_ID', cookies, payload: { value: 'id-jetable' } });
+    await app.inject({ method: 'PUT', url: '/api/admin/connectors/secrets/CONNECTOR_CRM_SECRET', cookies, payload: { value: 'partagé' } });
+    run("INSERT INTO connector_tokens (user_id, connector_id, binding, access_token) VALUES (?, 'jetable', 'b', 'x')", [alice.id]);
+    run("INSERT INTO connector_calls (user_id, connector, operation, ok) VALUES (?, 'jetable', 'lister', 1)", [alice.id]);
+
+    const early = await app.inject({ method: 'DELETE', url: '/api/admin/connectors/jetable', cookies });
+    expect(early.statusCode).toBe(409);
+    expect(early.json().error).toMatch(/Retirez d’abord/);
+
+    await app.inject({ method: 'PUT', url: '/api/admin/connectors/jetable/archived', cookies, payload: { archived: true } });
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/connectors/jetable', cookies });
+    expect(del.json()).toMatchObject({ versions: 2, connections: 1, secrets: ['CONNECTOR_JETABLE_CLIENT_ID'], calls: 1, tools: [] });
+    expect(one("SELECT 1 AS x FROM connectors WHERE id = 'jetable'")).toBeUndefined();
+    // Le secret aussi désigné par le connecteur « crm » est conservé.
+    expect(one("SELECT 1 AS x FROM connector_secrets WHERE name = 'CONNECTOR_CRM_SECRET'")).toBeTruthy();
+    expect((await app.inject({ method: 'DELETE', url: '/api/admin/connectors/jetable', cookies })).statusCode).toBe(404);
+
+    install(def); // repartir de zéro avec le même identifiant
+    expect(connectorRecord('jetable')).toMatchObject({ version: 1, archived: false });
+    run('DELETE FROM connector_secrets');
+  });
+});
+
+describe('suppression définitive : garde-fou', () => {
+  it('refusée tant qu’un outil publié ou un workflow non archivé utilise le connecteur ; un outil en quarantaine est seulement signalé', async () => {
+    const { app, cookies } = await session('admin');
+    const def = { ...USER, id: 'utilise', name: 'Utilisé' };
+    install(def);
+    await app.inject({ method: 'PUT', url: '/api/admin/connectors/utilise/archived', cookies, payload: { archived: true } });
+
+    const html = packageHtml('<!doctype html><html><head><title>t</title></head><body>t</body></html>', [], currentPolicy().content, 'test', {
+      slots: [],
+      settings: false,
+      connectors: ['utilise.lister'],
+    });
+    run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES ('t-utilise', ?, 'Synthèse', '', 'web-app', 'mini-app', 'published', 'private', 1)`, [alice.id]);
+    run(
+      `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
+       VALUES ('t-utilise', 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+      [html, sha256(html), alice.id],
+    );
+    const plan = { name: 'Relance', steps: [{ id: 's1', type: 'connector', operation: 'utilise.lister', input: {} }] };
+    run("INSERT INTO workflows (id, owner_id, name, current_version) VALUES ('w-utilise', ?, 'Relance', 1)", [alice.id]);
+    run("INSERT INTO workflow_versions (workflow_id, version, plan) VALUES ('w-utilise', 1, ?)", [JSON.stringify(plan)]);
+
+    const dep = (await app.inject({ url: '/api/admin/connectors/utilise/dependents', cookies })).json();
+    expect(dep).toMatchObject({ blocking: true, tools: [{ id: 't-utilise', status: 'published' }], workflows: [{ id: 'w-utilise', name: 'Relance' }] });
+    const refused = await app.inject({ method: 'DELETE', url: '/api/admin/connectors/utilise', cookies });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ code: 'in_use', error: expect.stringMatching(/outil « Synthèse ».*workflow « Relance »/) });
+
+    // Outil passé en quarantaine (rescan) et workflow archivé : la suppression passe.
+    run("UPDATE tools SET status = 'quarantined' WHERE id = 't-utilise'");
+    run("UPDATE workflows SET archived_at = datetime('now') WHERE id = 'w-utilise'");
+    expect((await app.inject({ url: '/api/admin/connectors/utilise/dependents', cookies })).json()).toMatchObject({ blocking: false, workflows: [] });
+    const ok = await app.inject({ method: 'DELETE', url: '/api/admin/connectors/utilise', cookies });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().tools).toEqual([{ id: 't-utilise', name: 'Synthèse' }]);
   });
 });

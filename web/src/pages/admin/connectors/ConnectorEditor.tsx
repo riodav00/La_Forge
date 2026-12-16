@@ -59,6 +59,16 @@ export function ConnectorEditor(props: {
   }, [value, expert]);
 
   const set = (patch: Partial<ConnectorDef>) => setValue((v) => ({ ...v, ...patch }));
+  // Les références des identifiants suivent l'identifiant du connecteur tant qu'elles portent le nom par défaut.
+  const renameId = (id: string) =>
+    setValue((v) => {
+      const from = refPrefix(v.id);
+      const to = refPrefix(id);
+      const auth = Object.fromEntries(
+        Object.entries(v.auth).map(([k, x]) => [k, typeof x === 'string' && x.startsWith(`${from}_`) ? `${to}${x.slice(from.length)}` : x]),
+      ) as AuthDef;
+      return { ...v, id, auth };
+    });
   const setOp = (i: number, op: OperationDef) => setValue((v) => ({ ...v, operations: v.operations.map((o, j) => (j === i ? op : o)) }));
 
   const openExpert = async () => {
@@ -118,13 +128,16 @@ export function ConnectorEditor(props: {
             <h3>Identité</h3>
             <div className="grille-champs">
               <Field label="Identifiant" hint={props.mode === 'update' ? 'Ne change plus : les outils l’utilisent.' : 'minuscules et tirets, ex. « geocodage »'}>
-                <input type="text" value={value.id} disabled={props.mode === 'update'} onChange={(e) => set({ id: e.target.value.trim() })} />
+                <input type="text" value={value.id} disabled={props.mode === 'update'} onChange={(e) => renameId(e.target.value.trim())} />
               </Field>
               <Field label="Nom affiché">
                 <input type="text" value={value.name} onChange={(e) => set({ name: e.target.value })} />
               </Field>
               <Field label="Fournisseur" hint="éditeur du service, affiché aux utilisateurs">
                 <input type="text" value={value.provider ?? ''} onChange={(e) => set({ provider: e.target.value })} />
+              </Field>
+              <Field label="Types de service" hint="mots-clés séparés par des virgules, ex. « Mail, Messagerie » : on retrouve le connecteur en les cherchant">
+                <ListInput value={value.serviceTypes ?? []} onChange={(serviceTypes) => set({ serviceTypes: serviceTypes.length ? serviceTypes : undefined })} />
               </Field>
               <Field label="Version de l’API" hint="ex. 1.0.0, v2 : repère quand le fournisseur fait évoluer son service">
                 <input type="text" value={value.apiVersion ?? ''} onChange={(e) => set({ apiVersion: e.target.value || undefined })} />
@@ -297,10 +310,36 @@ function NumberInput({ value, onChange, placeholder }: { value: number | undefin
   );
 }
 
+/**
+ * Liste saisie comme du texte séparé par des virgules. Le texte reste tel quel pendant la frappe
+ * (sinon la virgule tout juste tapée disparaît) ; la liste suit à chaque changement.
+ */
+function ListInput({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join(', '));
+  const parse = (t: string) => t.split(',').map((s) => s.trim()).filter(Boolean);
+  // Valeur changée ailleurs (mode expert, assistant) : on reprend son texte.
+  useEffect(() => {
+    if (parse(text).join('|') !== value.join('|')) setText(value.join(', '));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value.join('|')]);
+  return (
+    <input
+      type="text"
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parse(e.target.value));
+      }}
+    />
+  );
+}
+
+const refPrefix = (connectorId: string) => `CONNECTOR_${(connectorId || 'API').toUpperCase().replace(/[^A-Z0-9]/g, '_')}`.slice(0, 50);
+
 function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorId: string; onChange: (a: AuthDef) => void }) {
-  const prefix = `CONNECTOR_${(connectorId || 'API').toUpperCase().replace(/-/g, '_')}`;
+  const prefix = refPrefix(connectorId);
   const secret = `${prefix}_KEY`;
-  const oauth = { tokenUrl: 'https://', clientId: '', clientAuth: 'basic' as const, scopes: [] as string[] };
+  const oauth = { tokenUrl: 'https://', clientId: `${prefix}_CLIENT_ID`, clientAuth: 'basic' as const, scopes: [] as string[] };
   const change = (type: AuthDef['type']) =>
     onChange(
       type === 'api-key'
@@ -340,15 +379,10 @@ function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorI
           </Field>
         </>
       )}
-      {(auth.type === 'api-key' || auth.type === 'bearer') && (
-        <Field label="Variable d’environnement du secret" hint="la clé elle-même va dans le .env du serveur, jamais ici">
-          <input type="text" value={auth.secret} onChange={(e) => onChange({ ...auth, secret: e.target.value.trim().toUpperCase() })} />
-        </Field>
-      )}
-      {(auth.type === 'oauth2-client-credentials' || auth.type === 'oauth2-authorization-code') && <OAuthEditor auth={auth} onChange={onChange} />}
+      {(auth.type === 'oauth2-client-credentials' || auth.type === 'oauth2-authorization-code') && <OAuthEditor auth={auth} prefix={prefix} onChange={onChange} />}
       {auth.type === 'entra-delegated' && (
         <Field label="Étendues (scopes)" hint="séparées par des virgules">
-          <input type="text" value={auth.scopes.join(', ')} onChange={(e) => onChange({ ...auth, scopes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+          <ListInput value={auth.scopes} onChange={(scopes) => onChange({ ...auth, scopes })} />
         </Field>
       )}
     </div>
@@ -357,8 +391,12 @@ function AuthEditor({ auth, connectorId, onChange }: { auth: AuthDef; connectorI
 
 type OAuthDef = Extract<AuthDef, { type: 'oauth2-client-credentials' | 'oauth2-authorization-code' }>;
 
-/** OAuth 2.0 : adresses du fournisseur, client (identifiant en clair ou secret), étendues. Les secrets vont dans le .env. */
-function OAuthEditor({ auth, onChange }: { auth: OAuthDef; onChange: (a: AuthDef) => void }) {
+/**
+ * OAuth 2.0 : adresses du fournisseur, présentation du client, étendues. L'identifiant et le secret du client ne sont
+ * pas saisis ici : la fiche ne porte que leur référence ; leurs valeurs se saisissent dans la chaîne d'authentification,
+ * qui les fait chiffrer par le serveur.
+ */
+function OAuthEditor({ auth, prefix, onChange }: { auth: OAuthDef; prefix: string; onChange: (a: AuthDef) => void }) {
   const code = auth.type === 'oauth2-authorization-code';
   const set = (patch: Partial<OAuthDef>) => onChange({ ...auth, ...patch } as AuthDef);
   const opt = (v: string) => (v.trim() ? v.trim() : undefined);
@@ -372,16 +410,27 @@ function OAuthEditor({ auth, onChange }: { auth: OAuthDef; onChange: (a: AuthDef
       <Field label="Adresse du jeton" hint="point de jeton du fournisseur (HTTPS)">
         <input type="text" inputMode="url" value={auth.tokenUrl} onChange={(e) => set({ tokenUrl: e.target.value.trim() })} />
       </Field>
-      <Field label="Identifiant du client" hint="en clair, ou nom d’une variable CONNECTOR_… du serveur">
-        <input type="text" value={auth.clientId} onChange={(e) => set({ clientId: e.target.value.trim() })} />
-      </Field>
-      <Field label="Variable d’environnement du secret du client" hint={code ? 'facultatif pour un client public (PKCE seul)' : 'le secret lui-même va dans le .env du serveur, jamais ici'}>
-        <input
-          type="text"
-          value={auth.clientSecret ?? ''}
-          onChange={(e) => set({ clientSecret: code ? opt(e.target.value.toUpperCase()) : e.target.value.trim().toUpperCase() })}
-        />
-      </Field>
+      {!auth.clientId.startsWith('CONNECTOR_') && (
+        <Field label="Identifiant du client (en clair dans la fiche)" hint="ancienne saisie : préférez la saisie chiffrée">
+          <div className="actions" style={{ marginTop: 0 }}>
+            <input type="text" value={auth.clientId} onChange={(e) => set({ clientId: e.target.value.trim() })} />
+            <button className="btn lien" type="button" onClick={() => set({ clientId: `${prefix}_CLIENT_ID` })}>
+              Le saisir chiffré
+            </button>
+          </div>
+        </Field>
+      )}
+      {code && (
+        <Field label="Type de client" hint="un client public n’a pas de secret : seul PKCE le protège">
+          <select
+            value={auth.clientSecret ? 'confidentiel' : 'public'}
+            onChange={(e) => set({ clientSecret: e.target.value === 'public' ? undefined : `${prefix}_CLIENT_SECRET` })}
+          >
+            <option value="confidentiel">confidentiel (Client ID + Client secret)</option>
+            <option value="public">public (Client ID seul)</option>
+          </select>
+        </Field>
+      )}
       <Field label="Présentation du client">
         <select value={auth.clientAuth ?? 'basic'} onChange={(e) => set({ clientAuth: e.target.value as 'basic' | 'body' })}>
           <option value="basic">en-tête Authorization (Basic, recommandé)</option>
@@ -389,7 +438,7 @@ function OAuthEditor({ auth, onChange }: { auth: OAuthDef; onChange: (a: AuthDef
         </select>
       </Field>
       <Field label="Étendues (scopes)" hint="séparées par des virgules ; demandez la lecture seule">
-        <input type="text" value={auth.scopes.join(', ')} onChange={(e) => set({ scopes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+        <ListInput value={auth.scopes} onChange={(scopes) => set({ scopes })} />
       </Field>
       <Field label="Audience" hint="facultatif, si le fournisseur l’exige">
         <input type="text" value={auth.params?.audience ?? ''} onChange={(e) => set({ params: clean({ ...auth.params, audience: opt(e.target.value) }) })} />

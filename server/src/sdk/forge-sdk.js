@@ -1,8 +1,10 @@
-/* La Forge : SDK des capacités, version 3. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
+/* La Forge : SDK des capacités, version 4. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
  * L'outil n'accède à rien lui-même : chaque demande est transmise à l'hôte (l'interface de la Forge), qui la
  * vérifie contre la déclaration de l'outil lue côté serveur. Sans hôte, repli sur le choix de fichiers et le
  * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire.
- * Version 3 : messages et questions (forge.notify, forge.confirm), affichés par la Forge au nom de l'outil. */
+ * Version 3 : messages et questions (forge.notify, forge.confirm), affichés par la Forge au nom de l'outil.
+ * Version 4 : espaces de stockage conservés par la Forge (forge.data : enregistrements JSON ; forge.store : fichiers),
+ * propres à chaque utilisateur ou communs à tous ceux qui utilisent l'outil. Hors de la Forge : indisponibles. */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -14,6 +16,8 @@
   }
   var slots = Array.isArray(caps.slots) ? caps.slots : [];
   var operations = Array.isArray(caps.connectors) ? caps.connectors : [];
+  var stores = Array.isArray(caps.stores) ? caps.stores : [];
+  var MAX_RECORD = 4 * 1024 * 1024;
   var MAX_INPUT = 16 * 1024;
   var MAX_SETTINGS = 64 * 1024;
   var MAX_MESSAGE = 2000;
@@ -67,7 +71,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 3 }, 4000).then(
+        ? send('hello', { sdk: 4 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -238,8 +242,121 @@
     });
   }
 
+  function findStore(id, type) {
+    for (var i = 0; i < stores.length; i++) if (stores[i].id === id && stores[i].type === type) return stores[i];
+    return null;
+  }
+
+  function hostedOnly(run) {
+    return ready().then(function (mode) {
+      if (!mode.hosted) throw new Error('Ces données sont conservées par la Forge : ouvrez l\'outil dans la Forge pour les utiliser.');
+      return run();
+    });
+  }
+
+  /** Copie JSON d'un enregistrement (objet simple) ; les champs « _version », « _updatedAt », « _updatedBy » sont ceux de la Forge. */
+  function plainRecord(record) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Enregistrement invalide : un objet est attendu (ex. { id: "c1", nom: "…" }).');
+    var text = JSON.stringify(record);
+    if (text.length > MAX_RECORD) throw new Error('Enregistrement trop volumineux.');
+    return JSON.parse(text);
+  }
+
+  /**
+   * Espace de données : enregistrements JSON conservés par la Forge. Chaque enregistrement est un objet ; « id »
+   * (texte) l'identifie, sinon la Forge en attribue un. La lecture renvoie aussi « _version » : la renvoyer telle quelle
+   * dans put() fait refuser l'enregistrement si quelqu'un l'a modifié entre-temps (au lieu d'écraser sa modification).
+   */
+  function data(id) {
+    var store = findStore(id, 'data');
+    if (!store) throw new Error('Espace de données « ' + id + ' » non déclaré.');
+    return Object.freeze({
+      id: store.id,
+      label: store.label,
+      scope: store.scope,
+      list: function (options) {
+        var o = options && typeof options === 'object' ? options : {};
+        return hostedOnly(function () {
+          return send('data.list', { store: id, where: o.where || null, limit: o.limit, offset: o.offset }, 60000).then(function (v) {
+            return v.items;
+          });
+        });
+      },
+      page: function (options) {
+        var o = options && typeof options === 'object' ? options : {};
+        return hostedOnly(function () {
+          return send('data.list', { store: id, where: o.where || null, limit: o.limit, offset: o.offset }, 60000);
+        });
+      },
+      get: function (recordId) {
+        if (typeof recordId !== 'string' || !recordId) return fail('Identifiant d\'enregistrement manquant.');
+        return hostedOnly(function () {
+          return send('data.get', { store: id, id: recordId }, 60000);
+        });
+      },
+      put: function (record) {
+        var plain;
+        try {
+          plain = plainRecord(record);
+        } catch (e) {
+          return fail(e.message);
+        }
+        return hostedOnly(function () {
+          return send('data.put', { store: id, record: plain }, 60000);
+        });
+      },
+      remove: function (recordId) {
+        if (typeof recordId !== 'string' || !recordId) return fail('Identifiant d\'enregistrement manquant.');
+        return hostedOnly(function () {
+          return send('data.remove', { store: id, id: recordId }, 60000).then(function () {});
+        });
+      }
+    });
+  }
+
+  /** Espace de fichiers conservé par la Forge : liste, lecture (File), dépôt (un fichier de même nom est remplacé), suppression. */
+  function store(id) {
+    var s = findStore(id, 'files');
+    if (!s) throw new Error('Espace de fichiers « ' + id + ' » non déclaré.');
+    return Object.freeze({
+      id: s.id,
+      label: s.label,
+      scope: s.scope,
+      accept: Array.isArray(s.accept) ? s.accept.slice() : [],
+      list: function () {
+        return hostedOnly(function () {
+          return send('store.list', { store: id }, 60000);
+        });
+      },
+      read: function (name) {
+        if (typeof name !== 'string' || !name) return fail('Nom de fichier manquant.');
+        return hostedOnly(function () {
+          return send('store.read', { store: id, name: name }, 600000);
+        });
+      },
+      write: function (name, content) {
+        if (typeof name !== 'string' || !name.trim()) return fail('Nom de fichier manquant.');
+        var blob;
+        try {
+          blob = toBlob(content);
+        } catch (e) {
+          return fail(e.message);
+        }
+        return hostedOnly(function () {
+          return send('store.write', { store: id, name: name, data: blob }, 600000);
+        });
+      },
+      remove: function (name) {
+        if (typeof name !== 'string' || !name) return fail('Nom de fichier manquant.');
+        return hostedOnly(function () {
+          return send('store.remove', { store: id, name: name }, 60000).then(function () {});
+        });
+      }
+    });
+  }
+
   var forge = Object.freeze({
-    version: 3,
+    version: 4,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);
@@ -273,7 +390,9 @@
     settings: settings,
     call: call,
     notify: notify,
-    confirm: confirm
+    confirm: confirm,
+    data: data,
+    store: store
   });
 
   Object.defineProperty(window, 'forge', { value: forge, writable: false, configurable: false, enumerable: false });

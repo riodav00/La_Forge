@@ -22,6 +22,7 @@ import {
   FORMAT_WRITE_EXTENSIONS,
   PlanSchema,
   planOperations,
+  planStores,
   REF_PATH,
   stepLocations,
   stepValues,
@@ -38,6 +39,9 @@ import {
   type Value,
 } from './plan.ts';
 import { arity, CALC } from './calc.ts';
+import { platformCapabilities } from '../core/capabilities.ts';
+import { isUsable } from '../catalog/access.ts';
+import { toolStores } from './toolStores.ts';
 import { workflowSettings } from './settings.ts';
 
 export interface Issue {
@@ -237,6 +241,7 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
         formatOptions(s, s.as, { séparateur: { format: 'csv', set: Boolean(s.delimiter) }, feuille: { format: 'excel', set: Boolean(s.sheet) } });
         if (!s.header && s.as !== 'csv' && s.as !== 'excel') warn(s.id, `Option « sans ligne d'en-tête » sans effet pour le format « ${s.as} »`);
       }
+      if (s.type === 'read_store' || s.type === 'write_store') checkStoreStep(s, err, warn);
       if (s.type === 'transform') {
         if (RESERVED_ROOTS.includes(s.as) || loops.includes(s.as)) err(s.id, `Nom de ligne « ${s.as} » déjà utilisé : choisissez-en un autre`);
         if (s.items.kind === 'literal' && s.items.value !== null) err(s.id, 'Le traitement doit porter sur une liste issue du workflow (une référence)');
@@ -285,14 +290,65 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
   for (const l of plan.locations) if (!used.has(l.id)) warn(null, `Emplacement « ${l.label} » déclaré mais jamais utilisé`);
 
   const operations = planOperations(plan);
+  const stores = planStores(plan);
   const touched = (e: 'read' | 'write') => [...used].filter(([, set]) => set.has(e)).map(([id]) => `emplacement:${id}`).sort();
   return {
     ok: !issues.some((i) => i.severity === 'error'),
     issues,
     operations,
-    effects: { read: [...operations, ...touched('read')], write: touched('write') },
+    effects: {
+      read: [...operations, ...touched('read'), ...stores.read.map((x) => `espace:${x}`)],
+      write: [...touched('write'), ...stores.write.map((x) => `espace:${x}`)],
+    },
     summary: describePlan(plan, doc),
   };
+}
+
+/** Étape sur un espace d'outil : l'outil existe, déclare l'espace, du bon type ; champs utiles au type de lecture ou d'écriture. */
+function checkStoreStep(
+  s: Extract<Step, { type: 'read_store' | 'write_store' }>,
+  err: (id: string, m: string) => void,
+  warn: (id: string, m: string) => void,
+) {
+  const kind = s.type === 'read_store' ? s.read : s.write;
+  const wantsFiles = kind !== 'records' && kind !== 'record';
+  if (s.type === 'read_store') {
+    if (s.read === 'file' && !s.name) err(s.id, 'Indiquez le nom du fichier à lire');
+    if (s.read !== 'records' && (s.where || s.limit)) warn(s.id, 'Filtre et nombre maximal ne servent qu’à lire des éléments de données');
+    if (s.read !== 'file' && (s.sheet || s.delimiter)) warn(s.id, 'Options de format sans effet : aucun fichier n’est lu');
+    if (s.read === 'file') {
+      const allowed = FORMAT_READ_EXTENSIONS[s.as];
+      if (allowed && s.name?.kind === 'literal' && typeof s.name.value === 'string' && !allowed.includes(extensionOf(s.name.value)))
+        err(s.id, `Le format « ${FORMAT_LABEL[s.as]} » ne lit que les fichiers ${allowed.join(', ')}`);
+    }
+  } else if (s.write === 'record') {
+    if (!s.value && !Object.keys(s.fields ?? {}).length) err(s.id, "Indiquez l'élément à enregistrer : ses champs, ou un objet issu du workflow");
+    if (s.value?.kind === 'literal' && s.value.value !== null) err(s.id, "L'élément à enregistrer doit être un objet issu du workflow (une référence), ou des champs");
+    if (s.name || s.content) warn(s.id, 'Nom et contenu de fichier sans effet : un élément de données est enregistré');
+  } else {
+    if (!s.name) err(s.id, 'Indiquez le nom du fichier à déposer');
+    if (!s.content) err(s.id, 'Indiquez le contenu du fichier');
+    if (s.name?.kind === 'literal' && typeof s.name.value === 'string') {
+      const ext = extensionOf(s.name.value);
+      if (!WRITE_EXTENSIONS.includes(ext)) err(s.id, `Extension « ${ext || 'aucune'} » jamais permise en écriture`);
+      else if (!FORMAT_WRITE_EXTENSIONS[s.as].includes(ext))
+        err(s.id, `Le format « ${FORMAT_LABEL[s.as]} » s'écrit dans un fichier ${FORMAT_WRITE_EXTENSIONS[s.as].join(', ')}, pas « ${ext} »`);
+    }
+    if ((s.as === 'csv' || s.as === 'excel') && s.content?.kind === 'literal') err(s.id, `Le contenu d'un fichier ${FORMAT_LABEL[s.as]} doit être une liste issue du workflow (une référence)`);
+  }
+
+  if (!platformCapabilities().storage) return err(s.id, "Les espaces de stockage des outils sont désactivés par l'administration");
+  const found = toolStores(s.tool);
+  if (!found) return err(s.id, `Outil « ${s.tool} » introuvable`);
+  if (!isUsable(found.tool)) err(s.id, `L'outil « ${found.tool.name} » est indisponible (quarantaine ou retrait)`);
+  const store = found.stores.find((x) => x.id === s.store);
+  if (!store) return err(s.id, `L'outil « ${found.tool.name} » ne déclare pas d'espace « ${s.store} »`);
+  if (wantsFiles !== (store.type === 'files'))
+    return err(s.id, `L'espace « ${store.label} » contient des ${store.type === 'data' ? 'données' : 'fichiers'} : choisissez une ${s.type === 'read_store' ? 'lecture' : 'écriture'} de ${store.type === 'data' ? 'données' : 'fichiers'}`);
+  if (s.type === 'write_store' && s.write === 'file' && store.accept?.length && s.name?.kind === 'literal' && typeof s.name.value === 'string') {
+    const ext = extensionOf(s.name.value);
+    if (!store.accept.includes(ext)) err(s.id, `Extension « ${ext} » non permise dans l'espace « ${store.label} » (${store.accept.join(', ')})`);
+  }
 }
 
 function checkConnectorStep(s: Extract<Step, { type: 'connector' }>, doc: ConnectorsDoc, err: (id: string, m: string) => void) {
@@ -393,6 +449,13 @@ export function safetyChecks(plan: Plan, doc: ConnectorsDoc = currentConnectors(
       pathValue(s, 'fichier', s.path);
       pathValue(s, 'sous-dossier', s.folder);
     }
+    if (s.type === 'read_store' || s.type === 'write_store') {
+      const label = `espace « ${s.store} » de l'outil ${s.tool}`;
+      const set = touched.get(label) ?? new Set<string>();
+      set.add(s.type === 'read_store' ? 'lecture' : s.write === 'record' ? 'enregistrement d’éléments' : 'dépôt (remplace le fichier du même nom)');
+      touched.set(label, set);
+      if (s.type === 'write_store' && s.write === 'file') pathValue(s, 'fichier', s.name);
+    }
     if ((s.type === 'write_file' || s.type === 'move_file') && !['rename', 'fail'].includes(s.if_exists))
       fileIssues.push(`« ${s.title || s.id} » remplacerait un fichier existant`);
   });
@@ -423,6 +486,13 @@ export function safetyChecks(plan: Plan, doc: ConnectorsDoc = currentConnectors(
 }
 
 // ------------------------------------------------------------------ Résumé en français
+
+/** « Paramétrage — Mon outil » : libellé de l'espace et nom de l'outil, ou les identifiants à défaut. */
+function storeLabel(toolId: string, storeId: string): string {
+  const found = toolStores(toolId);
+  const store = found?.stores.find((x) => x.id === storeId);
+  return found ? `${store?.label ?? storeId} — ${found.tool.name}` : `${storeId} — outil ${toolId}`;
+}
 
 const OP_LABEL: Record<Comparison, string> = {
   eq: 'est égal à',
@@ -599,6 +669,31 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
             text: `Déplacer le fichier ${valueText(s.path)} de « ${loc(s.from)} » vers « ${loc(s.to)} »${s.folder ? `, sous-dossier ${valueText(s.folder)}` : ''}.`,
           });
           break;
+        case 'read_store': {
+          const where = `l'espace « ${storeLabel(s.tool, s.store)} »`;
+          const filter = Object.entries(s.where ?? {}).map(([k, v]) => `${k} = ${valueText(v)}`);
+          lines.push({
+            depth,
+            text:
+              s.read === 'records'
+                ? `Lire les éléments de ${where}${filter.length ? ` (${filter.join(', ')})` : ''}${s.limit ? `, ${s.limit} au plus` : ''}.`
+                : s.read === 'file_list'
+                  ? `Lister les fichiers de ${where}.`
+                  : `Lire le fichier ${valueText(s.name ?? { kind: 'literal', value: '' })} de ${where}${s.as === 'text' ? '' : ` (${FORMAT_LABEL[s.as]})`}.`,
+          });
+          break;
+        }
+        case 'write_store': {
+          const where = `l'espace « ${storeLabel(s.tool, s.store)} »`;
+          lines.push({
+            depth,
+            text:
+              s.write === 'record'
+                ? `Enregistrer ${[...(s.value ? [valueText(s.value)] : []), ...Object.entries(s.fields ?? {}).map(([k, v]) => `${k} = ${valueText(v)}`)].join(', ')} dans ${where}${s.record_id ? ` (élément ${valueText(s.record_id)})` : ''}.`
+                : `Déposer ${valueText(s.content ?? { kind: 'literal', value: null })} dans le fichier ${valueText(s.name ?? { kind: 'literal', value: '' })} de ${where}${s.as === 'text' ? '' : ` (${FORMAT_LABEL[s.as]})`} (remplace le fichier du même nom).`,
+          });
+          break;
+        }
         case 'transform':
           lines.push({ depth, text: `Traiter la liste ${valueText(s.items)} (chaque ligne : « ${s.as} ») :` });
           for (const o of s.operations) lines.push({ depth: depth + 1, text: `${operationText(o)[0].toUpperCase()}${operationText(o).slice(1)}.` });

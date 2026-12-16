@@ -382,7 +382,7 @@ pre.extrait {
 .essai { border: 1px solid var(--bord); border-radius: var(--rayon); overflow: hidden; background: #fff; box-shadow: var(--ombre-sm); }
 .essai-entete { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--bord); font-size: .86rem; font-weight: 500; color: var(--encre); background: var(--fond); }
 .essai .cadre-outil { border: 0; border-radius: 0; height: 600px; display: block; }
-/* Avec le panneau « Accès de cet outil », l'iframe garde sa hauteur (sinon elle se réduit à 150 px). */
+/* Avec le panneau « Accès et données », l'iframe garde sa hauteur (sinon elle se réduit à 150 px). */
 .essai .cadre-avec-acces .cadre-outil { flex: none; height: 75vh; min-height: 600px; }
 .essai-agrandir { margin-left: auto; }
 /* Essai agrandi : tout l'écran, l'iframe occupe la place restante. */
@@ -642,8 +642,52 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .alerte-version > span { flex: 1; min-width: 240px; }
 
-/* Accès d'un outil (dossiers choisis, réglages conservés) : panneau de l'hôte au-dessus de l'iframe */
-.cadre-avec-acces { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+/* Accès et données d'un outil : panneau de l'hôte à droite de l'iframe, repliable (fine barre quand il est replié). */
+.cadre-avec-acces { display: flex; flex-direction: row; flex: 1; min-height: 0; position: relative; }
+.cadre-et-dialogue { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.volet-acces {
+  width: 340px; flex: none; border-left: 1px solid var(--bord); background: var(--fond); overflow: auto;
+  font-size: .86rem; padding: 10px 14px 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.volet-acces.replie { width: 40px; padding: 0; overflow: hidden; }
+.volet-acces-rail {
+  width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0;
+  background: none; border: 0; cursor: pointer; color: var(--texte-doux); font: inherit;
+}
+.volet-acces-rail:hover { background: var(--survol); color: var(--encre); }
+.volet-acces.en-attente .volet-acces-rail { color: #c2410c; background: #fff7ed; }
+.volet-acces-vertical { writing-mode: vertical-rl; transform: rotate(180deg); font-size: .78rem; font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+.pastille-attente {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ea580c; color: #fff;
+  font-size: .72rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+}
+.volet-acces-entete { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.volet-acces-entete .badge { display: inline-flex; align-items: center; gap: 4px; }
+.volet-acces-intro { margin: -6px 0 0; }
+.volet-section { display: grid; gap: 8px; }
+.volet-section h4 { margin: 2px 0 0; font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; color: var(--texte-doux); display: flex; align-items: center; gap: 6px; }
+.volet-section .message { margin: 0; padding: 8px 12px; }
+.espace-stockage { border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: var(--carte); padding: 10px 12px; display: grid; gap: 4px; }
+.espace-stockage.a-faire { border-color: #fdba74; background: #fff7ed; }
+.espace-stockage-titre { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.espace-stockage-etat { color: var(--texte-doux); }
+.espace-stockage-etat.attente { color: #c2410c; font-weight: 600; }
+.espace-stockage-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+.espace-fichiers { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; }
+.espace-fichiers li { display: flex; align-items: center; gap: 6px; }
+.espace-fichiers .nom { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.icone.petit { width: 26px; height: 26px; }
+.btn.icone.petit .ico { width: 15px; height: 15px; }
+.dialogue-outil-fond.fixe { position: fixed; z-index: 1100; border-radius: 0; }
+.dialogue-outil.large { width: min(760px, 100%); max-height: 90vh; display: grid; gap: 10px; align-content: start; }
+.liste-donnees { list-style: none; padding: 0; margin: 0; display: grid; max-height: 50vh; overflow: auto; }
+.liste-donnees li { display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--bord); padding: 6px 0; min-width: 0; }
+.liste-donnees li .aide { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editeur-donnees { display: grid; gap: 8px; }
+.editeur-donnees textarea.code { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: .82rem; }
+@media (max-width: 900px) {
+  .volet-acces:not(.replie) { position: absolute; right: 0; top: 0; bottom: 0; z-index: 4; box-shadow: -12px 0 32px -12px rgb(15 23 42 / .25); }
+}
 /* Message ou question d'un outil, affiché par la Forge au-dessus de l'outil (forge.notify, forge.confirm). */
 .dialogue-outil-fond { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(15 23 42 / .35); border-radius: var(--rayon); }
 .dialogue-outil { width: min(480px, 100%); max-height: 100%; overflow: auto; background: var(--carte); border: 1px solid var(--bord-fort); border-radius: var(--rayon); box-shadow: var(--ombre-md); padding: 18px 20px; }
@@ -651,10 +695,7 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 .dialogue-outil-texte { margin: 10px 0 0; color: var(--encre); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialogue-outil .actions { margin-top: 16px; }
 .cadre-avec-acces .cadre-outil { flex: 1; }
-.acces-outil { padding: 8px 16px 10px; border-bottom: 1px solid var(--bord); background: var(--fond); font-size: .86rem; display: grid; gap: 6px; }
-.acces-outil .message { margin: 4px 0 0; padding: 8px 12px; }
-.acces-titre { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-.acces-ligne { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.acces-ligne { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; }
 /* Connexion au service demandée par un appel de l'outil : la ligne est mise en avant. */
 .acces-ligne.a-faire { background: #fff7ed; border-radius: 6px; padding: 4px 6px; margin: 0 -6px; outline: 1px solid #fdba74; }
 .acces-libelle { font-weight: 500; color: var(--encre); }
@@ -932,3 +973,17 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .etapes-auth li.ko::before { content: '!'; background: var(--rouge-fond); color: var(--rouge); font-weight: 700; }
 .etapes-auth li.attente::before { content: '…'; background: var(--orange-fond); color: var(--orange); }
 .etapes-auth li.info::before { content: 'i'; }
+.chaine-auth .identifiants { margin: 6px 0 10px; }
+.chaine-auth .mire { margin-top: 8px; padding: 12px; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: var(--fond); display: grid; gap: 8px; max-width: 520px; }
+.chaine-auth .mire input { width: 100%; }
+.grille-quotas { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; margin: 4px 0 8px 26px; }
+
+/* Palette des workflows : connecteurs groupés par fournisseur, avec recherche. */
+.palette-connecteurs { gap: 2px; grid-template-columns: minmax(0, 1fr); margin-left: 8px; }
+.recherche-connecteur { width: 100%; font-size: .82rem; padding: 4px 8px; margin-bottom: 4px; box-sizing: border-box; }
+.entete-connecteur { display: flex; align-items: flex-start; gap: 4px; width: 100%; padding: 4px 4px; border: 0; background: none; cursor: pointer; font-size: .84rem; text-align: left; color: inherit; border-radius: 6px; }
+.entete-connecteur:hover { background: var(--fond); }
+.entete-connecteur svg { width: 12px; height: 12px; flex: none; margin-top: 3px; transition: transform .15s; }
+.groupe-connecteur.ouvert > .entete-connecteur svg { transform: rotate(90deg); }
+.entete-connecteur .nom { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.operations-connecteur { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 2px 0 6px 16px; }

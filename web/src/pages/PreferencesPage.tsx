@@ -130,7 +130,7 @@ function ServiceConnections() {
   useEffect(() => {
     load();
   }, []);
-  if (!list?.length) return null;
+  if (!list) return error ? <ErrorMsg error={error} /> : null;
   const act = (fn: () => Promise<string | null>) => async () => {
     setError(null);
     setInfo(null);
@@ -145,9 +145,15 @@ function ServiceConnections() {
     <div className="carte">
       <h2 style={{ marginTop: 0 }}>Connexions aux services</h2>
       <p className="aide">
-        Ces services demandent votre propre compte. Une connexion sert à tous vos outils et à vos workflows ; la Forge garde
-        l'autorisation sur son serveur, jamais dans les outils.
+        Les services qui demandent votre propre compte s'affichent ici. Une connexion sert à tous vos outils et à vos workflows ;
+        la Forge garde l'autorisation sur son serveur, jamais dans les outils.
       </p>
+      {list.length === 0 && (
+        <p className="aide">
+          Aucun service actif du catalogue ne demande votre compte pour l'instant. Les services interrogés avec le compte de la
+          Forge (OAuth « Client Credentials », clé d'API) n'ont rien à connecter : leurs identifiants sont gérés par l'administration.
+        </p>
+      )}
       <ErrorMsg error={error} />
       {info && <div className="message ok">{info}</div>}
       <table>

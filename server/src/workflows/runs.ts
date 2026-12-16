@@ -19,6 +19,7 @@ import { UserError } from '../pipeline/orchestrator.ts';
 import { EngineError, prepareInputs, type EngineLimits, type RunMode, type RunResult, type StepEvent } from './engine.ts';
 import type { Plan } from './plan.ts';
 import { ServerFileHost } from './files.ts';
+import { ServerStoreHost } from './toolStores.ts';
 import type { FromRunner, ToRunner } from './runnerProcess.ts';
 import { effectiveLimits, workflowSettings } from './settings.ts';
 import type { WorkflowRow } from './store.ts';
@@ -37,6 +38,11 @@ const HostArgs = {
   read: z.tuple([text, text]),
   write: z.tuple([text, text, z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, 'contenu en base 64 attendu'), ifExists]),
   move: z.tuple([text, text, text, text, ifExists]),
+  records: z.tuple([text, text, z.record(z.string().max(64), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()])).nullable(), z.number().int().min(1).max(10_000).nullable()]),
+  put: z.tuple([text, text, text.nullable(), z.unknown()]),
+  storeFile: z.tuple([text, text, text]),
+  storeList: z.tuple([text, text]),
+  storeWrite: z.tuple([text, text, text, z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, 'contenu en base 64 attendu')]),
 };
 
 const RUNNER = fileURLToPath(new URL('./runnerProcess.ts', import.meta.url));
@@ -131,6 +137,7 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
   }
   // Emplacements de fichiers : tous reliés à un dossier ouvert à l'agent, avec les bons droits.
   const files = ServerFileHost.forRun(w.id, plan, user, opts.mode);
+  const stores = new ServerStoreHost(user, opts.mode);
   const mine = [...active.values()].filter((a) => a.userId === user.id).length;
   if (mine >= settings.concurrentPerUser) throw new UserError(`Vous avez déjà ${mine} exécution(s) en cours : attendez qu'elles se terminent.`, 429);
   if (active.size >= settings.concurrentTotal) throw new UserError('La Forge exécute déjà le maximum de workflows simultanés : réessayez dans un instant.', 429);
@@ -209,6 +216,16 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         return files.write(...HostArgs.write.parse(args));
       case 'files.move':
         return files.move(...HostArgs.move.parse(args));
+      case 'stores.records':
+        return stores.records(...HostArgs.records.parse(args));
+      case 'stores.put':
+        return stores.put(...HostArgs.put.parse(args));
+      case 'stores.list':
+        return stores.list(...HostArgs.storeList.parse(args));
+      case 'stores.read':
+        return stores.read(...HostArgs.storeFile.parse(args));
+      case 'stores.write':
+        return stores.write(...HostArgs.storeWrite.parse(args));
       default:
         throw new Error(`Demande inconnue : ${method}`);
     }

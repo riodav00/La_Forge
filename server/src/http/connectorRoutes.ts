@@ -14,23 +14,27 @@ import {
   ConnectorConflict,
   connectorRecord,
   connectorRecords,
-  ConnectorSchema,
+  ConnectorDefinitionSchema,
   connectorVersion,
   connectorVersions,
   currentConnectors,
+  deleteConnector,
   describeOperation,
   OPERATION_REF,
   saveConnector,
   setConnectorArchived,
   setConnectorStatus,
   type Connector,
+  type ConnectorDeletion,
   type VersionSource,
 } from '../core/connectors.ts';
 import { all, one } from '../core/db.ts';
 import { secretsProviderInfo } from '../core/secrets.ts';
 import { analyzeDocumentation, buildConnector, deleteDraft, getDraft, listDrafts } from '../connectors/assistant.ts';
 import { callOperation, ConnectorError, connectorStats, type CallContext } from '../connectors/gateway.ts';
+import { forgetApplicationTokens } from '../connectors/oauth.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
+import { planOperations, type Plan } from '../workflows/plan.ts';
 import { requireAdmin, requireUser } from './common.ts';
 import { usableTool, versionCapabilities } from './contextRoutes.ts';
 
@@ -51,6 +55,41 @@ function toolsUsingConnectors(): { id: string; name: string; operations: string[
   ).map((t) => ({ id: t.id, name: t.name, operations: extractCapabilities(t.content).capabilities.connectors }));
 }
 
+/**
+ * Ce qui utilise encore un connecteur : outils publiés ou en quarantaine (version en vigueur) et workflows non archivés.
+ * Bloquent sa suppression définitive : les outils publiés et les workflows. Un outil en quarantaine est déjà
+ * inutilisable : il est seulement signalé.
+ */
+function connectorDependents(id: string) {
+  const uses = (ops: string[]) => ops.some((o) => o.startsWith(`${id}.`));
+  const tools = all<{ id: string; name: string; status: string; owner: string | null; content: string }>(
+    `SELECT t.id, t.name, t.status, u.display_name AS owner, v.content FROM tools t
+       JOIN tool_versions v ON v.tool_id = t.id AND v.version = t.current_version
+       LEFT JOIN users u ON u.id = t.owner_id
+      WHERE t.status IN ('published', 'quarantined') AND v.content LIKE ?`,
+    [`%${id}.%`],
+  )
+    .filter((t) => uses(extractCapabilities(t.content).capabilities.connectors))
+    .map((t) => ({ id: t.id, name: t.name, owner: t.owner, status: t.status as 'published' | 'quarantined' }));
+  const workflows = all<{ id: string; name: string; owner: string | null; plan: string }>(
+    `SELECT w.id, w.name, u.display_name AS owner, v.plan FROM workflows w
+       JOIN workflow_versions v ON v.workflow_id = w.id AND v.version = w.current_version
+       LEFT JOIN users u ON u.id = w.owner_id
+      WHERE w.archived_at IS NULL AND v.plan LIKE ?`,
+    [`%${id}.%`],
+  )
+    .filter((w) => {
+      try {
+        return uses(planOperations(JSON.parse(w.plan) as Plan));
+      } catch {
+        return true; // plan illisible : prudence, on le compte
+      }
+    })
+    .map((w) => ({ id: w.id, name: w.name, owner: w.owner }));
+  const blocking = tools.some((t) => t.status === 'published') || workflows.length > 0;
+  return { tools, workflows, blocking };
+}
+
 /** Définition envoyée par la console : objet (formulaire) ou YAML (mode expert). */
 function definitionOf(body: { connector?: unknown; yaml?: string }): unknown {
   if (body.yaml !== undefined) {
@@ -69,7 +108,7 @@ function issues(e: unknown): string[] {
 }
 
 export function parseDefinition(def: unknown): Connector {
-  const r = ConnectorSchema.safeParse(def);
+  const r = ConnectorDefinitionSchema.safeParse(def);
   if (!r.success) throw new UserError(`Connecteur refusé : ${issues(r.error).join(' ; ')}`);
   return r.data;
 }
@@ -106,7 +145,7 @@ async function gatewayCall(ref: string, input: unknown, ctx: CallContext) {
 }
 
 export function connectorRoutes(app: FastifyInstance) {
-  /** Description des opérations (libellé, service, disponibilité), pour le panneau « Accès de cet outil ». */
+  /** Description des opérations (libellé, service, disponibilité), pour le panneau « Accès et données ». */
   app.get('/api/connectors/describe', async (req) => {
     requireUser(req);
     const q = z.object({ ops: z.string().max(1000).default('') }).parse(req.query);
@@ -233,7 +272,7 @@ export function connectorRoutes(app: FastifyInstance) {
     requireAdmin(req);
     const body = SaveBody.parse(req.body);
     const def = definitionOf(body);
-    const r = ConnectorSchema.safeParse(def);
+    const r = ConnectorDefinitionSchema.safeParse(def);
     if (!r.success) return { ok: false, problems: issues(r.error) };
     const current = connectorRecord(r.data.id);
     return {
@@ -319,6 +358,50 @@ export function connectorRoutes(app: FastifyInstance) {
     if (!setConnectorArchived(id, archived)) throw new UserError('Connecteur introuvable', 404);
     audit(admin.id, archived ? 'connectors.archive' : 'connectors.unarchive', 'connector', id);
     return { archived, rescanAdvised: archived };
+  });
+
+  /** Outils et workflows qui utilisent encore ce connecteur (préalables à sa suppression définitive). */
+  app.get('/api/admin/connectors/:id/dependents', async (req) => {
+    requireAdmin(req);
+    const id = (req.params as { id: string }).id;
+    if (!connectorRecord(id)) throw new UserError('Connecteur introuvable', 404);
+    return connectorDependents(id);
+  });
+
+  /**
+   * Suppression définitive d'un connecteur retiré du catalogue (irréversible ; l'audit en garde la trace).
+   * Refusée tant qu'un outil publié ou un workflow non archivé l'utilise.
+   */
+  app.delete('/api/admin/connectors/:id', async (req) => {
+    const admin = requireAdmin(req);
+    const id = (req.params as { id: string }).id;
+    if (connectorRecord(id)) {
+      const dep = connectorDependents(id);
+      if (dep.blocking) {
+        const names = [
+          ...dep.tools.filter((t) => t.status === 'published').map((t) => `outil « ${t.name} »`),
+          ...dep.workflows.map((w) => `workflow « ${w.name} »`),
+        ];
+        throw new UserError(
+          `Suppression impossible : ce connecteur est encore utilisé par ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` et ${names.length - 5} autre(s)` : ''}. ` +
+            'Lancez le rescan (les outils publiés passent en quarantaine) et faites modifier ou archiver les workflows concernés.',
+          409,
+          'in_use',
+        );
+      }
+    }
+    let r: ConnectorDeletion | null;
+    try {
+      r = deleteConnector(id);
+    } catch (e) {
+      if (e instanceof ConnectorConflict) throw new UserError(e.message, 409);
+      throw e;
+    }
+    if (!r) throw new UserError('Connecteur introuvable', 404);
+    forgetApplicationTokens(id);
+    const tools = toolsUsingConnectors().filter((t) => t.operations.some((o) => o.startsWith(`${id}.`)));
+    audit(admin.id, 'connectors.delete', 'connector', id, { ...r, quarantinedTools: tools.map((t) => t.id) });
+    return { ...r, tools: tools.map((t) => ({ id: t.id, name: t.name })) };
   });
 
   /**

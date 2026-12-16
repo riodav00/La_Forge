@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { seal, unseal } from '../core/crypto.ts';
 import { one, run } from '../core/db.ts';
 import { OpenAiCompatibleProvider } from './openaiCompatible.ts';
-import { LlmConfigError, LlmError, NO_FILES, type LlmCapabilities } from './types.ts';
+import { LlmBudgetError, LlmConfigError, LlmError, NO_FILES, type LlmCapabilities } from './types.ts';
 
 export interface LiteLlmSettings {
   endpoint: string | null;
@@ -229,7 +229,31 @@ export function liteLlmProviderFor(userId: number): OpenAiCompatibleProvider {
     dropParams: true,
   });
   provider.capabilitiesOverride = () => modelCapabilities(key, model, s.endpoint);
+  // Budget épuisé : refus net avant l'appel (aucune requête inutile au modèle) ; refus du proxy complété
+  // par la date de renouvellement, que son message ne donne pas.
+  const generate = provider.generate.bind(provider);
+  provider.generate = async (req) => {
+    if ((await keyBudget(key, s.endpoint))?.level === 'exceeded') {
+      const fresh = await keyBudget(key, s.endpoint, true); // budget peut-être relevé entre-temps
+      if (fresh?.level === 'exceeded') throw budgetError(fresh);
+    }
+    try {
+      return await generate(req);
+    } catch (e) {
+      if (!(e instanceof LlmBudgetError)) throw e;
+      throw budgetError(await keyBudget(key, s.endpoint, true), e);
+    }
+  };
   return provider;
+}
+
+/** Erreur de budget décrite par le budget épuisé de la clé (celui que le proxy a cité, sinon le plus entamé). */
+function budgetError(b: KeyBudget | null, refusal?: LlmBudgetError): LlmBudgetError {
+  const cited = refusal?.budget.duration;
+  const w = b?.windows.find((x) => x.duration === cited) ?? b?.windows.find((x) => x.level === 'exceeded') ?? b?.windows[0];
+  const budget = { ...(w ? { spend: w.spend, maxBudget: w.maxBudget, duration: w.duration, resetAt: w.resetAt } : {}), ...(refusal?.budget ?? {}) };
+  if (w?.resetAt && !budget.resetAt) budget.resetAt = w.resetAt;
+  return new LlmBudgetError(refusal?.message ?? `Budget d'IA épuisé (${budget.spend ?? '?'} $ sur ${budget.maxBudget ?? '?'} $)`, budget);
 }
 
 // ------------------------------------------------------------------ Budget de la clé (/key/info)
@@ -250,6 +274,20 @@ export interface KeyBudget {
   ratio: number | null;
   /** ok | warning (≥ 80 %) | critical (≥ 90 %) | exceeded (≥ 100 %) | none (pas de budget). */
   level: 'none' | 'ok' | 'warning' | 'critical' | 'exceeded';
+  /**
+   * Tous les budgets de la clé (LiteLLM peut en cumuler : par jour, sur 30 jours…), du plus entamé au moins entamé.
+   * Les champs ci-dessus décrivent le premier : c'est lui qui bloquera en premier.
+   */
+  windows: BudgetWindow[];
+}
+
+export interface BudgetWindow {
+  spend: number;
+  maxBudget: number;
+  duration: string | null;
+  resetAt: string | null;
+  ratio: number;
+  level: KeyBudget['level'];
 }
 
 export function budgetLevel(ratio: number | null): KeyBudget['level'] {
@@ -270,11 +308,11 @@ const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Numbe
  * Le budget peut être porté par la clé ou par son « budget » LiteLLM associé (litellm_budget_table).
  * null : proxy non configuré, route indisponible ou réponse illisible (on n'affiche alors que la consommation locale).
  */
-export async function keyBudget(key: string, endpoint = getLiteLlmSettings().endpoint): Promise<KeyBudget | null> {
+export async function keyBudget(key: string, endpoint = getLiteLlmSettings().endpoint, fresh = false): Promise<KeyBudget | null> {
   if (!endpoint) return null;
   const cacheKey = `${endpoint}|${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
   const hit = budgetCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < BUDGET_TTL_MS) return hit.budget;
+  if (!fresh && hit && Date.now() - hit.at < BUDGET_TTL_MS) return hit.budget;
   let budget: KeyBudget | null = null;
   try {
     const res = await fetch(`${endpoint}/key/info`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
@@ -283,16 +321,31 @@ export async function keyBudget(key: string, endpoint = getLiteLlmSettings().end
       const info = data.info ?? {};
       const table = (info.litellm_budget_table ?? {}) as Record<string, unknown>;
       const spend = numOrNull(info.spend) ?? 0;
-      const maxBudget = numOrNull(info.max_budget) ?? numOrNull(table.max_budget);
-      const ratio = maxBudget && maxBudget > 0 ? spend / maxBudget : null;
-      budget = {
-        spend,
-        maxBudget: maxBudget && maxBudget > 0 ? maxBudget : null,
-        duration: (typeof info.budget_duration === 'string' && info.budget_duration) || (typeof table.budget_duration === 'string' && table.budget_duration) || null,
-        resetAt: typeof info.budget_reset_at === 'string' ? info.budget_reset_at : null,
-        ratio,
-        level: budgetLevel(ratio),
+      const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+      const duration = str(info.budget_duration) ?? str(table.budget_duration);
+      const resetAt = str(info.budget_reset_at);
+      const windows: BudgetWindow[] = [];
+      const add = (spent: number, max: number | null, d: string | null, at: string | null) => {
+        if (max === null || max <= 0) return;
+        const ratio = spent / max;
+        windows.push({ spend: spent, maxBudget: max, duration: d, resetAt: at, ratio, level: budgetLevel(ratio) });
       };
+      // Budget unique (format historique) : porté par la clé ou par son budget LiteLLM associé.
+      add(spend, numOrNull(info.max_budget) ?? numOrNull(table.max_budget), duration, resetAt);
+      // Budgets multiples (budget_limits) : chacun a sa période ; sa dépense est dans budget_limits_usage[période].
+      const usage = (info.budget_limits_usage ?? {}) as Record<string, { current_spend?: unknown } | undefined>;
+      for (const l of Array.isArray(info.budget_limits) ? (info.budget_limits as Record<string, unknown>[]) : []) {
+        const d = str(l.budget_duration);
+        const spent = (d ? numOrNull(usage[d]?.current_spend) : null) ?? (d !== null && d === duration ? spend : null);
+        if (spent === null) continue; // dépense de cette période inconnue : pas d'estimation
+        if (windows.some((w) => w.duration === d && w.maxBudget === numOrNull(l.max_budget))) continue;
+        add(spent, numOrNull(l.max_budget), d, str(l.reset_at));
+      }
+      windows.sort((a, b) => b.ratio - a.ratio);
+      const first = windows[0];
+      budget = first
+        ? { ...first, windows }
+        : { spend, maxBudget: null, duration, resetAt, ratio: null, level: 'none', windows };
     }
   } catch {
     /* proxy muet : pas d'indicateur de budget */

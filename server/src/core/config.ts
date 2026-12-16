@@ -22,7 +22,7 @@ export interface AppConfig {
   browser: { channel: string };
   sessionTtlHours: number;
   /** Capacités des outils (ADR-001) : interrupteurs généraux, au-dessus de ce que chaque skill autorise. */
-  capabilities?: { localFolders: boolean; settings: boolean; settingsMaxKb: number; connectors?: boolean };
+  capabilities?: { localFolders: boolean; settings: boolean; settingsMaxKb: number; connectors?: boolean } & Partial<typeof import('./capabilities.ts').STORAGE_DEFAULTS>;
   /** Secrets des connecteurs (core/secrets.ts) : variables d'environnement, ou Azure Key Vault (à venir). */
   secrets?: { provider: 'env' | 'azure-keyvault'; keyVaultUrl?: string };
   /** Workflows (ADR-002) : interrupteur général et limites d'exécution (workflows/settings.ts). */

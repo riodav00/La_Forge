@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
 import {
+  allowedCapabilities,
   CAPABILITY_KINDS,
   extractCapabilities,
   isEmpty,
@@ -16,6 +17,7 @@ import {
   resetPlatformCapabilities,
   savePlatformCapabilities,
   skillCapabilities,
+  STORAGE_DEFAULTS,
 } from '../core/capabilities.ts';
 import { getAppConfig } from '../core/config.ts';
 import { all, one, run } from '../core/db.ts';
@@ -82,7 +84,7 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
     const platform = platformCapabilities();
     return {
       platform,
-      defaults: { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...getAppConfig().capabilities },
+      defaults: { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...STORAGE_DEFAULTS, ...getAppConfig().capabilities },
       kinds: CAPABILITY_KINDS,
       // Les capacités concernent les outils HTML : les skills des workflows n'en déclarent pas.
       skills: listSkillIds().filter((id) => currentSkill(id).content.module !== 'workflows').map((id) => {
@@ -93,7 +95,7 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
           name: s.content.name,
           version: s.version,
           kinds,
-          effective: kinds.filter((k) => (k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors)),
+          effective: allowedCapabilities(s.content),
         };
       }),
       tools: toolsWithCapabilities(),
@@ -109,6 +111,12 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
         settings: z.boolean().optional(),
         settingsMaxKb: z.number().int().min(1).max(1024).optional(),
         connectors: z.boolean().optional(),
+        storage: z.boolean().optional(),
+        storageFileMaxMb: z.number().int().min(1).max(100).optional(),
+        storageSharedMaxMb: z.number().int().min(1).max(10_000).optional(),
+        storageUserMaxMb: z.number().int().min(1).max(10_000).optional(),
+        storageMaxRecords: z.number().int().min(10).max(1_000_000).optional(),
+        storageRecordMaxKb: z.number().int().min(1).max(4096).optional(),
       })
       .parse(req.body);
     const before = platformCapabilities();
@@ -117,10 +125,16 @@ export function capabilityAdminRoutes(app: FastifyInstance) {
       settings: patch.settings ?? before.settings,
       settingsMaxKb: patch.settingsMaxKb ?? before.settingsMaxKb,
       connectors: patch.connectors ?? before.connectors,
+      storage: patch.storage ?? before.storage,
+      storageFileMaxMb: patch.storageFileMaxMb ?? before.storageFileMaxMb,
+      storageSharedMaxMb: patch.storageSharedMaxMb ?? before.storageSharedMaxMb,
+      storageUserMaxMb: patch.storageUserMaxMb ?? before.storageUserMaxMb,
+      storageMaxRecords: patch.storageMaxRecords ?? before.storageMaxRecords,
+      storageRecordMaxKb: patch.storageRecordMaxKb ?? before.storageRecordMaxKb,
     };
     savePlatformCapabilities(body);
     audit(admin.id, 'capabilities.platform', 'settings', 'capabilities', { before: { ...before, source: undefined }, after: body });
-    const cut = (before.localFolders && !body.localFolders) || (before.settings && !body.settings) || (before.connectors && !body.connectors);
+    const cut = (before.localFolders && !body.localFolders) || (before.settings && !body.settings) || (before.connectors && !body.connectors) || (before.storage && !body.storage);
     return { platform: platformCapabilities(), rescanAdvised: cut };
   });
 

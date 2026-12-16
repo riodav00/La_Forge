@@ -101,7 +101,15 @@ export async function requestToken(c: Pick<Connector, 'name'>, auth: OAuthAuth, 
   if (!res.ok) {
     const code = typeof data.error === 'string' ? data.error.slice(0, 60) : `http_${res.status}`;
     const detail = typeof data.error_description === 'string' ? ` (${data.error_description.slice(0, 200)})` : '';
-    throw new OAuthError(`Le service d'authentification de « ${c.name} » a refusé la demande de jeton : ${code}${detail}.`, code);
+    const hint =
+      code === 'unsupported_grant_type'
+        ? auth.type === 'oauth2-client-credentials'
+          ? " Ce fournisseur n'accepte pas « Client Credentials » (compte de la Forge) : choisissez « Authorization Code » (compte de chaque utilisateur) si sa documentation le prévoit."
+          : " Ce fournisseur n'accepte pas ce type de demande : vérifiez l'adresse du jeton et le flux prévu par sa documentation."
+        : code === 'invalid_client' || code === 'unauthorized_client'
+          ? " Vérifiez l'identifiant et le secret du client saisis dans la chaîne d'authentification, et la présentation du client (Basic ou corps)."
+          : '';
+    throw new OAuthError(`Le service d'authentification de « ${c.name} » a refusé la demande de jeton : ${code}${detail}.${hint}`, code);
   }
   if (typeof data.access_token !== 'string' || !data.access_token)
     throw new ConnectorError(`Le service d'authentification de « ${c.name} » n'a pas fourni de jeton d'accès.`, 502, 'auth');
@@ -180,7 +188,7 @@ const b64url = (b: Buffer) => b.toString('base64url');
 
 /** Message affiché quand l'utilisateur doit (re)connecter la Forge au service. */
 export function consentMessage(c: Pick<Connector, 'name'>, why = ''): string {
-  return `Connexion au service « ${c.name} » nécessaire${why ? ` (${why})` : ''} : utilisez « Se connecter » dans la zone « Accès de cet outil », ou dans vos Préférences.`;
+  return `Connexion au service « ${c.name} » nécessaire${why ? ` (${why})` : ''} : utilisez « Se connecter » dans la panneau « Accès et données » de l’outil, ou dans vos Préférences.`;
 }
 
 function codeAuth(c: Connector): CodeAuth {
@@ -353,7 +361,7 @@ export interface ConnectionStatus {
   reason: string | null;
 }
 
-/** État des connexions de l'utilisateur aux connecteurs demandés (zone « Accès de cet outil », Préférences). */
+/** État des connexions de l'utilisateur aux connecteurs demandés (panneau « Accès et données » de l’outil, Préférences). */
 export function connectionStatuses(userId: number, connectors: Connector[]): ConnectionStatus[] {
   const rows = new Map(
     all<TokenRow & { connector_id: string }>('SELECT * FROM connector_tokens WHERE user_id = ?', [userId]).map((r) => [r.connector_id, r]),

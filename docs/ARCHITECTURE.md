@@ -253,8 +253,12 @@ sha256), `tool_shares`, `tool_contexts` (réglages et derniers dossiers de chaqu
   `/v1/model/info` (ou `inputCostPer1M` / `outputCostPer1M` dans `config/llm.yaml`) et mémorisés dans `model_prices`,
   ce qui valorise aussi l'historique.
 - **Budget** : lu sur `/key/info` du proxy avec la clé de l'utilisateur (dépense, budget, période, renouvellement ;
-  cache 30 s). Indicateur dans l'en-tête, alerte à 80 % puis 90 % (et à 100 %), refermable jusqu'au seuil suivant.
+  cache 30 s). Une clé peut porter plusieurs budgets (`budget_limits` : par jour, sur 30 jours…, dépense de chacun dans
+  `budget_limits_usage`) : tous sont lus et l'alerte suit le plus entamé. Indicateur dans l'en-tête, alerte à 80 % puis 90 % (et à 100 %), refermable jusqu'au seuil suivant.
   Sans budget sur la clé : consommation du jour et du mois.
+- **Budget épuisé** : constaté avant l'appel (aucune requête au modèle) ou refusé par le proxy (`budget_exceeded`) →
+  `LlmBudgetError`, jamais réessayée ; message avec dépense, plafond, période et date de renouvellement. La relecture
+  consultative par l'IA est alors notée « non faite » avec cette cause.
 - **Coût d'un outil** = tous les appels de ses sessions (création, corrections, relecture, modifications même abandonnées).
 - **Utilisation** = ouverture de l'outil, au plus une par personne et par heure (les copies téléchargées ne sont pas comptées).
 - **Équivalent IA d'une utilisation** = dernier appel de génération de l'outil × facteur réglable.

@@ -9,11 +9,13 @@
  * - conserve les réglages de l'outil dans la Forge (ils suivent l'utilisateur sur tous ses postes) ;
  * - relaie les appels aux connecteurs vers la passerelle du serveur, qui relit elle-même les opérations déclarées ;
  * - affiche les messages et questions de l'outil (forge.notify, forge.confirm) dans une fenêtre de la Forge, à son nom ;
+ * - relaie les espaces de stockage (forge.data, forge.store) vers le serveur, qui relit les droits (en essai : en mémoire) ;
  * - signale chaque opération au serveur (nombre et volume, jamais le contenu).
  * Navigateur sans accès aux dossiers (Firefox, Safari) : le SDK se replie sur le choix de fichiers et le téléchargement.
  */
 import { api, ApiError } from './api.ts';
 import { closeConnection, connectionStatuses, openConnection, type ConnectionStatus } from './connections.ts';
+import { MemoryStores, recordForTool, recordFromTool, ServerStores, type StoreBackend, type StoreDecl, type StoreInfo, type Where } from './storeClient.ts';
 
 export interface Slot {
   id: string;
@@ -32,6 +34,8 @@ export interface Capabilities {
   print?: boolean;
   /** Messages et questions affichés par la Forge (forge.notify, forge.confirm). */
   dialogs?: boolean;
+  /** Espaces de stockage conservés par la Forge (forge.data, forge.store). */
+  stores?: StoreDecl[];
 }
 
 /** Message ou question de l'outil, en attente de réponse de l'utilisateur. */
@@ -216,6 +220,10 @@ export class ForgeHost {
   dialog: ToolDialog | null = null;
   private dialogResolve: ((value: boolean) => void) | null = null;
   private dialogsShown = 0;
+  /** Espaces de stockage : serveur (outil publié) ou mémoire (essai). */
+  readonly stores: StoreBackend | null;
+  storeInfos: StoreInfo[] = [];
+  storesEnabled = true;
 
   constructor(
     readonly cfg: HostConfig,
@@ -223,8 +231,105 @@ export class ForgeHost {
   ) {
     this.memory = cfg.settings ?? null;
     for (const s of cfg.capabilities.slots) this.states.set(s.id, { status: foldersSupported() ? 'none' : 'unsupported' });
+    const decls = cfg.capabilities.stores ?? [];
+    this.stores = decls.length ? (cfg.toolId ? new ServerStores(cfg.toolId, cfg.version) : new MemoryStores(decls)) : null;
     void this.restore();
     void this.describeOperations();
+    void this.refreshStores().catch(() => undefined);
+  }
+
+  /** Description des espaces pour cet utilisateur (droits, occupation, « à remplir »). */
+  async refreshStores() {
+    if (!this.stores) return;
+    const r = await this.stores.info();
+    this.storesEnabled = r.enabled;
+    this.storeInfos = r.stores;
+    if (!this.disposed) this.onChange();
+  }
+
+  /**
+   * Réglages qui attendent l'utilisateur : dossier à choisir ou à autoriser, connexion à un service, espace à remplir,
+   * accès modifiés par une nouvelle version. Le panneau s'ouvre de lui-même tant qu'il en reste.
+   */
+  get pendingCount(): number {
+    let n = this.cfg.capabilitiesChanged ? 1 : 0;
+    for (const st of this.states.values()) if (st.status === 'none' || st.status === 'prompt') n++;
+    for (const id of this.userConnectors) {
+      const c = this.connections.find((x) => x.connector === id);
+      if (c && !c.connected && c.available) n++;
+    }
+    // Espace à remplir : seulement pour qui peut le remplir (le concepteur, pour un espace commun qu'il gère).
+    n += this.storeInfos.filter((s) => s.pending && s.canWrite).length;
+    return n;
+  }
+
+  private storeDecl(id: unknown, type: StoreDecl['type']): StoreDecl {
+    const s = (this.cfg.capabilities.stores ?? []).find((x) => x.id === id);
+    if (!s || s.type !== type || !this.stores) throw new HostError(`Espace ${type === 'data' ? 'de données' : 'de fichiers'} « ${String(id)} » non déclaré par cet outil.`);
+    if (!this.storesEnabled) throw new HostError("Les espaces de stockage des outils sont désactivés par l'administration.");
+    return s;
+  }
+
+  private async dataOp(type: string, payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { store?: unknown; id?: unknown; record?: unknown; where?: unknown; limit?: unknown; offset?: unknown };
+    const s = this.storeDecl(p.store, 'data');
+    const stores = this.stores!;
+    switch (type) {
+      case 'data.list': {
+        const where = p.where && typeof p.where === 'object' && !Array.isArray(p.where) ? (p.where as Where) : null;
+        const limit = typeof p.limit === 'number' ? Math.min(Math.max(1, Math.floor(p.limit)), 1000) : undefined;
+        const offset = typeof p.offset === 'number' ? Math.max(0, Math.floor(p.offset)) : undefined;
+        const r = await stores.list(s.id, { where, limit, offset });
+        return { items: r.items.map(recordForTool), total: r.total };
+      }
+      case 'data.get': {
+        const r = await stores.get(s.id, String(p.id ?? ''));
+        return r ? recordForTool(r) : null;
+      }
+      case 'data.put': {
+        const { id, expectedVersion, data } = recordFromTool(p.record);
+        const r = await stores.put(s.id, id, data, expectedVersion);
+        void this.refreshStores().catch(() => undefined);
+        return r;
+      }
+      default: {
+        await stores.remove(s.id, String(p.id ?? ''));
+        void this.refreshStores().catch(() => undefined);
+        return null;
+      }
+    }
+  }
+
+  private async fileOp(type: string, payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { store?: unknown; name?: unknown; data?: unknown };
+    const s = this.storeDecl(p.store, 'files');
+    const stores = this.stores!;
+    const byName = async (name: unknown) => {
+      const f = (await stores.files(s.id)).find((x) => x.name === name);
+      if (!f) throw new HostError(`Fichier « ${String(name)} » introuvable dans l'espace « ${s.label} ».`);
+      return f;
+    };
+    switch (type) {
+      case 'store.list':
+        return (await stores.files(s.id)).map((f) => ({ name: f.name, size: f.size, type: f.mime ?? '', updatedAt: f.updatedAt }));
+      case 'store.read': {
+        const f = await byName(p.name);
+        const blob = await stores.read(s.id, f.id);
+        return new File([blob], f.name, { type: f.mime ?? blob.type });
+      }
+      case 'store.write': {
+        if (!(p.data instanceof Blob)) throw new HostError('Contenu à enregistrer invalide.');
+        const f = await stores.write(s.id, String(p.name ?? ''), p.data);
+        void this.refreshStores().catch(() => undefined);
+        return { name: f.name, size: f.size };
+      }
+      default: {
+        const f = await byName(p.name);
+        await stores.removeFile(s.id, f.id);
+        void this.refreshStores().catch(() => undefined);
+        return null;
+      }
+    }
   }
 
   private get declaredOperations(): string[] {
@@ -489,7 +594,7 @@ export class ForgeHost {
       const r = await api<{ value: unknown }>(url, { body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) } });
       return r.value;
     } catch (e) {
-      // Connexion au service absente ou expirée : la zone « Accès de cet outil » propose « Se connecter ».
+      // Connexion au service absente ou expirée : la panneau « Accès et données » de l’outil propose « Se connecter ».
       if (e instanceof ApiError && e.code === 'consent_required') {
         this.connectionNeeded.add(operation.split('.')[0]);
         void this.refreshConnections().catch(() => undefined);
@@ -508,7 +613,18 @@ export class ForgeHost {
           folders: foldersSupported() ? 'native' : 'browser',
           settings: this.cfg.toolId ? 'server' : 'memory',
           ...(this.cfg.capabilities.dialogs ? { dialogs: 'host' } : {}),
+          ...(this.stores ? { stores: this.stores.persistent ? 'server' : 'memory' } : {}),
         };
+      case 'data.list':
+      case 'data.get':
+      case 'data.put':
+      case 'data.remove':
+        return this.dataOp(type, payload);
+      case 'store.list':
+      case 'store.read':
+      case 'store.write':
+      case 'store.remove':
+        return this.fileOp(type, payload);
       case 'notify':
         return this.ask('notify', payload).then(() => null);
       case 'confirm':

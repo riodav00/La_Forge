@@ -3,6 +3,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createUser } from '../src/core/auth.ts';
 import { getDb, one, run } from '../src/core/db.ts';
 import { callLlm, providerForUser } from '../src/llm/gateway.ts';
+import { llmUserMessage } from '../src/llm/explain.ts';
+import { LlmBudgetError } from '../src/llm/types.ts';
 import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey, setUserModel } from '../src/llm/litellm.ts';
 import { leaderboards, saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
 
@@ -125,6 +127,29 @@ describe('Budget LiteLLM (/key/info)', () => {
     expect(init.headers).toMatchObject({ authorization: 'Bearer sk-budget' });
   });
 
+  it('budgets multiples (budget_limits) : retient celui qui bloquera en premier', async () => {
+    enable();
+    setUserKey(bob, 'sk-bob-multi');
+    const info = {
+      spend: 6.92,
+      max_budget: null,
+      budget_duration: '24h',
+      budget_reset_at: '2026-12-16T00:00:00+00:00',
+      budget_limits: [
+        { reset_at: '2026-12-16T00:00:00+00:00', max_budget: 20, budget_duration: '24h' },
+        { reset_at: '2027-01-01T00:00:00+00:00', max_budget: 20, budget_duration: '30d' },
+      ],
+      budget_limits_usage: { '24h': { current_spend: 4.9862 }, '30d': { current_spend: 16.5 } },
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ info }), { status: 200 })));
+    const b = (await userBudget(bob)).budget!;
+    expect(b).toMatchObject({ spend: 16.5, maxBudget: 20, duration: '30d', resetAt: '2027-01-01T00:00:00+00:00', level: 'warning' });
+    expect(b.windows.map((w) => [w.duration, w.level])).toEqual([
+      ['30d', 'warning'],
+      ['24h', 'ok'],
+    ]);
+  });
+
   it('sans budget : consommation seule ; route indisponible : pas d’indicateur', async () => {
     enable();
     setUserKey(bob, 'sk-bob-sans-budget');
@@ -133,6 +158,63 @@ describe('Budget LiteLLM (/key/info)', () => {
     clearBudgetCache();
     vi.stubGlobal('fetch', vi.fn(async () => new Response('interdit', { status: 403 })));
     expect((await userBudget(bob)).budget).toBeNull();
+  });
+});
+
+describe('Budget épuisé : refus net', () => {
+  const REFUS = JSON.stringify({ error: { message: 'ExceededBudget: Key over 30d budget. Spend=$20.1040, Limit=$20.00', type: 'budget_exceeded', code: '429' } });
+  const info = (spent30d: number) => ({
+    info: {
+      spend: 4,
+      max_budget: null,
+      budget_limits: [
+        { reset_at: '2026-12-16T00:00:00+00:00', max_budget: 20, budget_duration: '24h' },
+        { reset_at: '2027-01-01T00:00:00+00:00', max_budget: 20, budget_duration: '30d' },
+      ],
+      budget_limits_usage: { '24h': { current_spend: 4 }, '30d': { current_spend: spent30d } },
+    },
+  });
+  const stub = (spent30d: () => number) => {
+    const completions = vi.fn(async () => new Response(REFUS, { status: 429 }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/key/info')) return new Response(JSON.stringify(info(spent30d())), { status: 200 });
+        if (url.includes('/chat/completions')) return completions();
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    return completions;
+  };
+  const req = { system: 's', messages: [{ role: 'user' as const, content: 'x' }], purpose: 'analyze' as const };
+
+  it('refus du proxy : jamais relancé, message avec montants, période et date de renouvellement', async () => {
+    enable();
+    setUserKey(alice, 'sk-alice-budget');
+    setUserModel(alice, 'm');
+    const completions = stub(() => 19.9); // l'indicateur n'a pas encore vu le dépassement
+    const err = await callLlm(providerForUser(alice), req, undefined, alice).catch((e) => e);
+    expect(err).toBeInstanceOf(LlmBudgetError);
+    expect(completions).toHaveBeenCalledTimes(1);
+    expect(err.budget).toMatchObject({ spend: 20.104, maxBudget: 20, duration: '30d', resetAt: '2027-01-01T00:00:00+00:00' });
+    const msg = llmUserMessage(err, 'analyser votre demande');
+    expect(msg).toContain('votre budget d\'IA est épuisé (20,10 $ dépensés sur 20,00 $ sur 30 jours)');
+    expect(msg).toContain('1 janvier 2027');
+    expect(msg).not.toMatch(/ExceededBudget|\{/);
+  });
+
+  it('budget déjà épuisé : aucun appel au modèle ; budget relevé : l’appel repart aussitôt', async () => {
+    enable();
+    setUserKey(alice, 'sk-alice-budget-2');
+    setUserModel(alice, 'm');
+    let spent = 20.5;
+    const completions = stub(() => spent);
+    const err = await callLlm(providerForUser(alice), req, undefined, alice).catch((e) => e);
+    expect(err).toBeInstanceOf(LlmBudgetError);
+    expect(completions).not.toHaveBeenCalled();
+    spent = 3; // relevé par l'administrateur : le cache ne bloque pas
+    await callLlm(providerForUser(alice), req, undefined, alice).catch(() => undefined);
+    expect(completions).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -35,6 +35,8 @@ import { durationText, getRun, listRuns, runDetail } from './runs.ts';
 import { effectiveLimits, workflowSettings } from './settings.ts';
 import { createWorkflow, ownWorkflow, saveWorkflow, WorkflowConflict, workflowPlan } from './store.ts';
 import { safetyChecks, verifyRaw, type Issue, type SafetyCheck } from './verify.ts';
+import { toolStoresFor } from './toolStores.ts';
+import { platformCapabilities } from '../core/capabilities.ts';
 
 // ------------------------------------------------------------------ Fil de conversation
 
@@ -797,6 +799,17 @@ function limitsContext(plan: Plan | null, user: User): string[] {
     lines.push("Quotas de l'agent par connecteur (fiche du connecteur ; une exécution s'arrête au quota du jour, ses appels sont cadencés au rythme par minute) :");
     for (const q of quotas) lines.push(`- ${q.connector} (${q.name}) : ${q.perUserPerDay} par jour, ${q.perUserPerMinute} par minute ; ${q.remainingToday} restants aujourd'hui`);
   }
+  if (platformCapabilities().storage) {
+    const tools = toolStoresFor(user);
+    if (tools.length) {
+      lines.push("## Espaces des outils accessibles à l'agent (étapes read_store / write_store ; \"tool\" = identifiant de l'outil)");
+      for (const t of tools)
+        for (const st of t.stores)
+          lines.push(
+            `- tool "${t.tool.id}" (${t.tool.name}), store "${st.id}" : ${st.label} — ${st.type === 'data' ? 'données' : `fichiers${st.accept?.length ? ` ${st.accept.join(' ')}` : ''}`}, ${st.scope === 'user' ? "personnel (celui de l'agent)" : 'commun'}, ${t.canWrite(st) ? 'lecture et écriture' : 'lecture seule'}${st.description ? ` ; ${st.description}` : ''}`,
+          );
+    }
+  }
   return lines;
 }
 
@@ -1000,7 +1013,7 @@ function planReference(): string {
   return `# Limites (refuse ce qui en sort)
 - Aucun code, aucune expression libre : seulement les étapes, valeurs, comparaisons, calculs et opérations listés ici.
 - Aucun chemin de fichier : les fichiers sont dans des « emplacements » nommés (ex. entree, sortie, archive) que l'agent relie ensuite à des dossiers ouverts par l'administration.
-- Pas d'envoi de courriel, pas d'accès Internet libre, pas d'écriture dans une application : seulement les opérations de connecteurs listées (lecture).
+- Pas d'envoi de courriel, pas d'accès Internet libre, pas d'écriture dans une application : seulement les opérations de connecteurs listées (lecture). Seule exception : les espaces de stockage des outils de la Forge listés (read_store / write_store), avec les droits de l'agent.
 - Jamais d'écrasement ni de suppression de fichier (if_exists : "rename" ou "fail").
 - Lancement manuel uniquement (avec des valeurs demandées au lancement si utile).
 - Une exécution est bornée (durée, appels de connecteurs, éléments par boucle) : plafonds de l'administration, limites du workflow, quota du jour de chaque connecteur.
@@ -1032,7 +1045,7 @@ Calculs permis : ${calcs}
 ## Étapes ("type") et leur résultat steps.<id>
 - connector : { "operation": "connecteur.operation", "input": { "<entrée>": <valeur> }, "timeout_s": 20, "retries": 2 } → la réponse de l'API
   "timeout_s" (1 à 60) et "retries" (0 à 3, nouvelles tentatives sur délai dépassé, réseau, 429 ou 5xx — jamais sur un refus) sont facultatifs : à défaut, les réglages du connecteur.
-- "on_error" (facultatif) sur connector, list_files, read_file, write_file, move_file — absent, une erreur arrête le workflow :
+- "on_error" (facultatif) sur connector, list_files, read_file, write_file, move_file, read_store, write_store — absent, une erreur arrête le workflow :
   { "action": "continue" } → l'exécution poursuit et steps.<id> vaut { "error": { "kind": "${ERROR_KINDS.join('"|"')}", "message": "…" } } (steps.<id>.error est vide en cas de succès)
   { "action": "fallback", "value": <valeur> } → l'exécution poursuit et steps.<id> vaut la valeur de repli
   Les limites d'exécution (durée, nombre d'appels, de lignes…) arrêtent toujours le workflow.
@@ -1047,6 +1060,13 @@ Calculs permis : ${calcs}
 - write_file : { "location": "sortie", "path": <valeur : nom du fichier avec extension>, "content": <valeur>, "as": "…", "if_exists": "rename"|"fail", "sheet": "Feuille"(excel), "heading": <valeur>(pdf), "orientation": "portrait"|"landscape"(pdf) } → { name, path, size, renamed, simulated }
   Extensions par format : ${Object.entries(FORMAT_WRITE_EXTENSIONS).map(([f, e]) => `${f} ${e.join(' ')}`).join(' ; ')}. Excel : une liste de lignes, ou { "Feuille": lignes, … }. PDF : un texte, une liste de lignes (tableau), ou { "title", "blocks": [texte | { "heading" } | { "table": lignes } | { "list": valeurs }] }.
 - move_file : { "from": "entree", "path": <valeur>, "to": "archive", "folder": <valeur facultative>, "if_exists": "rename"|"fail" } — "from" doit être read_write
+- read_store : espace d'un outil de la Forge (liste « Espaces des outils accessibles » ; jamais un outil ou un espace qui n'y figure pas)
+  { "tool": "<id outil>", "store": "<id espace>", "read": "records", "where": { "champ": <valeur> }, "limit": 100 } → { items: [{ id, …champs, _version, _updatedAt, _updatedBy }], total } (espace de données ; "where" : égalité sur des champs, facultatif)
+  { "tool": …, "store": …, "read": "file_list" } → liste de { name, size, type, updatedAt } (espace de fichiers)
+  { "tool": …, "store": …, "read": "file", "name": <valeur>, "as": "…", "delimiter", "header", "sheet" } → comme read_file
+- write_store : { "tool": …, "store": …, "write": "record", "fields": { "champ": <valeur> }, "value": <ref vers un objet, facultatif>, "record_id": <valeur facultative> } → { id, version, simulated } — remplace l'élément de même identifiant ;
+  { "tool": …, "store": …, "write": "file", "name": <valeur avec extension>, "content": <valeur>, "as": "…", "sheet", "heading", "orientation" } → { name, size, simulated } — remplace le fichier du même nom dans l'espace
+  N'écris que dans un espace en « lecture et écriture » pour l'agent.
 - transform : { "items": <valeur liste>, "as": "ligne", "operations": [...] } → la liste obtenue ; opérations :
   { "op": "filter", "condition": … }
   { "op": "compute", "column": "TTC", "value": <valeur> }  ou  { "op": "compute", "column": "Catégorie", "cases": [{ "condition": …, "value": <valeur> }], "otherwise": <valeur> }

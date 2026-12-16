@@ -1,5 +1,6 @@
 /**
- * Chiffrement des secrets que la Forge doit conserver en base : clés virtuelles LiteLLM, jetons OAuth 2.0 des utilisateurs.
+ * Chiffrement des secrets que la Forge doit conserver en base : clés virtuelles LiteLLM, jetons OAuth 2.0 des utilisateurs,
+ * secrets des connecteurs saisis dans la console.
  * AES-256-GCM, clé dérivée de FORGE_SECRET et de l'usage (une clé par usage). Changer FORGE_SECRET les rend illisibles :
  * ils doivent alors être ressaisis (clés) ou les utilisateurs se reconnecter (jetons).
  */

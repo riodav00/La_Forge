@@ -12,6 +12,8 @@
  * Connecteurs : opérations du catalogue (core/connectors.ts), appelées par la passerelle côté serveur.
  * Impression (« print ») : la Forge ouvre l'impression du navigateur à CET outil (bac à sable avec allow-modals).
  * Messages (« dialogs ») : forge.confirm / forge.notify, affichés par la Forge au nom de l'outil (jamais alert/confirm/prompt).
+ * Espaces de stockage (« stores ») : données (enregistrements JSON) ou fichiers conservés par la Forge, propres à chaque
+ * utilisateur (« user ») ou communs à tous ceux qui utilisent l'outil (« shared ») ; voir storage/stores.ts.
  */
 import { parse } from 'parse5';
 import { z } from 'zod';
@@ -21,7 +23,7 @@ import { sha256 } from './dependencies.ts';
 import type { Skill } from './skills.ts';
 
 /** Capacités qu'un skill (et la plateforme) peut autoriser. */
-export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs'] as const;
+export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage'] as const;
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
 
 export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
@@ -30,6 +32,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   connector: 'connecteurs du catalogue (API interrogées par la Forge)',
   print: "impression par le navigateur",
   dialogs: 'messages et questions affichés par la Forge',
+  storage: 'espaces de stockage conservés par la Forge (données et fichiers)',
 };
 
 /** Capacités sans interrupteur général : sans accès à des données, elles ne dépendent que du skill. */
@@ -52,6 +55,28 @@ export const SlotSchema = z.object({
   accept: z.array(ext).max(20).optional(),
 });
 
+/**
+ * Espace de stockage déclaré par l'outil. Portée « user » : un espace par utilisateur ; « shared » : un seul espace,
+ * commun à tous ceux qui utilisent l'outil, modifiable par le concepteur seul (edit « owner ») ou par tous (« users »).
+ */
+export const StoreSchema = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/, 'identifiant en minuscules, sans espace (ex. "clients")'),
+    type: z.enum(['data', 'files']),
+    scope: z.enum(['user', 'shared']),
+    edit: z.enum(['owner', 'users']).optional(),
+    label: z.string().trim().min(1).max(80),
+    /** Aide affichée à l'utilisateur et au concepteur (ce que contient l'espace, quoi y mettre). */
+    description: z.string().trim().max(300).optional(),
+    /** Fichiers : extensions acceptées (parmi celles que la Forge accepte d'enregistrer). */
+    accept: z.array(ext).max(20).optional(),
+    /** À remplir avant d'utiliser l'outil (ex. paramétrage) : signalé « à régler » tant qu'il est vide. */
+    required: z.boolean().optional(),
+    /** Contient des données personnelles (RGPD) : affiché dans le rapport de l'outil et à l'utilisateur. */
+    personal: z.boolean().optional(),
+  })
+  .strict();
+
 export const CapabilitiesSchema = z
   .object({
     slots: z.array(SlotSchema).max(6).default([]),
@@ -65,6 +90,8 @@ export const CapabilitiesSchema = z
     print: z.boolean().optional(),
     /** Messages et questions (forge.notify, forge.confirm), affichés par la Forge. */
     dialogs: z.boolean().optional(),
+    /** Espaces de stockage conservés par la Forge (forge.data, forge.store). */
+    stores: z.array(StoreSchema).max(6).optional(),
   })
   .superRefine((c, ctx) => {
     if (new Set(c.connectors).size !== c.connectors.length) ctx.addIssue({ code: 'custom', message: 'opérations de connecteurs en double' });
@@ -75,15 +102,24 @@ export const CapabilitiesSchema = z
       const bad = (s.accept ?? []).filter((e) => !WRITE_EXTENSIONS.includes(e));
       if (bad.length) ctx.addIssue({ code: 'custom', message: `extensions non autorisées en écriture : ${bad.join(', ')}` });
     }
+    const stores = c.stores ?? [];
+    if (new Set(stores.map((s) => s.id)).size !== stores.length) ctx.addIssue({ code: 'custom', message: "identifiants d'espaces de stockage en double" });
+    for (const s of stores) {
+      if (s.type === 'data' && s.accept?.length) ctx.addIssue({ code: 'custom', message: `espace « ${s.id} » : « accept » ne concerne que les espaces de fichiers` });
+      if (s.scope === 'user' && s.edit) ctx.addIssue({ code: 'custom', message: `espace « ${s.id} » : « edit » ne concerne que les espaces communs (scope "shared")` });
+      const bad = (s.accept ?? []).filter((e) => !WRITE_EXTENSIONS.includes(e));
+      if (bad.length) ctx.addIssue({ code: 'custom', message: `espace « ${s.id} » : extensions non autorisées : ${bad.join(', ')}` });
+    }
   });
 
 export type Slot = z.infer<typeof SlotSchema>;
+export type Store = z.infer<typeof StoreSchema>;
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
 export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false, connectors: [] };
 
 export function isEmpty(c: Capabilities | undefined | null): boolean {
-  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs);
+  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs && !c.stores?.length);
 }
 
 /** Forme canonique (ordre des clés fixe) : sert à l'empreinte et à l'insertion dans l'outil. */
@@ -95,6 +131,21 @@ export function canonical(c: Capabilities): Capabilities {
     // Écrits seulement s'ils sont déclarés : la déclaration des outils antérieurs reste identique.
     ...(c.print ? { print: true } : {}),
     ...(c.dialogs ? { dialogs: true } : {}),
+    ...(c.stores?.length ? { stores: c.stores.map(canonicalStore) } : {}),
+  };
+}
+
+function canonicalStore(s: Store): Store {
+  return {
+    id: s.id,
+    type: s.type,
+    scope: s.scope,
+    ...(s.scope === 'shared' ? { edit: s.edit ?? 'owner' } : {}),
+    label: s.label,
+    ...(s.description ? { description: s.description } : {}),
+    ...(s.type === 'files' && s.accept?.length ? { accept: [...s.accept] } : {}),
+    ...(s.required ? { required: true } : {}),
+    ...(s.personal ? { personal: true } : {}),
   };
 }
 
@@ -124,6 +175,7 @@ export function usedKinds(c: Capabilities): CapabilityKind[] {
   if (c.connectors?.length) out.add('connector');
   if (c.print) out.add('print');
   if (c.dialogs) out.add('dialogs');
+  if (c.stores?.length) out.add('storage');
   return [...out];
 }
 
@@ -134,11 +186,25 @@ export interface PlatformCapabilities {
   settings: boolean;
   settingsMaxKb: number;
   connectors: boolean;
+  /** Espaces de stockage des outils (données et fichiers conservés par la Forge). */
+  storage: boolean;
+  /** Taille maximale d'un fichier déposé dans un espace (Mo). */
+  storageFileMaxMb: number;
+  /** Volume maximal d'un espace commun (Mo, données et fichiers). */
+  storageSharedMaxMb: number;
+  /** Volume maximal d'un espace propre à un utilisateur, par outil et par espace (Mo). */
+  storageUserMaxMb: number;
+  /** Nombre maximal d'enregistrements par espace de données. */
+  storageMaxRecords: number;
+  /** Taille maximale d'un enregistrement (Ko). */
+  storageRecordMaxKb: number;
 }
+
+export const STORAGE_DEFAULTS = { storage: false, storageFileMaxMb: 10, storageSharedMaxMb: 50, storageUserMaxMb: 20, storageMaxRecords: 10_000, storageRecordMaxKb: 256 };
 
 /** Interrupteurs généraux : valeurs de config/app.yaml, remplacées par celles enregistrées dans la console d'administration. */
 export function platformCapabilities(): PlatformCapabilities & { source: 'console' | 'app.yaml' } {
-  const base: PlatformCapabilities = { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...getAppConfig().capabilities };
+  const base: PlatformCapabilities = { localFolders: false, settings: false, settingsMaxKb: 64, connectors: false, ...STORAGE_DEFAULTS, ...getAppConfig().capabilities };
   const row = one<{ value: string }>("SELECT value FROM app_settings WHERE key = 'capabilities'");
   if (!row) return { ...base, source: 'app.yaml' };
   return { ...base, ...json.parse<Partial<PlatformCapabilities>>(row.value, {}), source: 'console' };
@@ -168,7 +234,15 @@ export function skillCapabilities(skill: Pick<Skill, 'capabilities'> | undefined
 export function allowedCapabilities(skill: Pick<Skill, 'capabilities'> | undefined): CapabilityKind[] {
   const platform = platformCapabilities();
   return skillCapabilities(skill).filter((k) =>
-    ALWAYS_PERMITTED.includes(k) ? true : k === 'local-folder' ? platform.localFolders : k === 'settings' ? platform.settings : platform.connectors,
+    ALWAYS_PERMITTED.includes(k)
+      ? true
+      : k === 'local-folder'
+        ? platform.localFolders
+        : k === 'settings'
+          ? platform.settings
+          : k === 'storage'
+            ? platform.storage
+            : platform.connectors,
   );
 }
 

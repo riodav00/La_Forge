@@ -5,7 +5,7 @@ description: Petite application autonome sans accès externe (calculateur, formu
 contract: none
 # Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
 # connecteurs du catalogue (docs/CONNECTEURS.md), impression, messages et questions affichés par la Forge.
-capabilities: [local-folder, settings, connector, print, dialogs]
+capabilities: [local-folder, settings, connector, print, dialogs, storage]
 
 scope: |
   Peut : calculateurs, simulateurs, formulaires à remplir puis imprimer ou télécharger, listes de contrôle,

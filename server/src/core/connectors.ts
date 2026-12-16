@@ -140,6 +140,15 @@ const ConnectorSchema = z
     description: z.string().max(1000).default(''),
     /** Fournisseur affiché à l'utilisateur (ex. le nom du service ou de l'éditeur). */
     provider: z.string().max(120).default(''),
+    /**
+     * Types de service (mots-clés : « Mail », « Messagerie », « Annuaire »…) : servent à retrouver le connecteur
+     * par ce qu'il fait, dans la palette des workflows. Sans effet sur les appels.
+     */
+    serviceTypes: z
+      .array(z.string().trim().min(1).max(40))
+      .max(10)
+      .transform((a) => [...new Set(a)])
+      .optional(),
     baseUrl: z
       .string()
       .url()
@@ -202,6 +211,32 @@ const ConnectorSchema = z
   });
 
 export { ConnectorSchema };
+
+/** Toute variable « {…} » d'un chemin, quelle que soit son écriture (« {id} », « {userId} », « {user-id} »). */
+export const PATH_VARIABLE = /\{([^{}/]*)\}/g;
+
+/**
+ * Variables du chemin qui ne correspondent à aucune entrée obligatoire : l'appel partirait avec « {…} » en clair.
+ * Contrôlé à l'enregistrement et à l'essai d'une définition (pas au chargement : une fiche déjà enregistrée reste lisible,
+ * la passerelle refusant de toute façon l'appel).
+ */
+export function pathProblems(c: Pick<Connector, 'id' | 'operations'>): string[] {
+  const out: string[] = [];
+  for (const o of c.operations)
+    for (const m of o.path.matchAll(PATH_VARIABLE))
+      if (!/^[a-z][a-z0-9_]*$/.test(m[1]))
+        out.push(
+          `${c.id}.${o.id} : la variable « {${m[1]}} » du chemin ne correspond à aucune entrée (noms en minuscules, chiffres et « _ »). ` +
+            `Renommez-la comme une entrée obligatoire (ex. « {${m[1].replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_]/g, '_').toLowerCase() || 'valeur'}} »), ` +
+            "ou, si la documentation donne une valeur fixe pour ce paramètre (valeur désignant l'utilisateur connecté, version…), écrivez-la directement dans le chemin.",
+        );
+  return out;
+}
+
+/** Schéma d'une définition soumise (formulaire, YAML, assistant) : celui du catalogue, plus le contrôle des variables du chemin. */
+export const ConnectorDefinitionSchema = ConnectorSchema.superRefine((c, ctx) => {
+  for (const message of pathProblems(c)) ctx.addIssue({ code: 'custom', message });
+});
 
 export const ConnectorsDocSchema = z
   .object({ connectors: z.array(ConnectorSchema).max(50).default([]) })
@@ -306,7 +341,7 @@ export function saveConnector(
   opts: { comment?: string; source?: VersionSource; baseVersion?: number; create?: boolean } = {},
 ): { id: string; version: number; created: boolean } {
   ensureSeeded();
-  const c = ConnectorSchema.parse(input);
+  const c = ConnectorDefinitionSchema.parse(input);
   const existing = one<{ current_version: number }>('SELECT current_version FROM connectors WHERE id = ?', [c.id]);
   if (opts.create && existing) throw new ConnectorConflict(`Un connecteur « ${c.id} » existe déjà (éventuellement retiré du catalogue) : choisissez un autre identifiant.`);
   if (!opts.create && !existing) throw new ConnectorConflict(`Connecteur « ${c.id} » introuvable.`);
@@ -340,6 +375,51 @@ export function setConnectorArchived(id: string, archived: boolean): boolean {
       [archived ? 1 : 0, id],
     ).changes > 0
   );
+}
+
+export interface ConnectorDeletion {
+  versions: number;
+  connections: number;
+  secrets: string[];
+  drafts: number;
+  calls: number;
+}
+
+/**
+ * Suppression définitive d'un connecteur déjà retiré du catalogue : fiche et versions, connexions des utilisateurs,
+ * identifiants saisis dans la console qu'aucun autre connecteur ne désigne, brouillons de l'assistant, historique
+ * d'appels. L'identifiant redevient libre. Le journal d'audit, lui, garde la trace.
+ */
+export function deleteConnector(id: string): ConnectorDeletion | null {
+  ensureSeeded();
+  const row = one<{ archived_at: string | null }>('SELECT archived_at FROM connectors WHERE id = ?', [id]);
+  if (!row) return null;
+  if (!row.archived_at) throw new ConnectorConflict('Retirez d’abord le connecteur du catalogue : seule une fiche retirée peut être supprimée définitivement.');
+  const refs = (sql: string, params: unknown[]) => {
+    const names = new Set<string>();
+    for (const r of all<{ content: string }>(sql, params as never)) {
+      const auth = (JSON.parse(r.content) as { auth?: ConnectorAuth }).auth;
+      if (auth) for (const n of authSecrets(auth)) names.add(n);
+    }
+    return names;
+  };
+  const mine = refs('SELECT content FROM connector_versions WHERE connector_id = ?', [id]);
+  const others = refs('SELECT content FROM connector_versions WHERE connector_id <> ?', [id]);
+  const secrets = [...mine].filter((n) => !others.has(n));
+  let out: ConnectorDeletion = { versions: 0, connections: 0, secrets: [], drafts: 0, calls: 0 };
+  transaction(() => {
+    out = {
+      versions: Number(run('DELETE FROM connector_versions WHERE connector_id = ?', [id]).changes),
+      connections: Number(run('DELETE FROM connector_tokens WHERE connector_id = ?', [id]).changes),
+      secrets: secrets.filter((n) => Number(run('DELETE FROM connector_secrets WHERE name = ?', [n]).changes) > 0),
+      drafts: Number(run('DELETE FROM connector_drafts WHERE connector_id = ?', [id]).changes),
+      calls: Number(run('DELETE FROM connector_calls WHERE connector = ?', [id]).changes),
+    };
+    run('DELETE FROM connectors WHERE id = ?', [id]);
+    // Catalogue vidé : ne pas le réinitialiser depuis config/connectors.yaml au prochain démarrage.
+    run("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('connectors.seeded', ?)", [new Date().toISOString()]);
+  });
+  return out;
 }
 
 export interface ConnectorVersionInfo {
@@ -396,7 +476,7 @@ export function compareConnectors(before: Connector | null, after: Connector): {
     if (JSON.stringify(before.auth) !== JSON.stringify(after.auth)) connector.push(`Authentification : ${before.auth.type} → ${after.auth.type}`);
     if (JSON.stringify(before.limits) !== JSON.stringify(after.limits)) connector.push('Limites modifiées');
     if (JSON.stringify(before.skills ?? null) !== JSON.stringify(after.skills ?? null)) connector.push('Skills autorisés modifiés');
-    if (before.name !== after.name || before.description !== after.description || before.provider !== after.provider) connector.push('Présentation modifiée');
+    if (before.name !== after.name || before.description !== after.description || before.provider !== after.provider || (before.serviceTypes ?? []).join('|') !== (after.serviceTypes ?? []).join('|')) connector.push('Présentation modifiée');
   }
   const operations: OperationChange[] = [];
   const old = new Map((before?.operations ?? []).map((o) => [o.id, o]));

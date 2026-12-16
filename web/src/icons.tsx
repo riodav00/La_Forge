@@ -109,3 +109,6 @@ export function Logo() {
     </span>
   );
 }
+export const IconDatabase = make('Database', <><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14a9 3 0 0 0 18 0V5" /><path d="M3 12a9 3 0 0 0 18 0" /></>);
+export const IconPanelRight = make('PanelRight', <><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M15 3v18" /></>);
+export const IconChevronRight = make('ChevronRight', <path d="m9 18 6-6-6-6" />);

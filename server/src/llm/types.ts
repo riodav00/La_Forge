@@ -69,6 +69,19 @@ export class LlmError extends Error {
   }
 }
 
+/**
+ * Budget d'IA de l'utilisateur épuisé (refus du proxy, ou constaté avant l'appel). Jamais réessayé :
+ * rien ne changera avant le renouvellement de la période ou un relèvement du budget.
+ */
+export class LlmBudgetError extends LlmError {
+  constructor(
+    message: string,
+    readonly budget: { spend?: number; maxBudget?: number; duration?: string | null; resetAt?: string | null } = {},
+  ) {
+    super(message, false);
+  }
+}
+
 /** Configuration manquante ou refusée : le message s'adresse directement à l'utilisateur. */
 export class LlmConfigError extends LlmError {}
 
