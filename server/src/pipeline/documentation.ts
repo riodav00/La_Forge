@@ -48,7 +48,7 @@ export function describeForDoc(c: Capabilities): string[] {
     ...(c.dialogs ? ["Messages et questions affichés par la Forge au nom de l'outil."] : []),
     ...(c.stores ?? []).map((s) => {
       const who = s.scope === 'user' ? 'propre à chaque utilisateur (personne d\'autre ne le voit)' : s.edit === 'users' ? 'commun à tous les utilisateurs, modifiable par tous' : 'commun à tous les utilisateurs, modifiable par le concepteur seul';
-      return `Espace de stockage « ${s.label} » : ${s.type === 'data' ? 'données' : 'fichiers'}, ${who}${s.required ? ', à remplir avant la première utilisation' : ''}${s.personal ? ', contient des données personnelles' : ''}${s.description ? `. Contenu : ${s.description}` : ''}.`;
+      return `Espace de stockage « ${s.label} » : ${s.type === 'data' ? 'données' : 'fichiers'}, ${who}${s.required ? ', à remplir avant la première utilisation' : ''}${s.personal ? ', contient des données personnelles' : ''}${s.description ? `. Contenu : ${s.description.replace(/[.\s]+$/, '')}` : ''}.`;
     }),
     ...(c.connectors ?? []).map((ref) => {
       const d = describeOperation(ref);

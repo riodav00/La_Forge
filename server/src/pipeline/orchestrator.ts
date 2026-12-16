@@ -737,10 +737,10 @@ function failureResult(ruleId: string, title: string, message: string, category:
   };
 }
 
-async function llmReview(source: string, sessionId: string, userId: number, rule: { title: string }): Promise<CheckResult> {
+async function llmReview(source: string, sessionId: string, userId: number, rule: { title: string }, declared: string[]): Promise<CheckResult> {
   const base = { ruleId: 'review.llm', title: rule.title, category: 'review' as const, severity: 'warning' as const };
   try {
-    const res = await callLlm(reviewProviderForUser(userId), buildReviewRequest(source), sessionId);
+    const res = await callLlm(reviewProviderForUser(userId), buildReviewRequest(source, declared), sessionId);
     const parsed = z
       .object({ concerns: z.array(z.object({ severity: z.string().default('medium'), message: z.string() })).default([]) })
       .parse(parseJsonObject(res.text));
@@ -842,7 +842,14 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
     }
     if (reviewer) {
       startStep(id, 'Relecture du code par une seconde IA', { group, estimateMs: estimate('review', reviewer.model) });
-      const review = await llmReview(reviewSource, id, c.userId, reviewRule);
+      // Accès déclarés par l'outil : la relecture ne les confond pas avec une fuite (règles de la plateforme).
+      let declared: string[] = [];
+      try {
+        declared = describeForDoc(extractCapabilities(artifact.content).capabilities);
+      } catch {
+        // Artefact sans capacités lisibles : relecture sans accès déclaré.
+      }
+      const review = await llmReview(reviewSource, id, c.userId, reviewRule, declared);
       results.push(review);
       endStep(
         id,
