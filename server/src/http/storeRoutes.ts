@@ -12,7 +12,9 @@ import {
   getRecord,
   listFiles,
   listRecords,
+  MAX_BATCH,
   putRecord,
+  putRecords,
   readFile,
   removeFile,
   removeRecord,
@@ -122,6 +124,18 @@ export function storeRoutes(app: FastifyInstance) {
     const a = access(req, user);
     const body = PutBody.parse(req.body);
     return guarded(() => putRecord(a, user, undefined, body.data));
+  });
+
+  /** Enregistrement groupé (SDK 5 : putMany, replaceAll) : une seule demande, tout ou rien. */
+  const BatchBody = z.object({
+    records: z.array(PutBody.extend({ id: z.string().optional() })).max(MAX_BATCH),
+    replace: z.boolean().default(false),
+  });
+  app.post('/api/tools/:id/stores/:store/records/batch', { bodyLimit: 64 * 1024 * 1024 }, async (req) => {
+    const user = requireUser(req);
+    const a = access(req, user);
+    const body = BatchBody.parse(req.body);
+    return guarded(() => putRecords(a, user, body.records, body.replace));
   });
 
   app.delete('/api/tools/:id/stores/:store/records/:rid', async (req) => {

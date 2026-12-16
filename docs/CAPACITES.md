@@ -158,17 +158,26 @@ await forge.settings.set({ ...reglages, remise: 10 });
 await forge.notify('Fichier enregistré.');                   // "dialogs": true ; résolue à la fermeture du message
 const ok = await forge.confirm('Remplacer ?', { ok: 'Remplacer', cancel: 'Garder' }); // true / false
 const clients = forge.data('clients');                       // "stores" : espace de données
-const { items, total } = await clients.list({ where: { ville: 'Lyon' }, limit: 100 });
+const items = await clients.list({ where: { ville: 'Lyon' }, limit: 100 });   // tableau ; page() renvoie { items, total }
 const c = await clients.put({ nom: 'Durand' });              // { id, version } ; put({ ...item }) renvoie _version : refus si modifié entre-temps
 await clients.remove(c.id);
+await clients.putMany(liste);                                 // SDK 5 : plusieurs éléments en une demande (1 000 au plus)
+await clients.replaceAll(liste);                              // SDK 5 : remplace tout le contenu ; tout ou rien
 const doc = forge.store('documentation');                    // espace de fichiers
 const liste = await doc.list();                              // [{ name, size, type, updatedAt }]
 const pdf = await doc.read('guide.pdf');                     // File
 await doc.write('export.csv', texte);                        // remplace le fichier du même nom
 ```
 
-SDK version 4 (`forge-sdk.js`). Les versions 1 à 3 (`forge-sdk-1.js` … `forge-sdk-3.js`) restent acceptées par
+SDK version 5 (`forge-sdk.js`). Les versions 1 à 4 (`forge-sdk-1.js` … `forge-sdk-4.js`) restent acceptées par
 empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3, espaces 4).
+
+La version 5 ajoute l'enregistrement groupé, `putMany` et `replaceAll` (route `POST …/records/batch`). L'enregistrement
+se fait en une seule transaction, tout ou rien : si un élément est refusé, rien n'est modifié, pas même le vidage de
+`replaceAll`. Les contrôles sont ceux de `put` (droits, identifiant, taille, nombre d'éléments, volume, version
+attendue), plus une limite de 1 000 éléments par lot. Un espace commun est tracé une fois par lot. Mesure : remplacer
+350 tâches prend 56 ms en lot, contre 6,6 s élément par élément. Un outil publié avec le SDK 4 n'en profite qu'à sa
+prochaine version.
 
 **Sans hôte**, le SDK se replie sur des mécanismes du navigateur. Cela couvre l'outil téléchargé, Firefox, Safari et l'exécution de test :
 

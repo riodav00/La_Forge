@@ -14,6 +14,7 @@ import { loadModules } from '../src/modules/registry.ts';
 import { packageHtml } from '../src/packaging/html.ts';
 import { deleteTool } from '../src/pipeline/orchestrator.ts';
 import { cleanupToolStorage, storageDir } from '../src/storage/stores.ts';
+import { acceptedSdkVersion } from '../src/core/sdk.ts';
 import { WEB_APP_MANDATORY } from './helpers.ts';
 import { execute, type EngineLimits, type Host } from '../src/workflows/engine.ts';
 import { PlanSchema } from '../src/workflows/plan.ts';
@@ -131,6 +132,53 @@ describe('espaces de stockage', () => {
     const late = await a.call('PUT', `${base}/equipe/records/x`, { data: { v: 3 }, expectedVersion: 1 });
     expect(late.statusCode).toBe(409);
     expect(late.json().code).toBe('conflict');
+  });
+
+  it('enregistrement groupé (SDK 5) : putMany, replaceAll, tout ou rien, droits et limite de lot', async () => {
+    const a = await session('alice');
+    const b = await session('bob');
+    const batch = `${base}/equipe/records/batch`;
+    const liste = Array.from({ length: 350 }, (_, i) => ({ id: `t${i}`, data: { id: `t${i}`, nom: `Tâche ${i}` } }));
+    const r = await a.call('POST', batch, { records: liste });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().count).toBe(350);
+    expect((await a.call('GET', `${base}/equipe/records?limit=1000`)).json().total).toBeGreaterThanOrEqual(350);
+    // Remplacement : l'espace ne contient plus que la nouvelle liste.
+    const rep = await a.call('POST', batch, { records: [{ id: 'n1', data: { nom: 'Nouvelle' } }, { data: { nom: 'Sans identifiant' } }], replace: true });
+    expect(rep.json().count).toBe(2);
+    const after = (await a.call('GET', `${base}/equipe/records`)).json();
+    expect(after.total).toBe(2);
+    expect(after.items.map((x: { data: { nom: string } }) => x.data.nom)).toEqual(['Nouvelle', 'Sans identifiant']);
+    // Tout ou rien : un identifiant invalide annule tout le lot, y compris le vidage.
+    const bad = await a.call('POST', batch, { records: [{ id: 'ok', data: { v: 1 } }, { id: 'mauvais id!', data: { v: 2 } }], replace: true });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toMatch(/Élément n° 2.*Rien n'a été enregistré/);
+    expect((await a.call('GET', `${base}/equipe/records`)).json().total).toBe(2);
+    // Une version attendue dépassée refuse le lot.
+    const late = await a.call('POST', batch, { records: [{ id: 'n1', data: { nom: 'x' }, expectedVersion: 7 }] });
+    expect(late.statusCode).toBe(409);
+    // Mêmes droits que put : espace commun réservé au concepteur.
+    const refused = await b.call('POST', `${base}/parametrage/records/batch`, { records: [{ id: 'config', data: { taux: 1 } }], replace: true });
+    expect(refused.statusCode).toBe(403);
+    expect((await b.call('GET', `${base}/parametrage/records/config`)).json().record.data).toEqual({ taux: 20 });
+    // Limite de lot ; espace commun tracé une seule fois pour le lot.
+    expect((await a.call('POST', batch, { records: Array.from({ length: 1001 }, () => ({ data: {} })) })).statusCode).toBe(400);
+    const trace = one<{ details: string }>("SELECT details FROM audit_log WHERE action = 'tool.store.replace' AND target_id = ? ORDER BY id DESC", [TOOL]);
+    expect(JSON.parse(trace!.details)).toMatchObject({ store: 'equipe', count: 2 });
+    // Le nombre maximal d'éléments s'applique au lot.
+    savePlatformCapabilities({ ...platformCapabilities(), storageMaxRecords: 3 });
+    const full = await a.call('POST', batch, { records: Array.from({ length: 4 }, (_, i) => ({ id: `q${i}`, data: {} })), replace: true });
+    expect(full.statusCode).toBe(413);
+    savePlatformCapabilities({ ...platformCapabilities(), storageMaxRecords: 10000 });
+    expect((await a.call('GET', `${base}/equipe/records`)).json().total).toBe(2);
+  });
+
+  it('SDK 5 : putMany et replaceAll ; les outils publiés avec le SDK 4 restent acceptés', () => {
+    const sdk = (f: string) => readFileSync(resolve(import.meta.dirname, '..', 'src', 'sdk', f), 'utf8').replace(/\r\n?/g, '\n');
+    expect(acceptedSdkVersion(sha256(sdk('forge-sdk-4.js')))).toBe(4);
+    expect(acceptedSdkVersion(sha256(sdk('forge-sdk.js')))).toBe(5);
+    expect(sdk('forge-sdk.js')).toMatch(/putMany: function[\s\S]*replaceAll: function/);
+    expect(sdk('forge-sdk-4.js')).not.toMatch(/putMany/);
   });
 
   it('données chiffrées en base ; quotas ; espace non déclaré refusé', async () => {

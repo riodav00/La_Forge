@@ -1,10 +1,12 @@
-/* La Forge : SDK des capacités, version 4. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
+/* La Forge : SDK des capacités, version 5. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
  * L'outil n'accède à rien lui-même : chaque demande est transmise à l'hôte (l'interface de la Forge), qui la
  * vérifie contre la déclaration de l'outil lue côté serveur. Sans hôte, repli sur le choix de fichiers et le
  * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire.
  * Version 3 : messages et questions (forge.notify, forge.confirm), affichés par la Forge au nom de l'outil.
  * Version 4 : espaces de stockage conservés par la Forge (forge.data : enregistrements JSON ; forge.store : fichiers),
- * propres à chaque utilisateur ou communs à tous ceux qui utilisent l'outil. Hors de la Forge : indisponibles. */
+ * propres à chaque utilisateur ou communs à tous ceux qui utilisent l'outil. Hors de la Forge : indisponibles.
+ * Version 5 : enregistrement groupé (putMany) et remplacement de tout le contenu (replaceAll) d'un espace de données,
+ * en une seule demande et d'un seul bloc : si un élément est refusé, rien n'est modifié. */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -255,6 +257,17 @@
   }
 
   /** Copie JSON d'un enregistrement (objet simple) ; les champs « _version », « _updatedAt », « _updatedBy » sont ceux de la Forge. */
+  var MAX_BATCH = 1000;
+
+  /** Liste d'enregistrements pour putMany / replaceAll : tableau d'objets, MAX_BATCH au plus. */
+  function plainRecords(records) {
+    if (!Array.isArray(records)) throw new Error('Liste d\'enregistrements invalide : un tableau d\'objets est attendu.');
+    if (records.length > MAX_BATCH) throw new Error('Trop d\'enregistrements en une fois (' + MAX_BATCH + ' au maximum) : découpez la liste.');
+    var out = [];
+    for (var i = 0; i < records.length; i++) out.push(plainRecord(records[i]));
+    return out;
+  }
+
   function plainRecord(record) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Enregistrement invalide : un objet est attendu (ex. { id: "c1", nom: "…" }).');
     var text = JSON.stringify(record);
@@ -309,6 +322,30 @@
         if (typeof recordId !== 'string' || !recordId) return fail('Identifiant d\'enregistrement manquant.');
         return hostedOnly(function () {
           return send('data.remove', { store: id, id: recordId }, 60000).then(function () {});
+        });
+      },
+      /** Enregistre une liste (crée ou remplace chaque élément) en une seule demande ; tout ou rien. */
+      putMany: function (records) {
+        var plain;
+        try {
+          plain = plainRecords(records);
+        } catch (e) {
+          return fail(e.message);
+        }
+        return hostedOnly(function () {
+          return send('data.putMany', { store: id, records: plain }, 600000);
+        });
+      },
+      /** Remplace tout le contenu de l'espace par cette liste, en une seule demande ; tout ou rien. */
+      replaceAll: function (records) {
+        var plain;
+        try {
+          plain = plainRecords(records);
+        } catch (e) {
+          return fail(e.message);
+        }
+        return hostedOnly(function () {
+          return send('data.replaceAll', { store: id, records: plain }, 600000);
         });
       }
     });

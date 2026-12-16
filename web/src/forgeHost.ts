@@ -108,6 +108,8 @@ export interface SlotState {
 /** Extensions que l'hôte accepte d'écrire (mêmes valeurs que server/src/core/capabilities.ts). */
 const WRITE_EXTENSIONS = ['.xlsx', '.xls', '.ods', '.csv', '.tsv', '.txt', '.md', '.json', '.xml', '.pdf', '.docx', '.pptx', '.png', '.jpg', '.jpeg'];
 const MAX_READ_FILES = 1000;
+/** Enregistrements par demande groupée (putMany, replaceAll), comme le serveur. */
+const MAX_BATCH = 1000;
 const MAX_WRITE_BYTES = 100 * 1024 * 1024;
 const MAX_WRITES = 500;
 const MAX_DIALOGS = 200;
@@ -217,6 +219,7 @@ function logTarget(type: string, payload: unknown): string {
   const p = (payload ?? {}) as Record<string, unknown>;
   const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 80) : '');
   if (type === 'call') return s(p.operation);
+  if (type === 'data.putMany' || type === 'data.replaceAll') return `${s(p.store)} / ${Array.isArray(p.records) ? p.records.length : 0} éléments`;
   if (type.startsWith('data.')) return [s(p.store), s(p.id)].filter(Boolean).join(' / ');
   if (type.startsWith('store.')) return [s(p.store), s(p.name)].filter(Boolean).join(' / ');
   if (type === 'files' || type === 'save') return [s(p.slot), s(p.name)].filter(Boolean).join(' / ');
@@ -311,6 +314,15 @@ export class ForgeHost {
       case 'data.put': {
         const { id, expectedVersion, data } = recordFromTool(p.record);
         const r = await stores.put(s.id, id, data, expectedVersion);
+        void this.refreshStores().catch(() => undefined);
+        return r;
+      }
+      case 'data.putMany':
+      case 'data.replaceAll': {
+        const raw = (payload as { records?: unknown }).records;
+        if (!Array.isArray(raw)) throw new HostError("Liste d'enregistrements invalide : un tableau d'objets est attendu.");
+        if (raw.length > MAX_BATCH) throw new HostError(`Trop d'enregistrements en une fois (${MAX_BATCH} au maximum) : découpez la liste.`);
+        const r = await stores.putMany(s.id, raw.map(recordFromTool), type === 'data.replaceAll');
         void this.refreshStores().catch(() => undefined);
         return r;
       }
@@ -640,6 +652,8 @@ export class ForgeHost {
       case 'data.list':
       case 'data.get':
       case 'data.put':
+      case 'data.putMany':
+      case 'data.replaceAll':
       case 'data.remove':
         return this.dataOp(type, payload);
       case 'store.list':

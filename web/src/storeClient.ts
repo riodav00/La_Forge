@@ -51,6 +51,8 @@ export interface StoreBackend {
   get(store: string, id: string): Promise<StoredRecord | null>;
   put(store: string, id: string | undefined, data: unknown, expectedVersion?: number): Promise<{ id: string; version: number }>;
   remove(store: string, id: string): Promise<boolean>;
+  /** Enregistrement groupé (replace : l'espace est d'abord vidé de ses données) ; tout ou rien. */
+  putMany(store: string, records: BatchRecord[], replace: boolean): Promise<BatchResult>;
   files(store: string): Promise<StoredFile[]>;
   read(store: string, fileId: string): Promise<Blob>;
   write(store: string, name: string, blob: Blob): Promise<StoredFile>;
@@ -58,6 +60,16 @@ export interface StoreBackend {
   clear(store: string): Promise<void>;
   /** Adresse de l'export JSON (téléchargement), ou null en essai. */
   exportUrl(store: string): string | null;
+}
+
+export interface BatchRecord {
+  id?: string;
+  expectedVersion?: number;
+  data: unknown;
+}
+export interface BatchResult {
+  count: number;
+  items: { id: string; version: number }[];
 }
 
 export class ServerStores implements StoreBackend {
@@ -93,6 +105,9 @@ export class ServerStores implements StoreBackend {
   }
   async remove(store: string, id: string) {
     return (await api<{ removed: boolean }>(this.url(`/${store}/records/${encodeURIComponent(id)}`), { method: 'DELETE' })).removed;
+  }
+  putMany(store: string, records: BatchRecord[], replace: boolean) {
+    return api<BatchResult>(this.url(`/${store}/records/batch`), { body: { records, replace } });
   }
   async files(store: string) {
     return (await api<{ files: StoredFile[] }>(this.url(`/${store}/files`))).files;
@@ -176,6 +191,24 @@ export class MemoryStores implements StoreBackend {
   }
   async remove(store: string, id: string) {
     return this.recs(store).delete(id);
+  }
+  async putMany(store: string, records: BatchRecord[], replace: boolean) {
+    // Tout ou rien, comme sur le serveur : les versions attendues sont vérifiées avant toute écriture.
+    const base = replace ? new Map<string, StoredRecord>() : new Map(this.recs(store));
+    records.forEach((r, i) => {
+      if (r.expectedVersion !== undefined && r.id && (base.get(r.id)?.version ?? 0) !== r.expectedVersion)
+        throw new Error(`Élément n° ${i + 1} (« ${r.id} ») : modifié entre-temps. Rien n'a été enregistré.`);
+    });
+    const saved = this.records;
+    this.records = new Map(saved).set(store, base);
+    try {
+      const items = [];
+      for (const r of records) items.push(await this.put(store, r.id, r.data));
+      return { count: items.length, items };
+    } catch (e) {
+      this.records = saved;
+      throw e;
+    }
   }
   async files(store: string) {
     return [...this.fls(store).values()].map((f) => f.file).sort((a, b) => a.name.localeCompare(b.name, 'fr'));

@@ -97,6 +97,8 @@ const REQUESTS: Record<string, string> = {
   'data.get': 'Lecture d’un enregistrement',
   'data.put': 'Enregistrement',
   'data.remove': 'Suppression d’un enregistrement',
+  'data.putMany': 'Enregistrement groupé',
+  'data.replaceAll': 'Remplacement de tout le contenu',
   'store.list': 'Liste des fichiers de l’espace',
   'store.read': 'Lecture d’un fichier de l’espace',
   'store.write': 'Écriture d’un fichier dans l’espace',
@@ -115,13 +117,15 @@ const REQUESTS: Record<string, string> = {
  */
 export function hostEntry(e: HostLogEntry): JournalInput {
   const label = REQUESTS[e.type] ?? `Demande « ${e.type} »`;
-  const space = e.type.startsWith('data.') || e.type.startsWith('store.') ? e.target.split(' / ')[0] : e.target;
+  const [first, second] = e.target.split(' / ');
+  const space = e.type.startsWith('data.') || e.type.startsWith('store.') ? first : e.target;
+  const batch = e.type === 'data.putMany' || e.type === 'data.replaceAll';
   return {
     kind: 'forge',
     ok: e.ok,
-    text: `${label}${space ? ` « ${space} »` : ''}`,
+    text: `${label}${space ? ` « ${space} »` : ''}${batch && second ? ` (${second})` : ''}`,
     detail: e.ok ? undefined : `${e.target ? `${e.target} : ` : ''}${e.error ?? 'échec'}`,
-    group: e.ok ? `${e.type}|${space}` : undefined,
+    group: e.ok && !batch ? `${e.type}|${space}` : undefined,
     ms: e.ms,
   };
 }

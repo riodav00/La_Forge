@@ -169,13 +169,52 @@ export function listRecords(a: StoreAccess, opts: { where?: Where; limit?: numbe
 export function putRecord(a: StoreAccess, user: User, recordId: string | undefined, data: unknown, expectedVersion?: number): { id: string; version: number } {
   requireType(a, 'data');
   requireWrite(a);
+  return tx(() => writeRecord(a, user, recordId, data, expectedVersion, true));
+}
+
+/** Nombre maximal d'enregistrements par demande groupée (putMany, replaceAll). */
+export const MAX_BATCH = 1000;
+
+/**
+ * Enregistrement groupé (SDK 5 : putMany, replaceAll) : une seule transaction, tout ou rien. replace : l'espace est
+ * d'abord vidé de ses données (pas de ses fichiers). Mêmes contrôles que put (droits, identifiants, taille, nombre,
+ * volume, version attendue) ; un espace commun est tracé une fois pour le lot, pas élément par élément.
+ */
+export function putRecords(
+  a: StoreAccess,
+  user: User,
+  records: { id?: string; data?: unknown; expectedVersion?: number }[],
+  replace: boolean,
+): { count: number; items: { id: string; version: number }[] } {
+  requireType(a, 'data');
+  requireWrite(a);
+  if (records.length > MAX_BATCH) throw new StoreError(`Trop d'enregistrements en une fois (${MAX_BATCH} au maximum) : découpez la liste.`, 413, 'too_large');
+  return tx(() => {
+    let removed = 0;
+    if (replace)
+      removed = Number(run('DELETE FROM tool_records WHERE tool_id = ? AND store_id = ? AND scope_user = ?', [a.tool.id, a.store.id, a.scopeUser]).changes);
+    const items = records.map((r, i) => {
+      try {
+        return writeRecord(a, user, r.id, r.data, r.expectedVersion, false);
+      } catch (e) {
+        if (e instanceof StoreError) throw new StoreError(`Élément n° ${i + 1}${r.id ? ` (« ${r.id} »)` : ''} : ${e.message} Rien n'a été enregistré.`, e.status, e.code);
+        throw e;
+      }
+    });
+    if (a.scopeUser === 0) audit(user.id, `tool.store.${replace ? 'replace' : 'batch'}`, 'tool', a.tool.id, { store: a.store.id, count: items.length, removed });
+    return { count: items.length, items };
+  });
+}
+
+/** Écriture d'un enregistrement, dans une transaction ouverte par l'appelant. */
+function writeRecord(a: StoreAccess, user: User, recordId: string | undefined, data: unknown, expectedVersion: number | undefined, trace: boolean): { id: string; version: number } {
   const id = recordId ?? randomBytes(9).toString('base64url');
   if (!RECORD_ID.test(id)) throw new StoreError('Identifiant d\'enregistrement invalide (lettres, chiffres, « _ . : @ - », 100 caractères au plus).');
   if (data === undefined) throw new StoreError('Enregistrement vide.');
   const text = JSON.stringify(data);
   const p = platformCapabilities();
   if (Buffer.byteLength(text) > p.storageRecordMaxKb * 1024) throw new StoreError(`Enregistrement trop volumineux (${p.storageRecordMaxKb} Ko au maximum).`, 413, 'too_large');
-  return tx(() => {
+  {
     const cur = one<{ version: number; size: number }>('SELECT version, size FROM tool_records WHERE tool_id = ? AND store_id = ? AND scope_user = ? AND record_id = ?', [
       a.tool.id,
       a.store.id,
@@ -210,9 +249,9 @@ export function putRecord(a: StoreAccess, user: User, recordId: string | undefin
         size,
         user.id,
       ]);
-    traceShared(a, user, cur ? 'update' : 'create', id);
+    if (trace) traceShared(a, user, cur ? 'update' : 'create', id);
     return { id, version: (cur?.version ?? 0) + 1 };
-  });
+  }
 }
 
 export function removeRecord(a: StoreAccess, user: User, recordId: string): boolean {
