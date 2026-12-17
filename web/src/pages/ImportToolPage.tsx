@@ -67,8 +67,8 @@ export function ImportToolPage() {
       <div className="chat-entete">
         <CardIcon id="import" />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h1>Importer un outil</h1>
-          <div className="aide">Un outil HTML existant, contrôlé avant son entrée au catalogue</div>
+          <h1>Importer une application</h1>
+          <div className="aide">Une application HTML existante, contrôlée avant son entrée au catalogue</div>
         </div>
       </div>
 

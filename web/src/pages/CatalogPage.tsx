@@ -30,7 +30,7 @@ const ORIGINS: [Origin, string][] = [
   ['subscriptions', 'Mes abonnements'],
 ];
 const KINDS: [Kind, string][] = [
-  ['tools', 'Outils'],
+  ['tools', 'Applications'],
   ['workflows', 'Workflows'],
 ];
 const DEFAULT_ORIGINS: Origin[] = ['mine', 'shared', 'subscriptions'];
@@ -176,12 +176,12 @@ export function CatalogPage() {
         <div>
           <h1>Mes outils</h1>
           <p className="sous-titre" style={{ margin: 0 }}>
-            Les outils publiés fonctionnent sans connexion et sans intelligence artificielle ; les workflows s’exécutent dans la Forge, sans IA non plus.
+            Les applications publiées fonctionnent sans connexion et sans intelligence artificielle ; les workflows s’exécutent dans la Forge, sans IA non plus.
           </p>
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
           <Link className="btn secondaire" to="/catalogue" title="Découvrir les outils partagés par vos collègues et vous y abonner"><IconStore /> Parcourir le catalogue</Link>
-          <Link className="btn secondaire" to="/importer"><IconUpload /> Importer un outil</Link>
+          <Link className="btn secondaire" to="/importer"><IconUpload /> Importer une application</Link>
           <Link className="btn" to="/nouveau"><IconPlus /> Créer un outil</Link>
         </div>
       </div>
@@ -234,7 +234,7 @@ export function CatalogPage() {
       <ErrorMsg error={error} />
       {info && <div className="message ok">{info}</div>}
       {showDrafts && <DraftList drafts={drafts!} onChange={refreshDrafts} />}
-      {showDrafts && rows.length > 0 && <h2>Outils publiés et workflows</h2>}
+      {showDrafts && rows.length > 0 && <h2>Applications publiées et workflows</h2>}
       {loading ? (
         <Spinner text="Chargement…" />
       ) : rows.length === 0 ? (
@@ -251,7 +251,7 @@ export function CatalogPage() {
           ) : onlyMine ? (
             <p>
               Vous n'avez pas encore d'outil. <Link to="/nouveau">Créez le premier</Link> en quelques minutes, ou{' '}
-              <Link to="/importer">importez un outil HTML existant</Link>.
+              <Link to="/importer">importez une application HTML existante</Link>.
             </p>
           ) : (
             <p>

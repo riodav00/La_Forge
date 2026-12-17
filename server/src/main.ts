@@ -4,6 +4,7 @@ import { getDb } from './core/db.ts';
 import { providerInfo } from './llm/gateway.ts';
 import { loadModules, registryStatus } from './modules/registry.ts';
 import { cleanupSamples, recoverInterruptedSessions } from './pipeline/orchestrator.ts';
+import { cleanupTriage } from './pipeline/triage.ts';
 import { buildApp, buildToolsApp } from './http/server.ts';
 import { closeBrowser } from './checks/runtime.ts';
 import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
@@ -15,6 +16,7 @@ async function main() {
   getDb();
   seedUsers();
   cleanupSamples();
+  cleanupTriage();
   const interrupted = recoverInterruptedSessions();
   if (interrupted) console.log(`  ${interrupted} traitement(s) interrompu(s) par l'arrêt du serveur : à relancer depuis les brouillons.`);
   const runs = recoverInterruptedRuns();

@@ -92,6 +92,17 @@ export function SessionPage() {
     }
   };
 
+  /** Filet de bascule : la demande part directement à l'assistant des workflows. */
+  const toWorkflow = async () => {
+    setError(null);
+    try {
+      const r = await api<{ id: string }>(`/api/sessions/${id}/to-workflow`, { method: 'POST', body: {} });
+      navigate(`/workflows/${r.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const stop = () => {
     if (confirm("Arrêter le traitement en cours ? Vous pourrez le relancer ou préciser votre demande.")) act('stop');
   };
@@ -129,9 +140,9 @@ export function SessionPage() {
       <div className="chat-entete">
         <CardIcon id={s.card.id} icon={s.card.icon} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h1>{s.mode === 'doc' ? "Documentation de l'outil" : s.plan?.toolName ?? (s.mode === 'version' ? 'Adapter mon outil' : s.mode === 'import' ? 'Importer un outil' : s.card.title)}</h1>
+          <h1>{s.mode === 'doc' ? "Documentation de l'outil" : s.plan?.toolName ?? (s.mode === 'version' ? 'Adapter mon outil' : s.mode === 'import' ? 'Importer une application' : s.card.title)}</h1>
           <div className="aide">
-            {s.mode === 'doc' ? s.description : s.mode === 'version' ? 'Nouvelle version d\'un outil' : s.mode === 'duplicate' ? 'Copie adaptée d\'un outil' : s.mode === 'import' ? 'Import d\'un outil existant' : s.card.title}
+            {s.mode === 'doc' ? s.description : s.mode === 'version' ? 'Nouvelle version d\'un outil' : s.mode === 'duplicate' ? 'Copie adaptée d\'un outil' : s.mode === 'import' ? 'Import d\'une application existante' : s.card.title}
             {s.iterating && s.mode !== 'import' && ' · modification de la version d\'essai'}
           </div>
         </div>
@@ -151,10 +162,19 @@ export function SessionPage() {
           if (isLast && m.kind === 'questions' && active('questions') && s.questions) extra = <Questions s={s} onSubmit={(answers) => act('answers', { answers })} />;
           else if (isLast && m.kind === 'plan' && active('plan'))
             extra = (
-              <div className="actions-bulle">
-                <button className="btn" onClick={() => act('confirm')}><IconCheck /> C'est bien ça, fabriquer l'outil</button>
-                <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
-              </div>
+              <>
+                {s.plan?.workflow && s.mode === 'new' && (
+                  <div className="message attention">
+                    <strong>Un workflow conviendrait peut-être mieux.</strong> {s.plan.workflow}{' '}
+                    <button type="button" className="btn secondaire petit" onClick={toWorkflow}>Créer un workflow à la place</button>
+                    <span className="aide"> Votre demande, vos réponses et vos fichiers lui sont envoyés directement ; cette demande d'application reste dans vos brouillons.</span>
+                  </div>
+                )}
+                <div className="actions-bulle">
+                  <button className="btn" onClick={() => act('confirm')}><IconCheck /> C'est bien ça, fabriquer l'outil</button>
+                  <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
+                </div>
+              </>
             );
           else if (isLast && m.kind === 'result' && s.status === 'ready')
             extra = <ReadyStep s={s} onAskFix={(message) => act('message', { message })} onPublishRequested={() => { load(); refreshDrafts(); }} />;
@@ -317,7 +337,7 @@ export function SessionPage() {
             )}
             {showDetail && s.code && (
               <details className="carte">
-                <summary>{s.mode === 'import' && s.attempts.length <= 1 ? "Code de l'outil importé" : "Code produit par l'IA"} (avant ajout des bibliothèques et de la politique de sécurité)</summary>
+                <summary>{s.mode === 'import' && s.attempts.length <= 1 ? "Code de l'application importée" : "Code produit par l'IA"} (avant ajout des bibliothèques et de la politique de sécurité)</summary>
                 <pre className="code">{s.code}</pre>
               </details>
             )}

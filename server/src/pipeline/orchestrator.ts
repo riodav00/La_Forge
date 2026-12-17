@@ -61,6 +61,7 @@ import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest } from './p
 import { isTable, profileFile, type FileProfile } from './profile.ts';
 import { prepareFiles, profileOnly, type SharedFiles } from './sharing.ts';
 import { purgeToolStorage } from '../storage/stores.ts';
+import { workflowCard, workflowSkills } from '../workflows/assistant.ts';
 import { closeStep, estimate, openStep, plural, type ProgressStep, type StepOptions } from './progress.ts';
 
 export class UserError extends Error {
@@ -345,6 +346,22 @@ async function callWithFiles(id: string, provider: LlmProvider, files: { current
   }
 }
 
+/** Le type « workflow », tel que l'analyse d'un outil le présente pour signaler une bascule possible ; null s'ils sont fermés. */
+function workflowAlternative(): { title: string; description: string; scope: string } | null {
+  const card = workflowCard();
+  if (!card) return null;
+  return { title: card.title, description: card.description, scope: workflowSkills().map((s) => s.skill.scope.trim()).join('\n') };
+}
+
+/** Demande d'un nouvel outil, avec les réponses et les fichiers d'exemple : reprise telle quelle dans un workflow. */
+export function sessionRequest(id: string, user: User): { description: string; files: SampleFile[] } {
+  const s = ownSession(id, user);
+  if (s.mode !== 'new') throw new UserError('Seule une nouvelle demande peut être reprise dans un workflow.');
+  const answers = json.parse<QA[]>(s.answers, []);
+  const description = answers.length ? `${s.description}\n\nPrécisions :\n${answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')}` : s.description;
+  return { description: description.slice(0, 4000), files: loadSamples(s) };
+}
+
 function deleteSamples(id: string) {
   rmSync(samplesDir(id), { recursive: true, force: true });
 }
@@ -446,6 +463,8 @@ const AnalyzeSchema = z.object({
       toolName: z.string(),
       toolDescription: z.string().default(''),
       files: z.boolean().optional(),
+      /** Besoin qui relève plutôt d'un workflow : pourquoi (proposition de bascule, l'utilisateur garde le choix). */
+      workflow: z.string().optional(),
     })
     .optional(),
   refusal: z.object({ reason: z.string().default('hors-cadre'), message: z.string() }).optional(),
@@ -499,6 +518,8 @@ async function analyze(id: string): Promise<void> {
       baseToolSummary: baseToolSummary(s),
       lastMessage: pending?.text,
       diagnostics: diagnosticsFor({ id, base_attempt_id: pending ? pending.baseAttempt : s.base_attempt_id, base_tool_id: s.base_tool_id }, 3000) || undefined,
+      // Filet : une nouvelle demande qui relève d'un workflow le signale (seulement si les workflows sont ouverts).
+      workflow: s.mode === 'new' && !s.base_attempt_id && !pending ? workflowAlternative() : undefined,
     });
   let parsed: z.infer<typeof AnalyzeSchema>;
   resetLog(id);

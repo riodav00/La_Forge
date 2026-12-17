@@ -110,7 +110,7 @@ function doneMessage(d: DraftSummary): string {
     case 'ready':
       return d.mode === 'import' ? 'Votre outil est conforme : essayez-le puis publiez-le.' : 'Votre outil est prêt : essayez-le puis publiez-le.';
     case 'nonconforming':
-      return "L'outil importé demande des corrections.";
+      return "L'application importée demande des corrections.";
     case 'doc_review':
       return d.mode === 'doc' ? 'La documentation est rédigée : relisez-la puis enregistrez-la.' : 'La documentation est rédigée : relisez-la pour publier votre outil.';
     case 'refused':

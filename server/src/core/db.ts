@@ -449,6 +449,21 @@ CREATE TABLE IF NOT EXISTS workflow_attachments (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- « Aide-moi à choisir » : courte conversation qui oriente vers un outil ou un workflow (pipeline/triage.ts).
+-- Fichiers déposés sous data/triage/<id>/, repris par la création puis purgés après 24 h.
+CREATE TABLE IF NOT EXISTS triage_sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  messages TEXT NOT NULL DEFAULT '[]',      -- JSON : échange (rôle, texte, choix proposés)
+  files TEXT NOT NULL DEFAULT '[]',         -- JSON : [{name, path}]
+  profiles TEXT NOT NULL DEFAULT '[]',      -- JSON : profils des fichiers (pipeline/profile.ts)
+  decision TEXT,                            -- JSON : carte recommandée, raisons, notes, récapitulatif
+  status TEXT NOT NULL DEFAULT 'idle',      -- idle | working | error
+  log TEXT,                                 -- JSON : avancement (pipeline/progress.ts)
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS workflow_assistant (
   workflow_id TEXT PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id),
@@ -554,6 +569,11 @@ function migrate(d: DatabaseSync): void {
   }
   // Appels de connecteurs faits par une exécution de workflow (ADR-002).
   if (!columns('connector_calls').includes('workflow_run_id')) d.exec('ALTER TABLE connector_calls ADD COLUMN workflow_run_id INTEGER');
+  // « Aide-moi à choisir » en tâche de fond : état et avancement.
+  if (!columns('triage_sessions').includes('status'))
+    d.exec(`ALTER TABLE triage_sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'idle';
+            ALTER TABLE triage_sessions ADD COLUMN log TEXT;
+            ALTER TABLE triage_sessions ADD COLUMN error TEXT;`);
   // Coût de fabrication d'un workflow : les appels de son assistant lui sont rattachés.
   if (!columns('llm_calls').includes('workflow_id')) {
     d.exec('ALTER TABLE llm_calls ADD COLUMN workflow_id TEXT');

@@ -111,6 +111,31 @@ export interface Plan {
   steps: string[];
   toolName: string;
   toolDescription: string;
+  /** L'analyse estime que le besoin relève plutôt d'un workflow : pourquoi. */
+  workflow?: string;
+}
+
+/** « Aide-moi à choisir » : échange d'orientation entre outil et workflow. */
+export interface Triage {
+  id: string;
+  messages: { role: 'user' | 'assistant'; kind?: 'question' | 'decision'; text: string; choices?: string[]; files?: string[] }[];
+  files: string[];
+  /** L'IA analyse le besoin (tâche de fond) : avancement dans `log`. */
+  working: boolean;
+  error: string | null;
+  log: ProgressStep[];
+  /** Heure du serveur, pour caler les durées affichées. */
+  now: number;
+  decision: {
+    cardId: string;
+    why: string;
+    summary: string;
+    mixed?: string;
+    /** Note de chaque type, la recommandation d'abord. */
+    scores: { cardId: string; score: number; pros: string[]; cons: string[] }[];
+  } | null;
+  /** Types proposés à la fin, la recommandation d'abord. */
+  options: { id: string; kind: 'tool' | 'workflow'; title: string; icon: string }[];
 }
 
 export interface ChatMessage {

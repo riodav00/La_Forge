@@ -58,6 +58,8 @@ export interface Plan {
   toolDescription: string;
   /** L'outil traite des fichiers déposés par l'utilisateur (Excel, CSV) : volet « fichiers » du skill (core/skills.ts, withFiles). */
   files?: boolean;
+  /** Le besoin relève plutôt d'un workflow : pourquoi (proposition de bascule, l'utilisateur garde le choix). */
+  workflow?: string;
 }
 
 export interface GenerationContext {

@@ -1,4 +1,4 @@
-import { workflowCard } from '../workflows/assistant.ts';
+import { createFromTriage, createTriage, creationCards, sendTriageMessage, sessionToWorkflow, triageState } from '../pipeline/triage.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
@@ -9,7 +9,6 @@ import { fixRequest, userReport } from '../core/reportView.ts';
 import type { CheckReport } from '../checks/types.ts';
 import { canEdit, canView, getTool, isUsable } from '../catalog/access.ts';
 import { inCatalog, listCatalog, listSubscriptions, markSeen, subscribe, subscription, unsubscribe } from '../catalog/subscriptions.ts';
-import { enabledModules } from '../modules/registry.ts';
 import {
   abandon,
   answerQuestions,
@@ -175,12 +174,37 @@ export function userRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- Cartes (types d'outils)
   app.get('/api/cards', async (req) => {
     requireUser(req);
-    const cards: object[] = enabledModules().flatMap((m) =>
-      m.manifest.cards.map((c) => ({ ...c, kind: 'tool', moduleId: m.manifest.id, acceptedFiles: m.manifest.inputs.acceptedFiles, filesRequired: m.manifest.inputs.filesRequired })),
-    );
-    // Les workflows (exécutés par la Forge, pas un module générateur) : une carte de plus, s'ils sont ouverts.
-    const workflow = workflowCard();
-    return workflow ? [...cards, workflow] : cards;
+    // Cartes des modules, puis celle des workflows (exécutés par la Forge, pas un module générateur) s'ils sont ouverts.
+    return creationCards();
+  });
+
+  // ---------------------------------------------------------------- « Aide-moi à choisir »
+  app.post('/api/triage', async (req) => {
+    const user = requireUser(req);
+    let message = '';
+    const files: SampleFile[] = [];
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        const data = await part.toBuffer();
+        if (part.filename) files.push({ name: part.filename, data });
+      } else if (part.fieldname === 'message') message = String(part.value);
+    }
+    return createTriage(user, message, files);
+  });
+
+  app.get('/api/triage/:id', async (req) => triageState((req.params as { id: string }).id, requireUser(req)));
+
+  app.post('/api/triage/:id/message', async (req) => {
+    const user = requireUser(req);
+    const { message } = z.object({ message: z.string().max(4000) }).parse(req.body);
+    return sendTriageMessage((req.params as { id: string }).id, user, message);
+  });
+
+  /** Création du type choisi, envoyée directement avec le récapitulatif et les fichiers de l'échange. */
+  app.post('/api/triage/:id/create', async (req) => {
+    const user = requireUser(req);
+    const { cardId } = z.object({ cardId: z.string() }).parse(req.body);
+    return createFromTriage((req.params as { id: string }).id, user, cardId);
   });
 
   // ---------------------------------------------------------------- Sessions de génération
@@ -275,6 +299,9 @@ export function userRoutes(app: FastifyInstance) {
     const name = `rapport-securite-${report.fileName.replace(/\.html?$/i, '').replace(/[^\w\-]+/g, '_').slice(0, 60)}.pdf`;
     return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${name}"`).send(Buffer.from(pdf));
   });
+
+  /** Bascule d'une demande d'outil vers un workflow : demande, réponses et fichiers repris, envoyés directement à l'assistant. */
+  app.post('/api/sessions/:id/to-workflow', async (req) => sessionToWorkflow((req.params as { id: string }).id, requireUser(req)));
 
   app.get('/api/sessions/:id', async (req) => {
     const user = requireUser(req);

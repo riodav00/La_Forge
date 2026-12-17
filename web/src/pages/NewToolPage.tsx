@@ -106,6 +106,13 @@ export function NewToolPage() {
         <h1>{mode === 'version' ? 'Adapter mon outil' : mode === 'duplicate' ? 'Dupliquer et adapter un outil' : 'Créer un outil'}</h1>
         <p className="sous-titre">Choisissez le type d'outil, puis décrivez votre besoin comme à un collègue : la Forge fabrique l'outil, le contrôle et vous le fait essayer.</p>
         <div className="grille">
+          {!baseToolId && cards.filter((c) => !c.hidden).length > 1 && (
+            <button className="carte carte-choix inversee" onClick={() => navigate('/nouveau/aide')}>
+              <div className="icone"><CardIcon id="triage" /></div>
+              <h3>Aide-moi à choisir</h3>
+              <div className="aide">Vous ne savez pas s'il vous faut une application ou un workflow ? Décrivez votre besoin : l'IA vous pose quelques questions et vous oriente.</div>
+            </button>
+          )}
           {cards.filter((c) => !c.hidden && (!baseToolId || c.kind !== 'workflow')).map((c) => (
             <button key={c.id} className="carte carte-choix" onClick={() => setCard(c)}>
               <div className="icone"><CardIcon id={c.id} icon={c.icon} /></div>
@@ -167,6 +174,7 @@ export function NewToolPage() {
                 <ImportWorkflowButton onError={setError} small />
               </div>
             )}
+
             {card.acceptedFiles.length > 0 && (
               <p className="aide note-bulle">
                 <IconLock /> Selon le modèle choisi dans vos préférences, vos fichiers sont transmis à l'IA ou seulement résumés (structure et quelques

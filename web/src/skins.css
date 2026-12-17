@@ -167,6 +167,8 @@
   background: var(--titre-fenetre) top / 100% 6px no-repeat, var(--gris);
   border-color: var(--gris); box-shadow: var(--relief), var(--ombre-sm);
 }
+/* Carte mise en avant : fenêtre « sélectionnée », bleu de sélection et texte blanc. */
+:root[data-skin="forge98"] .carte-choix.inversee { background: var(--titre-fenetre) top / 100% 6px no-repeat, var(--selection); border-color: var(--selection); }
 :root[data-skin="forge98"] .carte-etape { background-color: var(--gris); border-color: var(--gris); box-shadow: var(--relief); }
 :root[data-skin="forge98"] .carte-etape.choisie { box-shadow: var(--relief), 0 0 0 1px #000000; }
 /* Boutons en relief, enfoncés au clic ; le bouton principal garde son cadre noir (bouton par défaut). */

@@ -22,6 +22,9 @@ import type { LlmProviderConfig } from '../core/config.ts';
 import { loadSkillFromDisk } from '../core/skills.ts';
 import { LlmError, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
 
+/** Besoin qui revient régulièrement : indice d'un workflow (orientation et filet de bascule simulés). */
+const WORKFLOW_HINT = /chaque (mois|semaine|jour|matin|soir)|tous les (jours|mois|lundis)|automatiquement/i;
+
 function section(text: string, title: string): string {
   const m = text.match(new RegExp(`## ${title}\\n([\\s\\S]*?)(?=\\n## |$)`));
   return m?.[1]?.trim() ?? '';
@@ -76,6 +79,12 @@ export class MockProvider implements LlmProvider {
           return this.workflowAnalysis(req.messages);
         case 'doc':
           return mockDoc(all, req.onText);
+        case 'triage': {
+          // Réponse diffusée au fil de l'eau, comme un vrai fournisseur : l'avancement suit les champs reçus.
+          const out = this.triage(req.system, req.messages[0].content);
+          if (req.onText) for (let i = 40; i < out.length; i += 40) req.onText(out.slice(0, i));
+          return out;
+        }
         case 'workflow_build': {
           const r = this.workflowBuild(req.messages);
           if (r.truncated) return { truncated: r.text };
@@ -277,7 +286,42 @@ export class MockProvider implements LlmProvider {
         toolName: excel ? 'Fusion et dédoublonnage de factures' : 'Calculateur',
         toolDescription: excel ? 'Fusionne des fichiers de factures, supprime les doublons et réorganise les colonnes.' : 'Petit calculateur autonome.',
         ...(/"files": true \| false/.test(system) ? { files: excel } : {}),
+        // Filet de bascule : un traitement à répéter sans écran relève plutôt d'un workflow.
+        ...(/"workflow": "facultatif"/.test(system) && WORKFLOW_HINT.test(besoin)
+          ? { workflow: 'Ce traitement revient régulièrement sur les mêmes fichiers, sans écran à utiliser : un workflow le ferait en un clic (simulation).' }
+          : {}),
       },
+    });
+  }
+
+  /** Orientation simulée : une question qui départage, puis une recommandation d'après les mots de l'utilisateur. */
+  private triage(system: string, user: string): string {
+    const cards = [...system.matchAll(/- Identifiant : (\S+)\n {2}Nature : (\w+)/g)].map(([, id, kind]) => ({ id, kind }));
+    const echange = section(user, 'Échange');
+    const said = echange.split('\n').filter((l) => l.startsWith('Utilisateur : ')).join('\n');
+    const asked = echange.split('\n').filter((l) => l.startsWith('Assistant : ')).length;
+    const workflow = WORKFLOW_HINT.test(said) || /tout seul|sans écran|dossier/i.test(said);
+    const tool = /écran|saisi|formulaire|calculat|consulter|imprim|graphique|une personne/i.test(said);
+    if (!workflow && !tool && asked === 0 && !system.includes('réponds maintenant'))
+      return JSON.stringify({
+        status: 'question',
+        question: 'Quelqu’un utilisera-t-il un écran pour saisir ou consulter, ou le traitement doit-il simplement produire des fichiers ?',
+        choices: ['Une personne utilise un écran', 'Il doit produire des fichiers tout seul'],
+      });
+    const pick = cards.find((c) => c.kind === (workflow && !tool ? 'workflow' : 'application')) ?? cards[0];
+    const first = said.split('\n')[0]?.replace(/^Utilisateur : /, '') ?? '';
+    // Champs dans l'ordre demandé : récapitulatif, notes, recommandation.
+    return JSON.stringify({
+      status: 'decision',
+      summary: `Je voudrais : ${first}`,
+      scores: cards.map((c) => ({
+        card: c.id,
+        score: c.id === pick?.id ? 85 : 30,
+        pros: [c.kind === 'workflow' ? 'Enchaîne des étapes sur des fichiers (simulation)' : 'Un écran pour saisir ou consulter (simulation)'],
+        cons: c.id === pick?.id ? [] : ['Correspond moins à ce que vous décrivez (simulation)'],
+      })),
+      card: pick?.id ?? '',
+      why: pick?.kind === 'workflow' ? 'Votre traitement enchaîne des étapes sur des fichiers, sans écran à utiliser (simulation).' : 'Vous avez besoin d’un écran pour saisir ou consulter (simulation).',
     });
   }
 

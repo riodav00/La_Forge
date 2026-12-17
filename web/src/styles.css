@@ -136,6 +136,12 @@ strong { color: var(--encre); font-weight: 600; }
 .carte-choix.choisie { border-color: var(--encre); box-shadow: 0 0 0 1px var(--encre); }
 .carte-choix .icone { margin-bottom: 8px; }
 .carte-choix h3 { margin: 6px 0 2px; }
+/* Carte mise en avant (« Aide-moi à choisir ») : couleurs inversées, celles du bouton principal de chaque skin. */
+.carte-choix.inversee { background: var(--encre); border-color: var(--encre); color: var(--sur-encre); text-shadow: none; }
+.carte-choix.inversee:hover { border-color: var(--encre); }
+.carte-choix.inversee h3 { color: var(--sur-encre); text-shadow: none; }
+.carte-choix.inversee .aide { color: var(--sur-encre-doux); }
+.carte-choix.inversee .pastille { background: transparent; color: var(--sur-encre); border-color: var(--sur-encre-trace); }
 
 /* Formulaires */
 label.champ, div.champ { display: grid; gap: 6px; font-weight: 500; color: var(--encre); font-size: .92rem; margin: 14px 0; }
@@ -1095,3 +1101,23 @@ aside .doc-texte { max-height: none; }
 .affichage-liste .ligne-outil > div > .message { flex-basis: 100%; }
 .affichage-liste .cout-outil { display: none; }
 .affichage-liste .pastille { transform: scale(.8); margin: -4px 0; }
+
+/* « Aide-moi à choisir » : recommandation, notes des types, invitation à choisir */
+.bulle.recommandation { white-space: normal; max-width: 760px; }
+.reco-titre { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 1.08rem; font-weight: 600; color: var(--encre); }
+.reco-note { padding: 2px 10px; border-radius: 999px; background: var(--vert-fond); color: var(--vert); border: 1px solid var(--vert-bord); font-size: .84rem; font-variant-numeric: tabular-nums; }
+.reco-pourquoi { margin-top: 8px; padding: 10px 12px; border-left: 3px solid var(--vert-vif); background: var(--vert-fond); color: var(--vert-texte); border-radius: var(--rayon-sm); }
+.notes-types { display: grid; gap: 12px; margin-top: 6px; }
+.note-entete { display: flex; align-items: center; gap: 10px; font-size: .9rem; }
+.note-entete strong { flex: 1; font-weight: 600; }
+.note-type .valeur { font-variant-numeric: tabular-nums; color: var(--texte-doux); }
+.barre-note { height: 8px; background: var(--bord-leger); border-radius: 999px; overflow: hidden; margin: 4px 0 6px; }
+.barre-note > span { display: block; height: 100%; border-radius: 999px; background: var(--texte-pale); }
+.note-type.retenu .barre-note > span { background: var(--vert-vif); }
+.arguments { list-style: none; margin: 0; padding: 0; font-size: .86rem; color: var(--texte-doux); }
+.arguments li { display: flex; gap: 6px; }
+.arguments .signe { flex: none; width: 1em; font-weight: 700; }
+.arguments .pour .signe { color: var(--vert); }
+.arguments .contre .signe { color: var(--orange); }
+.choix-final { margin-top: 10px; white-space: normal; }
+.choix-final .actions-bulle { margin-top: 10px; }

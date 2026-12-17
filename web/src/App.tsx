@@ -5,6 +5,7 @@ import { LoginPage } from './pages/LoginPage.tsx';
 import { CatalogPage } from './pages/CatalogPage.tsx';
 import { StorePage } from './pages/StorePage.tsx';
 import { NewToolPage } from './pages/NewToolPage.tsx';
+import { TriagePage } from './pages/TriagePage.tsx';
 import { ImportToolPage } from './pages/ImportToolPage.tsx';
 import { SessionPage } from './pages/SessionPage.tsx';
 import { ToolPage } from './pages/ToolPage.tsx';
@@ -122,6 +123,7 @@ export function App() {
           <Route path="/" element={<CatalogPage />} />
           <Route path="/catalogue" element={<StorePage />} />
           <Route path="/nouveau" element={<NewToolPage />} />
+          <Route path="/nouveau/aide" element={<TriagePage />} />
           <Route path="/importer" element={<ImportToolPage />} />
           <Route path="/demande/:id" element={<SessionPage />} />
           <Route path="/outils/:id" element={<ToolPage />} />

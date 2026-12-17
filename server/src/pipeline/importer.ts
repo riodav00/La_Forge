@@ -152,6 +152,6 @@ export function parseDescription(obj: unknown): Plan {
 }
 
 export function fallbackPlan(title: string, fileName: string): Plan {
-  const name = (title || fileName.replace(/\.html?$/i, '')).slice(0, 120) || 'Outil importé';
-  return { title: name, summary: `Outil importé depuis le fichier « ${fileName} ».`, steps: [], toolName: name, toolDescription: '' };
+  const name = (title || fileName.replace(/\.html?$/i, '')).slice(0, 120) || 'Application importée';
+  return { title: name, summary: `Application importée depuis le fichier « ${fileName} ».`, steps: [], toolName: name, toolDescription: '' };
 }

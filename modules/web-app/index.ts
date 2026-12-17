@@ -40,8 +40,8 @@ const manifest: ModuleManifest = {
     {
       // Parcours « Importer un outil » : un fichier HTML existant, contrôlé puis corrigé au besoin.
       id: 'import',
-      title: 'Outil importé',
-      description: 'Un outil HTML existant, contrôlé par la Forge avant son entrée au catalogue.',
+      title: 'Application importée',
+      description: 'Une application HTML existante, contrôlée par la Forge avant son entrée au catalogue.',
       icon: 'import',
       skill: 'html-import',
       examples: [],

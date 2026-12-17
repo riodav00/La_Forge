@@ -74,7 +74,7 @@ cadrage ─► profilage LOCAL ─► clarification/reformulation (LLM, JSON) �
   vérification de l'empreinte, puis calcule les empreintes sha256 de tous les scripts pour la CSP :
   `script-src 'sha256-…'` seulement, ce qui rend inexécutable tout script injecté plus tard (innerHTML, `on*`…).
 
-## Import d'un outil existant (« Importer un outil »)
+## Import d'une application existante (« Importer une application »)
 
 Un fichier HTML existant n'est jamais réécrit en entier par l'IA : sur un gros outil (180 à 260 Ko, soit 45 à 65 000
 tokens), une réécriture complète était tronquée ou altérait l'outil.
