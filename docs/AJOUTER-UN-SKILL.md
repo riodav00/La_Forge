@@ -21,6 +21,8 @@ description: ...
 contract: none                # ou forge-run : l'outil expose window.__forge.run(files) pour le test sur échantillon
 scope: |                      # ce que le type d'outil peut / ne peut pas faire (utilisé au cadrage)
   ...
+clarification: |              # facultatif : règles de cadrage, quand poser des questions (analyse seulement)
+  ...
 instructions: |               # consignes de génération
   ...
 examples:
@@ -48,6 +50,13 @@ Le volet `files` est appliqué (`withFiles`, `core/skills.ts`) quand la demande 
 le plan validé l'annonce (`"files": true`, demandé au cadrage pour les skills qui ont ce volet) ou quand la version de
 départ expose déjà `window.__forge`. C'est ainsi que `html-app` couvre à la fois les traitements de fichiers Excel/CSV
 et les petites applications, avec un seul parcours « Créer une application ».
+
+Le bloc `clarification` dit à l'analyse quand poser des questions plutôt que de proposer avec des hypothèses
+(traitement non décrit, fichier d'exemple manquant, résultat flou…). Le code ne fixe que le mécanisme : 3 questions
+par série, 3 séries au plus (`MAX_QUESTION_ROUNDS`), puis un plan ou un scénario avec des hypothèses. Quand l'IA demande
+un fichier d'exemple, l'utilisateur le joint avec ses réponses (bouton « Joindre un fichier » sous les questions). Les
+questions ont la même présentation pour une application et un workflow (`QuestionsForm`, `web/src/chat.tsx`) : un choix
+se met en surbrillance, ou l'on répond avec ses mots. Les skills des workflows ont le même bloc.
 
 Ajoutez ensuite une carte qui pointe vers ce skill dans le manifeste du module (`cards`), puis redémarrez.
 L'exemple doit passer tous les contrôles : `server/test/security.test.ts` le vérifie pour les skills livrés.

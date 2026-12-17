@@ -435,10 +435,10 @@ describe('administration des accès', () => {
   it('la clarification ne présente plus le dossier comme impossible quand il est ouvert', async () => {
     const { buildAnalyzeRequest } = await import('../src/pipeline/prompts.ts');
     const skill = loadSkillFromDisk('html-app');
-    const req = buildAnalyzeRequest({ cardTitle: 'Mini-app', skill, description: 'x', answers: [], dataBlock: '', mustPlan: false });
+    const req = buildAnalyzeRequest({ cardTitle: 'Mini-app', skill, description: 'x', answers: [], dataBlock: '', rounds: 0, maxRounds: 3 });
     expect(req.system).toMatch(/Possibilités ouvertes par la Forge/);
     expect(req.system).toMatch(/le choisit une fois/);
-    const closed = buildAnalyzeRequest({ cardTitle: 'Mini-app', skill: { ...skill, capabilities: [] }, description: 'x', answers: [], dataBlock: '', mustPlan: false });
+    const closed = buildAnalyzeRequest({ cardTitle: 'Mini-app', skill: { ...skill, capabilities: [] }, description: 'x', answers: [], dataBlock: '', rounds: 0, maxRounds: 3 });
     expect(closed.system).not.toMatch(/Possibilités ouvertes/);
     expect(closed.system).toMatch(/dossiers partagés/);
   });

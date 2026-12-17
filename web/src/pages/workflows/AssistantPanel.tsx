@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, type ProgressStep } from '../../api.ts';
 import { useApp } from '../../App.tsx';
 import { BackgroundNotice } from '../../activity.tsx';
-import { Composer, LogSummary, ProgressPanel } from '../../chat.tsx';
+import { Composer, LogSummary, ProgressPanel, QuestionsForm, type ClarifyingQuestion } from '../../chat.tsx';
 import { IconCheck, IconFile, IconRotate, IconX, Logo } from '../../icons.tsx';
 
 export interface AssistantMessage {
@@ -118,13 +118,13 @@ export function AssistantPanel(p: {
     }
   };
 
-  const send = async (message = text) => {
+  const send = async (message = text, joined: File[] = files) => {
     if (!message.trim()) return;
     let body: unknown = { message };
-    if (files.length) {
+    if (joined.length) {
       const form = new FormData();
       form.append('message', message);
-      for (const f of files) form.append('files', f, f.name);
+      for (const f of joined) form.append('files', f, f.name);
       body = form;
     }
     if (await act('', body)) {
@@ -132,6 +132,10 @@ export function AssistantPanel(p: {
       setFiles([]);
     }
   };
+
+  /** Réponses aux questions de l'assistant : envoyées comme un message (« question → réponse »), avec les fichiers joints. */
+  const answer = (questions: ClarifyingQuestion[], answers: Record<string, string>, joined: File[]) =>
+    void send(questions.map((q) => `${q.question} → ${answers[q.id]?.trim() || '(pas de préférence)'}`).join('\n'), [...files, ...joined]);
 
   /** Mêmes règles que pour les outils : formats, nombre (pièces déjà jointes comprises) et taille. */
   const addFiles = (list: FileList | null) => {
@@ -163,14 +167,6 @@ export function AssistantPanel(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.ask, state]);
 
-  /** Un choix proposé par l'assistant complète la réponse ; la saisie reprend le focus (Entrée envoie). */
-  const choose = (choice: string) => {
-    setText((t) => {
-      const parts = t.split(';').map((x) => x.trim()).filter(Boolean);
-      return parts.includes(choice) ? t : [...parts, choice].join(' ; ');
-    });
-    thread.current?.parentElement?.querySelector('textarea')?.focus();
-  };
 
   const stop = async () => {
     if (!confirm('Arrêter le traitement en cours ? Le workflow ne sera pas modifié ; vous pourrez le relancer.')) return;
@@ -186,6 +182,12 @@ export function AssistantPanel(p: {
 
   const actions = (m: AssistantMessage) => {
     if (m !== last || !canAct) return null;
+    if (m.kind === 'questions') {
+      const questions = questionsOf(m);
+      return questions.length ? (
+        <QuestionsForm questions={questions} accepted={state.uploads.extensions} onSubmit={(a, f) => answer(questions, a, f)} />
+      ) : null;
+    }
     if (m.kind === 'scenario')
       return (
         <div className="actions-bulle">
@@ -229,7 +231,7 @@ export function AssistantPanel(p: {
                 ? () => p.onRestore(m.data!.previousVersion as number)
                 : undefined
             }
-            onChoice={canAct && m === last ? choose : undefined}
+            answering={canAct && m === last}
             onFocusStep={p.onFocusStep}
           >
             {actions(m)}
@@ -297,16 +299,22 @@ export function AssistantPanel(p: {
   );
 }
 
+function questionsOf(m: AssistantMessage): ClarifyingQuestion[] {
+  const list = (m.data?.questions as { question: string; choices?: string[] }[] | undefined) ?? [];
+  return list.map((q, i) => ({ id: String(i), question: q.question, choices: q.choices ?? [] }));
+}
+
 function Bubble({
   m,
   undo,
-  onChoice,
+  answering,
   onFocusStep,
   children,
 }: {
   m: AssistantMessage;
   undo?: () => void;
-  onChoice?: (choice: string) => void;
+  /** Les questions s'affichent dans le formulaire de réponse (enfants) plutôt que dans la bulle. */
+  answering?: boolean;
   onFocusStep: (id: string) => void;
   children?: React.ReactNode;
 }) {
@@ -382,21 +390,12 @@ function Bubble({
               <ul className="puces-wf">{assumptions.map((c, i) => <li key={i}>{c}</li>)}</ul>
             </>
           )}
-          {m.kind === 'questions' && (
-            <ol className="puces-wf">
-              {((d.questions as { question: string; choices: string[] }[] | undefined) ?? []).map((q, i) => (
-                <li key={i}>
-                  {q.question}
-                  {q.choices.length > 0 && (
-                    <div className="choix-wf">
-                      {q.choices.map((c) => (
-                        <button key={c} type="button" className="puce-choix" disabled={!onChoice} onClick={() => onChoice?.(c)}>{c}</button>
-                      ))}
-                    </div>
-                  )}
-                </li>
+          {m.kind === 'questions' && !answering && (
+            <ul className="puces-wf">
+              {questionsOf(m).map((q) => (
+                <li key={q.id}>{q.question}</li>
               ))}
-            </ol>
+            </ul>
           )}
           {m.kind === 'proposal' && safety.length > 0 && (
             <div className="resume-controles">

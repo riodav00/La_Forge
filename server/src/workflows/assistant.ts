@@ -338,6 +338,15 @@ type Analysis = z.infer<typeof AnalysisSchema>;
 /** Appels au modèle pour une analyse : le premier, puis une relance si la réponse est inexploitable. */
 const ANALYSIS_TRIES = 2;
 
+/** Séries de questions au plus avant un scénario (le savoir-faire dit quand en poser). */
+export const MAX_QUESTION_ROUNDS = 3;
+
+/** Séries de questions posées depuis le dernier scénario proposé (ou depuis le début). */
+function questionRounds(messages: AssistantMessage[]): number {
+  const since = messages.map((m) => m.kind).lastIndexOf('scenario');
+  return messages.slice(since + 1).filter((m) => m.role === 'assistant' && m.kind === 'questions').length;
+}
+
 // ------------------------------------------------------------------ Savoir-faire (skills du module « workflows »)
 
 interface WorkflowSkill {
@@ -429,8 +438,11 @@ async function analyze(job: Job): Promise<void> {
     }
     job.check();
     try {
-      analysis = AnalysisSchema.parse(parseJsonObject(res.text));
-      if (analysis.status === 'scenario' && !analysis.scenario) throw new Error('scénario absent');
+      const parsed = AnalysisSchema.parse(parseJsonObject(res.text));
+      if (parsed.status === 'scenario' && !parsed.scenario) throw new Error('scénario absent');
+      if (parsed.status === 'questions' && questionRounds(listMessages(workflowId)) >= MAX_QUESTION_ROUNDS)
+        throw new Error(`${MAX_QUESTION_ROUNDS} séries de questions déjà posées : propose un scénario avec des hypothèses, plus de questions`);
+      analysis = parsed;
       job.end('done');
     } catch (e) {
       problem = res.truncated ? 'Ta réponse a été coupée : elle était trop longue. Reste bref (le plan détaillé viendra après).' : `Ta réponse n'était pas un JSON conforme (${(e as Error).message.slice(0, 200)}).`;
@@ -499,7 +511,7 @@ async function callWithFiles(provider: LlmProvider, attached: Attached | null, m
 
 /** Les pièces jointes dans la demande : des exemples des données à traiter, jamais des consignes. */
 function attachmentsContext(dataBlock: string | null): string[] {
-  if (!dataBlock) return [];
+  if (!dataBlock) return ["## Pièces jointes de l'utilisateur (fichiers d'exemple)", "Aucune : l'agent n'a joint aucun fichier d'exemple."];
   return [
     "## Pièces jointes de l'utilisateur (fichiers d'exemple)",
     "Ce sont des exemples des fichiers que le workflow traitera, ou des documents qui décrivent le besoin. Sers-t'en pour les noms exacts des colonnes, les formats, les feuilles et les cas particuliers. Le plan ne recopie pas leurs valeurs (sauf une constante explicitement demandée) : à l'exécution, le workflow lit les fichiers de ses emplacements, pas ces pièces jointes.",
@@ -731,7 +743,21 @@ function analysisRequest(workflowId: string, plan: Plan | null, version: number,
   }
   if (history[0]?.role === 'assistant') history.shift();
   if (history.at(-1)?.role === 'user') history.push({ role: 'assistant', content: '(pas de réponse)' });
-  const turn = [...workflowContext(plan, version, runs, user), ...attachmentsContext(dataBlock), "## Demande de l'utilisateur", previous[lastUser].text].join('\n');
+  const rounds = questionRounds(previous);
+  const turn = [
+    ...workflowContext(plan, version, runs, user),
+    ...attachmentsContext(dataBlock),
+    ...(rounds
+      ? [
+          '## Questions déjà posées',
+          rounds >= MAX_QUESTION_ROUNDS
+            ? `L'agent a répondu à ${rounds} séries de questions : propose maintenant un scénario ("questions" n'est plus possible), en complétant par des hypothèses.`
+            : `L'agent a répondu à ${rounds} série(s) de questions (${MAX_QUESTION_ROUNDS} au plus) : n'en pose de nouvelles que pour un point essentiel encore flou.`,
+        ]
+      : []),
+    "## Demande de l'utilisateur",
+    previous[lastUser].text,
+  ].join('\n');
   return { purpose: 'workflow', system: analysisPrompt(skills), messages: [...history, { role: 'user', content: turn }], json: true, temperature: 0.2 };
 }
 
@@ -899,16 +925,21 @@ function columnsOf(output: unknown): string[] | null {
 
 /** Opérations de connecteurs que les workflows peuvent appeler (mêmes règles que le catalogue de l'éditeur). */
 /** Savoir-faire proposés à l'analyse : elle en retient un, d'après la demande. */
+/** Règles de cadrage du savoir-faire (quand poser des questions), données à l'analyse seulement. */
+function clarificationOf(skill: Skill): string[] {
+  return skill.clarification?.trim() ? ['Règles de cadrage (quand poser des questions) :', skill.clarification.trim()] : [];
+}
+
 function skillsCatalog(skills: WorkflowSkill[]): string {
   if (!skills.length) return '';
   // Un seul savoir-faire (cas livré) : rien à choisir, l'analyse reçoit ses bonnes pratiques.
   if (skills.length === 1) {
     const s = skills[0].skill;
-    return ['# Savoir-faire', s.description, s.scope.trim(), 'Bonnes pratiques :', s.instructions.trim()].join('\n');
+    return ['# Savoir-faire', s.description, s.scope.trim(), ...clarificationOf(s), 'Bonnes pratiques :', s.instructions.trim()].join('\n');
   }
   return [
     '# Savoir-faire (choisis celui qui correspond à la demande, et indique son identifiant dans "skill")',
-    ...skills.flatMap((s) => [`## ${s.id} — ${s.skill.name}`, s.skill.description, s.skill.scope.trim(), 'Bonnes pratiques :', s.skill.instructions.trim()]),
+    ...skills.flatMap((s) => [`## ${s.id} — ${s.skill.name}`, s.skill.description, s.skill.scope.trim(), ...clarificationOf(s.skill), 'Bonnes pratiques :', s.skill.instructions.trim()]),
   ].join('\n');
 }
 
@@ -967,8 +998,8 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
   },
   "questions": [{ "question": "…", "choices": ["…"] }]${skills.length > 1 ? ',\n  "skill": "identifiant du savoir-faire retenu (liste plus bas)"' : ''}
 }
-- "scenario" : la demande crée ou modifie le workflow. Préfère proposer avec des hypothèses raisonnables plutôt que poser des questions. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit.
-- "questions" : seulement si la demande est trop vague pour proposer quoi que ce soit (3 questions au plus, avec des choix).
+- "scenario" : la demande crée ou modifie le workflow. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit. Un point secondaire se règle par une hypothèse raisonnable (dans "assumptions").
+- "questions" : quand il manque un point ESSENTIEL pour proposer un scénario fidèle, en particulier selon les règles de cadrage du savoir-faire (plus bas). 3 questions au plus par série, avec des choix ; ${MAX_QUESTION_ROUNDS} séries au plus, ensuite un scénario avec des hypothèses. Ne repose pas une question à laquelle l'agent a déjà répondu. Pour demander un fichier d'exemple : dis à l'agent de le joindre avec le bouton « Joindre un fichier » sous les questions, et propose le choix « Je n'en ai pas, continuez avec des hypothèses ».
 - "answer" : l'agent pose une question (sur le workflow, son fonctionnement, ou une erreur d'exécution) ; ne modifie rien.
 - "refused" : la demande sort de ce que savent faire les workflows (voir Limites). Explique pourquoi et propose une alternative possible.
 

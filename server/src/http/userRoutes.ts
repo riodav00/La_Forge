@@ -310,8 +310,21 @@ export function userRoutes(app: FastifyInstance) {
 
   app.post('/api/sessions/:id/answers', async (req) => {
     const user = requireUser(req);
-    const body = z.object({ answers: z.record(z.string()) }).parse(req.body);
-    answerQuestions((req.params as { id: string }).id, user, body.answers);
+    // JSON, ou formulaire quand des fichiers d'exemple accompagnent les réponses (champ « answers » en JSON).
+    if (!req.isMultipart()) {
+      const body = z.object({ answers: z.record(z.string()) }).parse(req.body);
+      answerQuestions((req.params as { id: string }).id, user, body.answers);
+      return { ok: true };
+    }
+    let answers: Record<string, string> = {};
+    const files: SampleFile[] = [];
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        const data = await part.toBuffer();
+        if (part.filename) files.push({ name: part.filename, data });
+      } else if (part.fieldname === 'answers') answers = z.record(z.string()).parse(JSON.parse(String(part.value)));
+    }
+    answerQuestions((req.params as { id: string }).id, user, answers, files);
     return { ok: true };
   });
 

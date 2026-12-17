@@ -196,7 +196,7 @@ export interface SessionView {
   id: string;
   status: string;
   progress: string | null;
-  card: { id: string; title: string; icon: string };
+  card: { id: string; title: string; icon: string; acceptedFiles?: string[] };
   mode: 'new' | 'version' | 'duplicate' | 'import' | 'doc';
   baseToolId: string | null;
   description: string;

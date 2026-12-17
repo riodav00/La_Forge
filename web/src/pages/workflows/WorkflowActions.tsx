@@ -145,8 +145,12 @@ export function WorkflowActions({
 }
 
 /** « Importer un plan » : un fichier exporté de la Forge devient un nouveau workflow, vérifié comme tout plan reçu. */
-export function ImportWorkflowButton({ onError, small }: { onError: (message: string) => void; small?: boolean }) {
-  const input = useRef<HTMLInputElement>(null);
+/**
+ * Import d'un plan de workflow (fichier exporté par « Exporter le plan ») : `open()` ouvre le choix du fichier,
+ * `input` est le champ caché à placer dans la page. Le workflow importé s'ouvre dans l'éditeur.
+ */
+export function useWorkflowImport(onError: (message: string) => void) {
+  const ref = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const pick = async (f: File | undefined) => {
     if (!f) return;
@@ -163,15 +167,23 @@ export function ImportWorkflowButton({ onError, small }: { onError: (message: st
     } catch (e) {
       onError((e as Error).message);
     } finally {
-      if (input.current) input.current.value = '';
+      if (ref.current) ref.current.value = '';
     }
   };
+  return {
+    open: () => ref.current?.click(),
+    input: <input ref={ref} type="file" accept=".json,application/json" hidden onChange={(e) => void pick(e.target.files?.[0])} />,
+  };
+}
+
+export function ImportWorkflowButton({ onError, small }: { onError: (message: string) => void; small?: boolean }) {
+  const { open, input } = useWorkflowImport(onError);
   return (
     <>
-      <button className={`btn secondaire${small ? ' petit' : ''}`} onClick={() => input.current?.click()} title="Un fichier exporté depuis « Exporter le plan »">
+      <button className={`btn secondaire${small ? ' petit' : ''}`} onClick={open} title="Un fichier exporté depuis « Exporter le plan »">
         <IconUpload /> Importer un plan
       </button>
-      <input ref={input} type="file" accept=".json,application/json" hidden onChange={(e) => void pick(e.target.files?.[0])} />
+      {input}
     </>
   );
 }

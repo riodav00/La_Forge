@@ -5,7 +5,7 @@ import { useApp } from '../App.tsx';
 import { DataTable, DetailedReport, ErrorMsg, Feu, SimpleReport, Spinner, ToolFrame } from '../components.tsx';
 import { addError, TrialErrors, type ReportedError } from '../toolErrors.tsx';
 import { JournalCount, JournalStore, SessionJournal } from '../journal.tsx';
-import { Composer, History, Message, ProgressPanel, useScrollToBottom } from '../chat.tsx';
+import { Composer, History, Message, ProgressPanel, QuestionsForm, useScrollToBottom } from '../chat.tsx';
 import { BackgroundNotice } from '../activity.tsx';
 import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
 import { EvaluationCard, RetroCard, RetroOffer, type AiEstimate, type Evaluation, type Feature, type FunctionalAnalysis } from '../importAssess.tsx';
@@ -92,6 +92,24 @@ export function SessionPage() {
     }
   };
 
+  /** Réponses aux questions ; avec des fichiers d'exemple, envoyées en formulaire (ils rejoignent la demande). */
+  const answer = async (answers: Record<string, string>, files: File[]) => {
+    if (!files.length) return act('answers', { answers });
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append('answers', JSON.stringify(answers));
+      for (const f of files) form.append('files', f, f.name);
+      await api(`/api/sessions/${id}/answers`, { form });
+      load();
+      refreshDrafts();
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    }
+  };
+
   /** Filet de bascule : la demande part directement à l'assistant des workflows. */
   const toWorkflow = async () => {
     setError(null);
@@ -159,7 +177,7 @@ export function SessionPage() {
         {s.messages.map((m) => {
           const isLast = m === last;
           let extra = null;
-          if (isLast && m.kind === 'questions' && active('questions') && s.questions) extra = <Questions s={s} onSubmit={(answers) => act('answers', { answers })} />;
+          if (isLast && m.kind === 'questions' && active('questions') && s.questions) extra = <QuestionsForm questions={s.questions} accepted={s.card.acceptedFiles} onSubmit={answer} />;
           else if (isLast && m.kind === 'plan' && active('plan'))
             extra = (
               <>
@@ -356,39 +374,6 @@ export function SessionPage() {
         onStop={busy ? stop : undefined}
         hint={s.status === 'ready' ? 'Une question reçoit une réponse sans rien changer ; une modification est appliquée à la version d\'essai, puis contrôlée à nouveau.' : s.status === 'answered' ? 'Une question reçoit une réponse sans rien changer ; une modification lance la fabrication d\'une nouvelle version.' : undefined}
       />
-    </div>
-  );
-}
-
-function Questions({ s, onSubmit }: { s: SessionView; onSubmit: (a: Record<string, string>) => void }) {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  return (
-    <div className="carte bloc-bulle">
-      {s.questions!.map((q) => (
-        <div key={q.id} className="question">
-          <div className="intitule">{q.question}</div>
-          {q.choices.length > 0 && (
-            <div className="puces">
-              {q.choices.map((c) => (
-                <button key={c} type="button" className={`puce ${answers[q.id] === c ? 'choisie' : ''}`} onClick={() => setAnswers({ ...answers, [q.id]: c })}>
-                  {c}
-                </button>
-              ))}
-            </div>
-          )}
-          {q.allowFreeText && (
-            <input
-              type="text"
-              placeholder="Ou répondez avec vos mots…"
-              value={q.choices.includes(answers[q.id]) ? '' : (answers[q.id] ?? '')}
-              onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
-            />
-          )}
-        </div>
-      ))}
-      <div className="actions" style={{ marginTop: 4 }}>
-        <button className="btn" onClick={() => onSubmit(answers)}>Valider mes réponses</button>
-      </div>
     </div>
   );
 }

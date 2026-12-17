@@ -19,6 +19,18 @@ scope: |
   ouverts, peuvent être interrogés), lire une base de données, envoyer des e-mails ou des formulaires à un serveur,
   utiliser la caméra ou le micro.
 
+# Règles de cadrage, données à l'analyse seulement : quand poser des questions plutôt que proposer avec des hypothèses.
+# La Forge fixe le mécanisme (3 questions par série, 3 séries au plus).
+clarification: |
+  Pose une question seulement pour un point essentiel qui manque, sinon propose le plan avec des hypothèses :
+  - le calcul ou le traitement n'est pas décrit (« un outil pour mes factures », « traiter mon fichier ») : demande ce
+    que l'outil doit faire, avec des choix (fusionner, dédoublonner, filtrer, calculer des totaux, regrouper…) ;
+  - l'outil doit lire des fichiers et aucun fichier d'exemple n'est joint : demande-en un (données fictives ou
+    anonymisées) pour connaître les vraies colonnes ;
+  - le résultat attendu n'est pas clair (tableau à télécharger, document à imprimer, simple affichage à l'écran).
+  Un calculateur, un formulaire ou une liste de contrôle décrits clairement n'appellent aucune question. Ne pose pas
+  de question sur la présentation, les libellés ou les couleurs : choisis une option raisonnable et dis-la dans le plan.
+
 instructions: |
   - Interface simple et lisible, en français, utilisable au clavier, avec des libellés explicites.
   - Construire l'affichage avec createElement + textContent ; jamais de HTML construit à partir des saisies.

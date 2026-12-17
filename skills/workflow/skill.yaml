@@ -16,6 +16,20 @@ scope: |
   une application, dépasser les quotas des connecteurs.
 
 # Savoir-faire donné à l'IA (analyse et construction). La liste des étapes, calculs et connecteurs est fournie par la Forge.
+# Règles de cadrage, données à l'analyse seulement : quand poser des questions plutôt que proposer avec des hypothèses.
+# La Forge fixe le mécanisme (3 questions par série, 3 séries au plus).
+clarification: |
+  Pose une question seulement pour un point essentiel qui manque, sinon propose le scénario avec des hypothèses :
+  - les traitements ne sont pas décrits (« le fichier doit être lu et transformé », « traiter les fichiers du dossier ») :
+    demande lesquels, avec des choix (filtrer des lignes, calculer des totaux, regrouper, trier, compléter chaque ligne
+    avec un connecteur, convertir le format…) ;
+  - le workflow lit des fichiers et aucune pièce jointe n'est fournie : demande un fichier d'exemple (données fictives
+    ou anonymisées) pour connaître les vraies colonnes ;
+  - le résultat n'est pas précisé : format produit (Excel, CSV ou PDF), où le déposer, faut-il archiver les fichiers
+    traités.
+  Ne pose pas de question sur ce qui se règle par une hypothèse raisonnable (noms des emplacements, nom du fichier
+  produit, limites) : mets-le dans "assumptions".
+
 instructions: |
   - Les données tabulaires restent des LISTES DE LIGNES du début à la fin : lecture csv/excel → transform → write_file
     "excel" (ou "csv"/"pdf") avec content = une référence à la liste.

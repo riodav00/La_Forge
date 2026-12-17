@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type Measure, type ToolSummary } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { ErrorMsg, formatDate, formatTokens, formatUsd, Spinner, STATUS_LABEL, VISIBILITY_LABEL } from '../components.tsx';
-import { CardIcon, IconCheck, IconGrid, IconList, IconStore, IconLeaf, IconPlus, IconUpload } from '../icons.tsx';
+import { CardIcon, IconApp, IconCheck, IconChevronDown, IconGrid, IconList, IconStore, IconLeaf, IconPlus, IconUpload, IconWorkflow } from '../icons.tsx';
 import { DraftList } from '../activity.tsx';
 import { RunBadge } from './workflows/RunPanel.tsx';
-import { WorkflowActions } from './workflows/WorkflowActions.tsx';
+import { useWorkflowImport, WorkflowActions } from './workflows/WorkflowActions.tsx';
 import type { RunStatus } from './workflows/model.ts';
 
 interface WorkflowItem {
@@ -40,6 +40,52 @@ const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').t
 type ListedTool = ToolSummary & { origin: Origin };
 /** Affichage : vignettes sur deux colonnes, ou liste compacte (une ligne par outil). */
 type View = 'cards' | 'list';
+
+/** « Importer » : une application (fichier HTML, contrôlé puis corrigé) ou un workflow (plan exporté d'une Forge), si les workflows sont ouverts. */
+function ImportMenu({ onError }: { onError: (message: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [workflows, setWorkflows] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  const plan = useWorkflowImport(onError);
+  useEffect(() => {
+    api<{ kind?: string }[]>('/api/cards').then((cs) => setWorkflows(cs.some((c) => c.kind === 'workflow')), () => setWorkflows(false));
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  return (
+    <div className="menu-actions" ref={box}>
+      <button type="button" className="btn secondaire" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <IconUpload /> Importer <IconChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="menu-actions-liste" role="menu">
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); navigate('/importer'); }}>
+            <IconApp /> Une application
+            <span className="aide">Un fichier HTML existant, contrôlé par la Forge (et corrigé si besoin) avant son entrée au catalogue.</span>
+          </button>
+          {workflows && (
+            <button type="button" role="menuitem" onClick={() => { setOpen(false); plan.open(); }}>
+              <IconWorkflow /> Un workflow
+              <span className="aide">Un plan exporté d’une Forge (« Exporter le plan ») : il s’ouvre dans l’éditeur, emplacements à relier.</span>
+            </button>
+          )}
+        </div>
+      )}
+      {plan.input}
+    </div>
+  );
+}
 interface Layout {
   origins: Origin[];
   kinds: Kind[];
@@ -181,7 +227,7 @@ export function CatalogPage() {
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
           <Link className="btn secondaire" to="/catalogue" title="Découvrir les outils partagés par vos collègues et vous y abonner"><IconStore /> Parcourir le catalogue</Link>
-          <Link className="btn secondaire" to="/importer"><IconUpload /> Importer une application</Link>
+          <ImportMenu onError={setError} />
           <Link className="btn" to="/nouveau"><IconPlus /> Créer un outil</Link>
         </div>
       </div>

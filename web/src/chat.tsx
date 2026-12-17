@@ -274,6 +274,82 @@ export function useScrollToBottom(dep: unknown) {
   }, [dep]);
 }
 
+export type ClarifyingQuestion = { id: string; question: string; choices: string[]; allowFreeText?: boolean };
+
+/**
+ * Questions de l'IA, même présentation pour les applications et les workflows : un choix se met en surbrillance, ou
+ * l'on répond avec ses mots ; un fichier d'exemple peut accompagner les réponses (formats `accepted`).
+ */
+export function QuestionsForm({
+  questions,
+  accepted = [],
+  disabled,
+  onSubmit,
+}: {
+  questions: ClarifyingQuestion[];
+  accepted?: string[];
+  disabled?: boolean;
+  onSubmit: (answers: Record<string, string>, files: File[]) => void;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [files, setFiles] = useState<File[]>([]);
+  const input = useRef<HTMLInputElement>(null);
+  const add = (list: FileList | null) => {
+    if (!list) return;
+    // Copie avant de vider le champ : la FileList est vidée avec lui, et la mise à jour de l'état peut être différée.
+    const picked = Array.from(list).filter((f) => accepted.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    setFiles((prev) => [...prev, ...picked].slice(0, 5));
+    if (input.current) input.current.value = '';
+  };
+  return (
+    <div className="carte bloc-bulle">
+      {questions.map((q) => (
+        <div key={q.id} className="question">
+          <div className="intitule">{q.question}</div>
+          {q.choices.length > 0 && (
+            <div className="puces">
+              {q.choices.map((c) => (
+                <button key={c} type="button" className={`puce ${answers[q.id] === c ? 'choisie' : ''}`} onClick={() => setAnswers({ ...answers, [q.id]: c })}>
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
+          {q.allowFreeText !== false && (
+            <input
+              type="text"
+              placeholder="Ou répondez avec vos mots…"
+              value={q.choices.includes(answers[q.id]) ? '' : (answers[q.id] ?? '')}
+              onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+            />
+          )}
+        </div>
+      ))}
+      {files.length > 0 && (
+        <div className="pieces">
+          {files.map((f, i) => (
+            <span key={`${f.name}-${i}`} className="piece">
+              <IconFile /> {f.name}
+              <button type="button" className="btn lien petit" aria-label={`Retirer ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><IconX size={12} /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="actions" style={{ marginTop: 4 }}>
+        <button className="btn" disabled={disabled} onClick={() => onSubmit(answers, files)}>Valider mes réponses</button>
+        {accepted.length > 0 && (
+          <>
+            <button type="button" className="btn secondaire" disabled={disabled} onClick={() => input.current?.click()} title={`Formats : ${accepted.join(', ')} · données fictives uniquement`}>
+              <IconPaperclip /> Joindre un fichier
+            </button>
+            <input ref={input} type="file" multiple hidden accept={accepted.join(',')} onChange={(e) => add(e.target.files)} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Composer(p: {
   value: string;
   onChange: (v: string) => void;

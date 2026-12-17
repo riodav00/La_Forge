@@ -309,7 +309,9 @@ describe('pièces jointes de la conversation (même règle que pour les outils)'
       const removed = (await as('DELETE', `/api/workflows/${id}/attachments/${s.attachments[0].id}`)).json();
       expect(removed.attachments).toEqual([]);
       await say(as, id, 'Et sans le fichier ?');
-      expect(seen.at(-1)!.messages.at(-1)!.content).not.toContain('Pièces jointes');
+      // Pièce jointe retirée : l'IA sait qu'il n'y a plus de fichier d'exemple (elle peut en redemander un).
+      expect(seen.at(-1)!.messages.at(-1)!.content).not.toContain('entreprises.csv');
+      expect(seen.at(-1)!.messages.at(-1)!.content).toContain("Aucune : l'agent n'a joint aucun fichier d'exemple.");
     } finally {
       watch.mockRestore();
     }

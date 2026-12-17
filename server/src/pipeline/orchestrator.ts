@@ -353,6 +353,51 @@ function workflowAlternative(): { title: string; description: string; scope: str
   return { title: card.title, description: card.description, scope: workflowSkills().map((s) => s.skill.scope.trim()).join('\n') };
 }
 
+/** Formats et taille des fichiers d'exemple (à la création comme en réponse aux questions). */
+function checkSampleFiles(accepted: string[], files: SampleFile[]) {
+  const cfg = getAppConfig().uploads;
+  for (const f of files) {
+    if (!accepted.includes(extname(f.name).toLowerCase()))
+      throw new UserError(`Le fichier « ${f.name} » n'est pas accepté. Formats possibles : ${accepted.join(', ')}.`);
+    if (f.data.length > cfg.maxFileMb * 1024 * 1024) throw new UserError(`Le fichier « ${f.name} » dépasse ${cfg.maxFileMb} Mo.`);
+  }
+}
+
+function profileSamples(files: SampleFile[]): FileProfile[] {
+  return files.map((f) => {
+    try {
+      return profileFile(f.data, f.name);
+    } catch {
+      throw new UserError(`Le fichier « ${f.name} » n'a pas pu être lu. Vérifiez qu'il n'est pas endommagé ni protégé par un mot de passe.`);
+    }
+  });
+}
+
+/** Range les fichiers d'exemple d'une demande, numérotés à partir de `from` (fichiers déjà joints). */
+function storeSamples(id: string, files: SampleFile[], from: number): { name: string; path: string }[] {
+  const dir = samplesDir(id);
+  return files.map((f, i) => {
+    mkdirSync(dir, { recursive: true });
+    const path = resolve(dir, `${from + i}${extname(f.name).toLowerCase()}`);
+    writeFileSync(path, f.data);
+    return { name: f.name.replace(/[^\w.\- ()À-ÿ]/g, '_'), path };
+  });
+}
+
+/** Séries de questions au plus avant le plan ; ensuite, des hypothèses. */
+export const MAX_QUESTION_ROUNDS = 3;
+
+/** Séries de questions auxquelles l'utilisateur a répondu depuis sa dernière demande ou son dernier message. */
+function questionRounds(id: string): number {
+  return (
+    one<{ n: number }>(
+      `SELECT count(*) AS n FROM session_messages WHERE session_id = ? AND kind = 'answers'
+         AND id > COALESCE((SELECT max(id) FROM session_messages WHERE session_id = ? AND role = 'user' AND kind <> 'answers'), 0)`,
+      [id, id],
+    )?.n ?? 0
+  );
+}
+
 /** Demande d'un nouvel outil, avec les réponses et les fichiers d'exemple : reprise telle quelle dans un workflow. */
 export function sessionRequest(id: string, user: User): { description: string; files: SampleFile[] } {
   const s = ownSession(id, user);
@@ -398,12 +443,7 @@ export function createSession(args: {
   if (description.length > 4000) throw new UserError('La description est trop longue (4 000 caractères maximum).');
   if (args.files.length > cfg.maxFiles) throw new UserError(`Vous pouvez joindre au maximum ${cfg.maxFiles} fichiers.`);
   if (module.manifest.inputs.filesRequired && !args.files.length) throw new UserError('Joignez au moins un fichier d\'exemple.');
-  const accepted = module.manifest.inputs.acceptedFiles;
-  for (const f of args.files) {
-    if (!accepted.includes(extname(f.name).toLowerCase()))
-      throw new UserError(`Le fichier « ${f.name} » n'est pas accepté. Formats possibles : ${accepted.join(', ')}.`);
-    if (f.data.length > cfg.maxFileMb * 1024 * 1024) throw new UserError(`Le fichier « ${f.name} » dépasse ${cfg.maxFileMb} Mo.`);
-  }
+  checkSampleFiles(module.manifest.inputs.acceptedFiles, args.files);
   const mode = args.mode ?? 'new';
   if (args.baseToolId) {
     const tool = getTool(args.baseToolId);
@@ -412,23 +452,9 @@ export function createSession(args: {
   }
 
   // Profilage local : seul envoi au modèle s'il ne sait pas lire de fichiers (voir sharing.ts).
-  const profiles: FileProfile[] = [];
-  for (const f of args.files) {
-    try {
-      profiles.push(profileFile(f.data, f.name));
-    } catch {
-      throw new UserError(`Le fichier « ${f.name} » n'a pas pu être lu. Vérifiez qu'il n'est pas endommagé ni protégé par un mot de passe.`);
-    }
-  }
-
+  const profiles = profileSamples(args.files);
   const id = randomBytes(9).toString('base64url');
-  const dir = samplesDir(id);
-  const stored = args.files.map((f, i) => {
-    mkdirSync(dir, { recursive: true });
-    const path = resolve(dir, `${i}${extname(f.name).toLowerCase()}`);
-    writeFileSync(path, f.data);
-    return { name: f.name.replace(/[^\w.\- ()À-ÿ]/g, '_'), path };
-  });
+  const stored = storeSamples(id, args.files, 0);
 
   run(
     `INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, progress, description, profiles, sample_files, base_tool_id, mode)
@@ -506,6 +532,7 @@ async function analyze(id: string): Promise<void> {
   const skill = currentSkill(s.skill_id).content;
   const pending = json.parse<PendingMessage | null>(s.pending_message, null);
   const answers = pending ? [] : json.parse<QA[]>(s.answers, []);
+  const rounds = pending ? 0 : questionRounds(id);
   const profiles = json.parse<FileProfile[]>(s.profiles, []);
   const make = (dataBlock: string) =>
     buildAnalyzeRequest({
@@ -514,7 +541,8 @@ async function analyze(id: string): Promise<void> {
       description: pending?.description ?? s.description,
       answers,
       dataBlock,
-      mustPlan: answers.length > 0,
+      rounds,
+      maxRounds: MAX_QUESTION_ROUNDS,
       baseToolSummary: baseToolSummary(s),
       lastMessage: pending?.text,
       diagnostics: diagnosticsFor({ id, base_attempt_id: pending ? pending.baseAttempt : s.base_attempt_id, base_tool_id: s.base_tool_id }, 3000) || undefined,
@@ -562,7 +590,7 @@ async function analyze(id: string): Promise<void> {
   }
   if (parsed.status === 'refused' && parsed.refusal) {
     setStatus(id, 'refused', { progress: null, refusal: JSON.stringify(parsed.refusal), user_message: parsed.refusal.message });
-  } else if (parsed.status === 'questions' && parsed.questions?.length && answers.length === 0) {
+  } else if (parsed.status === 'questions' && parsed.questions?.length && rounds < MAX_QUESTION_ROUNDS) {
     const questions = parsed.questions.slice(0, 3).map((q, i) => ({ ...q, id: q.id || `q${i + 1}`, choices: q.choices.slice(0, 6) }));
     addMessage(id, 'assistant', 'questions', 'Quelques précisions avant de commencer :', { questions });
     setStatus(id, 'questions', { progress: null, questions: JSON.stringify(questions) });
@@ -631,13 +659,34 @@ async function answerQuestion(id: string, s: SessionRow, pending: PendingMessage
   audit(s.user_id, 'session.answer', 'session', id);
 }
 
-export function answerQuestions(id: string, user: User, answers: Record<string, string>): void {
+/**
+ * Réponses à une série de questions, éventuellement avec des fichiers d'exemple (quand l'IA en demande un) : ils
+ * rejoignent ceux de la demande. Les réponses s'ajoutent à celles des séries précédentes.
+ */
+export function answerQuestions(id: string, user: User, answers: Record<string, string>, files: SampleFile[] = []): void {
   const s = ownSession(id, user);
   if (s.status !== 'questions') throw new UserError('Aucune question en attente.');
   const questions = json.parse<{ id: string; question: string }[]>(s.questions, []);
   const qa: QA[] = questions.map((q) => ({ question: q.question, answer: String(answers[q.id] ?? '').slice(0, 500) || '(pas de préférence)' }));
-  addMessage(id, 'user', 'answers', qa.map((a) => `${a.question} → ${a.answer}`).join('\n'), { answers: qa });
-  setStatus(id, 'analyzing', { answers: JSON.stringify(qa), progress: 'Prise en compte de vos réponses…' });
+  let added: { name: string; path: string }[] = [];
+  if (files.length) {
+    const { module } = findCard(s.card_id);
+    const already = json.parse<{ name: string; path: string }[]>(s.sample_files, []);
+    const max = getAppConfig().uploads.maxFiles;
+    if (already.length + files.length > max) throw new UserError(`Vous pouvez joindre au maximum ${max} fichiers à une demande.`);
+    checkSampleFiles(module.manifest.inputs.acceptedFiles, files);
+    const profiles = profileSamples(files);
+    added = storeSamples(id, files, already.length);
+    run('UPDATE gen_sessions SET sample_files = ?, profiles = ? WHERE id = ?', [
+      JSON.stringify([...already, ...added]),
+      JSON.stringify([...json.parse<FileProfile[]>(s.profiles, []), ...profiles]),
+      id,
+    ]);
+  }
+  const all = [...json.parse<QA[]>(s.answers, []), ...qa];
+  addMessage(id, 'user', 'answers', qa.map((a) => `${a.question} → ${a.answer}`).join('\n'), { answers: qa, ...(added.length ? { files: added.map((f) => f.name) } : {}) });
+  setStatus(id, 'analyzing', { answers: JSON.stringify(all), progress: 'Prise en compte de vos réponses…' });
+  if (added.length) audit(user.id, 'session.files', 'session', id, { files: added.map((f) => f.name) });
   background(id, 'analyze', () => analyze(id));
 }
 
@@ -2432,7 +2481,7 @@ export function abandon(id: string, user: User): void {
 
 export function sessionView(id: string, user: User, advanced: boolean, previewUrl: (attemptId: number) => string) {
   const s = ownSession(id, user);
-  const { card } = findCard(s.card_id);
+  const { module, card } = findCard(s.card_id);
   const attempts = all<AttemptRow>('SELECT * FROM gen_attempts WHERE session_id = ? ORDER BY attempt', [id]);
   const final = attempts.find((a) => a.id === s.final_attempt_id) ?? attempts[attempts.length - 1];
   const report = json.parse<CheckReport | null>(final?.report, null);
@@ -2447,7 +2496,8 @@ export function sessionView(id: string, user: User, advanced: boolean, previewUr
     id: s.id,
     status: s.status,
     progress: s.progress,
-    card: { id: card.id, title: card.title, icon: card.icon },
+    // Formats des fichiers d'exemple : ceux qu'on peut joindre en répondant aux questions.
+    card: { id: card.id, title: card.title, icon: card.icon, acceptedFiles: module.manifest.inputs.acceptedFiles },
     mode: s.mode,
     baseToolId: s.base_tool_id,
     description: s.description,

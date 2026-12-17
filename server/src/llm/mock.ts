@@ -22,6 +22,9 @@ import type { LlmProviderConfig } from '../core/config.ts';
 import { loadSkillFromDisk } from '../core/skills.ts';
 import { LlmError, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
 
+/** Demande de workflow qui décrit au moins un traitement (sinon le mock simule une question de cadrage). */
+const MOCK_WORKFLOW_OPERATIONS = /total|somme|regroup|group|filtr|tri|compl[eé]t|g[ée]ocod|annuaire|archiv|fusion|doublon|moyenne|compt|convert|synth|par client|par [a-zé]+|ajout|modifi|supprim|corrig|renomm|pdf|excel|csv/i;
+
 /** Besoin qui revient régulièrement : indice d'un workflow (orientation et filet de bascule simulés). */
 const WORKFLOW_HINT = /chaque (mois|semaine|jour|matin|soir)|tous les (jours|mois|lundis)|automatiquement/i;
 
@@ -153,6 +156,19 @@ export class MockProvider implements LlmProvider {
         questions: [
           { question: 'Quels fichiers le workflow doit-il traiter ?', choices: ['Des CSV', 'Des classeurs Excel'] },
           { question: 'Que doit-il produire ?', choices: ['Un classeur Excel', 'Un PDF', 'Un CSV'] },
+        ],
+      });
+    // Règles de cadrage du savoir-faire : traitement non décrit → demander lesquels, et un fichier d'exemple s'il n'y en a pas.
+    const asked = messages.some((m) => m.role === 'assistant' && m.content.includes('Quels traitements'));
+    if (!hasPlan && !asked && !MOCK_WORKFLOW_OPERATIONS.test(everything))
+      return JSON.stringify({
+        status: 'questions',
+        message: 'Pour proposer un workflow fidèle, il me manque quelques précisions :',
+        questions: [
+          { question: 'Quels traitements faut-il appliquer au fichier ?', choices: ['Filtrer des lignes', 'Calculer des totaux', 'Regrouper par une colonne', 'Compléter avec un connecteur'] },
+          ...(last.includes("Aucune : l'agent n'a joint aucun fichier")
+            ? [{ question: 'Avez-vous un fichier d’exemple ? Joignez-le avec le bouton « Joindre un fichier » ci-dessous.', choices: ['Je n’en ai pas, continuez avec des hypothèses'] }]
+            : []),
         ],
       });
     const w = mockWorkflowWords(everything);

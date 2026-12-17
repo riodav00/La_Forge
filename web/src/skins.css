@@ -176,9 +176,6 @@
 :root[data-skin="forge98"] .brique,
 :root[data-skin="forge98"] .filtre,
 :root[data-skin="forge98"] .puce,
-:root[data-skin="forge98"] .puce-choix {
-  background: var(--gris); color: #000000; border-color: var(--gris); box-shadow: var(--relief);
-}
 :root[data-skin="forge98"] .btn:not(.secondaire):not(.danger):not(.lien) { border-color: #000000; }
 :root[data-skin="forge98"] .btn.danger { color: var(--rouge); }
 :root[data-skin="forge98"] .btn:hover,

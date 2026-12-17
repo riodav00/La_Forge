@@ -48,6 +48,12 @@ export const SkillSchema = z.object({
   capabilities: z.array(z.enum(['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage'])).default([]),
   checks: z.array(SkillCheckSchema).default([]),
   files: SkillFilesSchema.optional(),
+  /**
+   * Règles de cadrage, données à l'analyse seulement : quand poser des questions (traitement non décrit, fichier
+   * d'exemple manquant, résultat flou…) plutôt que de proposer avec des hypothèses. Le code fixe le mécanisme
+   * (3 questions par série, 3 séries au plus).
+   */
+  clarification: z.string().optional(),
 });
 
 export type Skill = z.infer<typeof SkillSchema>;
