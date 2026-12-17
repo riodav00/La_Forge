@@ -81,8 +81,11 @@ export const IconEye = make('Eye', <><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-
 export const IconPin = make('Pin', <><path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" /></>);
 export const IconPlug = make('Plug', <><path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" /><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" /></>);
 
+export const IconApp = make('AppWindow', <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M10 4v4" /><path d="M2 8h20" /><path d="M6 4v4" /></>);
+
 /** Les cartes des modules déclarent un emoji (ou un identifiant) : on le traduit en icône fine. */
 const CARD_ICONS: Record<string, ReturnType<typeof make>> = {
+  app: IconApp,
   excel: IconSheet,
   '📊': IconSheet,
   'mini-app': IconCalculator,

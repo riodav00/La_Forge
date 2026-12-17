@@ -528,10 +528,10 @@ describe('suppression définitive : garde-fou', () => {
       settings: false,
       connectors: ['utilise.lister'],
     });
-    run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES ('t-utilise', ?, 'Synthèse', '', 'web-app', 'mini-app', 'published', 'private', 1)`, [alice.id]);
+    run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES ('t-utilise', ?, 'Synthèse', '', 'web-app', 'app', 'published', 'private', 1)`, [alice.id]);
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES ('t-utilise', 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+       VALUES ('t-utilise', 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
       [html, sha256(html), alice.id],
     );
     const plan = { name: 'Relance', steps: [{ id: 's1', type: 'connector', operation: 'utilise.lister', input: {} }] };

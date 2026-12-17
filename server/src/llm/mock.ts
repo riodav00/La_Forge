@@ -147,14 +147,10 @@ export class MockProvider implements LlmProvider {
         ],
       });
     const w = mockWorkflowWords(everything);
-    // Savoir-faire : le premier skill de la liste fournie dont le nom évoque la demande, sinon le traitement de fichiers.
-    const enrich = /compl[ée]t|connecteur|g[ée]ocod|annuaire/i.test(everything);
-    const skill = enrich ? 'workflow-enrichissement' : 'workflow-fichiers';
     return JSON.stringify({
       status: 'scenario',
       message: hasPlan ? 'Voici la modification que je propose :' : 'Voici le workflow que je propose :',
       diagnosis,
-      skill,
       scenario: {
         title: w.column ? `Synthèse par ${w.column.toLowerCase()}` : 'Synthèse des fichiers',
         // Les demandes cumulées sont reprises dans le résumé : la construction (simulée) s'en sert.
@@ -263,7 +259,8 @@ export class MockProvider implements LlmProvider {
         ],
       });
     }
-    const excel = /Excel/i.test(system);
+    // Traitement de fichiers : fichiers d'exemple joints, ou demande qui parle de fichiers.
+    const excel = user.includes('<donnees_fichiers') || /fichier|excel|\bcsv\b|classeur|factur/i.test(besoin);
     const steps: string[] = [];
     if (/fusion/i.test(besoin)) steps.push('Fusion de tous les fichiers déposés en un seul tableau');
     if (/doublon/i.test(besoin)) steps.push('Suppression des doublons sur le numéro de facture (la première ligne est conservée)');
@@ -279,6 +276,7 @@ export class MockProvider implements LlmProvider {
         steps,
         toolName: excel ? 'Fusion et dédoublonnage de factures' : 'Calculateur',
         toolDescription: excel ? 'Fusionne des fichiers de factures, supprime les doublons et réorganise les colonnes.' : 'Petit calculateur autonome.',
+        ...(/"files": true \| false/.test(system) ? { files: excel } : {}),
       },
     });
   }
@@ -301,9 +299,10 @@ export class MockProvider implements LlmProvider {
 
   private generateTool(system: string, user: string, repair: boolean, all: string): string {
     const besoin = section(user, "Besoin de l'utilisateur");
-    const excel = system.includes('Traitement de fichiers Excel');
-    const skill = loadSkillFromDisk(excel ? 'excel-processing' : 'html-app-generic');
-    let html = skill.examples[0].content;
+    // Volet « fichiers » du skill (core/skills.ts, withFiles) : contrat de test annoncé dans les consignes.
+    const excel = system.includes('Contrat de test');
+    const skill = loadSkillFromDisk('html-app');
+    let html = (excel ? skill.files?.examples[0] : skill.examples[0])?.content ?? '';
     let deps = excel ? ['xlsx'] : [];
     let assertions: unknown[] = [];
 

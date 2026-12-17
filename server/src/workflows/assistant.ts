@@ -901,6 +901,11 @@ function columnsOf(output: unknown): string[] | null {
 /** Savoir-faire proposés à l'analyse : elle en retient un, d'après la demande. */
 function skillsCatalog(skills: WorkflowSkill[]): string {
   if (!skills.length) return '';
+  // Un seul savoir-faire (cas livré) : rien à choisir, l'analyse reçoit ses bonnes pratiques.
+  if (skills.length === 1) {
+    const s = skills[0].skill;
+    return ['# Savoir-faire', s.description, s.scope.trim(), 'Bonnes pratiques :', s.instructions.trim()].join('\n');
+  }
   return [
     '# Savoir-faire (choisis celui qui correspond à la demande, et indique son identifiant dans "skill")',
     ...skills.flatMap((s) => [`## ${s.id} — ${s.skill.name}`, s.skill.description, s.skill.scope.trim(), 'Bonnes pratiques :', s.skill.instructions.trim()]),
@@ -960,8 +965,7 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
     "changes": ["ce qui change par rapport à la version actuelle (vide pour une création)"],
     "assumptions": ["hypothèse faite faute de précision, que l'agent peut corriger"]
   },
-  "questions": [{ "question": "…", "choices": ["…"] }],
-  "skill": "identifiant du savoir-faire retenu (liste plus bas)"
+  "questions": [{ "question": "…", "choices": ["…"] }]${skills.length > 1 ? ',\n  "skill": "identifiant du savoir-faire retenu (liste plus bas)"' : ''}
 }
 - "scenario" : la demande crée ou modifie le workflow. Préfère proposer avec des hypothèses raisonnables plutôt que poser des questions. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit.
 - "questions" : seulement si la demande est trop vague pour proposer quoi que ce soit (3 questions au plus, avec des choix).

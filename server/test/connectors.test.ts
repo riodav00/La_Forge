@@ -82,15 +82,15 @@ async function session(username: string) {
 }
 
 function insertTool(id: string, content: string) {
-  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'mini-app', 'published', 'public', 1)`, [id, alice.id, id]);
+  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'app', 'published', 'public', 1)`, [id, alice.id, id]);
   run(
     `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-     VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+     VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
     [id, content, sha256(content), alice.id],
   );
 }
 
-async function check(html: string, ops = allowedOperations(loadSkillFromDisk('html-app-generic'))) {
+async function check(html: string, ops = allowedOperations(loadSkillFromDisk('html-app'))) {
   const policy = currentPolicy().content;
   const rules = resolveRules(policy, { ...WEB_APP_MANDATORY, 'caps.declared': 'blocking' });
   const { results } = await runHtmlChecks(html, { rules, policy, dependencies: currentDependencies().content, runtime: false }, undefined, ALL, ops);
@@ -123,7 +123,7 @@ afterAll(async () => {
 describe('catalogue', () => {
   it('le catalogue du dépôt est valide et ouvert aux skills qui permettent les connecteurs', () => {
     expect(currentConnectors().content.connectors.map((c) => c.id)).toEqual(['entreprises']);
-    expect(allowedOperations(loadSkillFromDisk('html-app-generic'))).toEqual(['entreprises.rechercher', 'entreprises.a_proximite']);
+    expect(allowedOperations(loadSkillFromDisk('html-app'))).toEqual(['entreprises.rechercher', 'entreprises.a_proximite']);
     expect(allowedOperations(loadSkillFromDisk('html-import'))).toEqual([]); // outils importés : niveaux N0 et N1 seulement
   });
 
@@ -293,7 +293,7 @@ describe('passerelle', () => {
   it("connecteur coupé, Entra non configuré, secret absent : indisponible ; la clé d'API reste côté serveur", async () => {
     catalog((d) => (d.connectors[0].status = 'disabled'));
     await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/coupé par l'administration/);
-    expect(allowedOperations(loadSkillFromDisk('html-app-generic'))).toEqual([]);
+    expect(allowedOperations(loadSkillFromDisk('html-app'))).toEqual([]);
 
     catalog((d) => (d.connectors[0].auth = { type: 'entra-delegated', scopes: ['User.Read'] }));
     await expect(callOperation(SEARCH, { q: 'abc' }, { userId: alice.id, declared: [SEARCH] })).rejects.toThrow(/Entra ID non configurée/);
@@ -312,16 +312,17 @@ describe('passerelle', () => {
   });
 
   it("l'interrupteur général et le skill gouvernent les opérations proposées", () => {
-    const skill = loadSkillFromDisk('html-app-generic');
+    const skill = loadSkillFromDisk('html-app');
     expect(allowedOperations({ ...skill, capabilities: ['settings'] })).toEqual([]);
-    catalog((d) => (d.connectors[0].skills = ['excel-processing']));
+    const other = { ...skill, id: 'autre-skill' };
+    catalog((d) => (d.connectors[0].skills = ['autre-skill']));
     expect(allowedOperations(skill)).toEqual([]);
-    expect(allowedOperations(loadSkillFromDisk('excel-processing'))).toHaveLength(2);
+    expect(allowedOperations(other)).toHaveLength(2);
     const before = getAppConfig().capabilities!;
     setAppConfig({ capabilities: { ...before, connectors: false } });
     try {
       expect(allowedCapabilities(skill)).not.toContain('connector');
-      expect(allowedOperations(loadSkillFromDisk('excel-processing'))).toEqual([]);
+      expect(allowedOperations(other)).toEqual([]);
     } finally {
       setAppConfig({ capabilities: before });
     }
@@ -372,7 +373,7 @@ describe('routes', () => {
   beforeAll(() => {
     insertTool('outil-annuaire', pack(doc(GOOD), CAPS));
     insertTool('outil-sans-service', pack(doc('1;')));
-    run(`INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, description) VALUES ('sess-annuaire', ?, 'web-app', 'mini-app', 'html-app-generic', 'ready', 'x')`, [alice.id]);
+    run(`INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, description) VALUES ('sess-annuaire', ?, 'web-app', 'app', 'html-app', 'ready', 'x')`, [alice.id]);
     const aid = Number(run(`INSERT INTO gen_attempts (session_id, attempt, artifact, status) VALUES ('sess-annuaire', 1, ?, 'green')`, [pack(doc(GOOD), CAPS)]).lastInsertRowid);
     run(`UPDATE gen_sessions SET final_attempt_id = ? WHERE id = 'sess-annuaire'`, [aid]);
   });
@@ -439,9 +440,9 @@ describe('routes', () => {
     expect((await call('POST', '/api/admin/connectors', { connector: def })).json()).toMatchObject({ id: 'meteo', version: 1, created: true });
     expect((await call('POST', '/api/admin/connectors', { connector: def })).statusCode).toBe(409);
     expect((await call('POST', '/api/admin/connectors', { connector: { ...def, id: 'test' } })).json().error).toMatch(/réservé/);
-    expect(allowedOperations(loadSkillFromDisk('html-app-generic'))).not.toContain('meteo.prevision');
+    expect(allowedOperations(loadSkillFromDisk('html-app'))).not.toContain('meteo.prevision');
     await call('PUT', '/api/admin/connectors/meteo/status', { status: 'active' });
-    expect(allowedOperations(loadSkillFromDisk('html-app-generic'))).toContain('meteo.prevision');
+    expect(allowedOperations(loadSkillFromDisk('html-app'))).toContain('meteo.prevision');
 
     // Nouvelle version de l'API : entrée renommée → changement cassant, outil concerné signalé.
     insertTool('outil-meteo', pack(doc(`forge.call('meteo.prevision', { ville: 'Brest' });`), { slots: [], settings: false, connectors: ['meteo.prevision'] }));

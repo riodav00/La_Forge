@@ -51,7 +51,7 @@ beforeAll(async () => {
 });
 afterAll(() => closeBrowser());
 
-async function runToReady(description: string, files: SampleFile[], cardId = 'excel') {
+async function runToReady(description: string, files: SampleFile[], cardId = 'app') {
   const id = createSession({ user: alice, cardId, description, files });
   await pendingJob(id);
   let view = sessionView(id, alice, true, preview);
@@ -67,6 +67,10 @@ async function runToReady(description: string, files: SampleFile[], cardId = 'ex
   }
   return { id, view };
 }
+
+/** Code de l'essai retenu. */
+const draftOf = (id: string) =>
+  one<{ draft: string }>('SELECT a.draft FROM gen_attempts a JOIN gen_sessions s ON s.final_attempt_id = a.id WHERE s.id = ?', [id])?.draft ?? '';
 
 const FACTURES = () => [sample('factures_janvier.xlsx'), sample('factures_fevrier.xlsx')];
 const DEMANDE = 'Fusionne les fichiers en dédoublonnant les factures, puis inverse les colonnes B et C';
@@ -190,7 +194,7 @@ describe('refus et boucle de correction', () => {
   });
 
   it('une demande trop vague déclenche des questions guidées', async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: 'Traite mes fichiers', files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: 'Traite mes fichiers', files: FACTURES() });
     await pendingJob(id);
     const view = sessionView(id, alice, false, preview);
     expect(view.status).toBe('questions');
@@ -198,8 +202,18 @@ describe('refus et boucle de correction', () => {
   });
 
   it('une petite application sans fichier est générée et testée', async () => {
-    const { view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'mini-app');
+    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'app');
     expect(view.status, view.userMessage ?? '').toBe('ready');
+    // Sans fichier : pas de volet « fichiers » (ni consignes SheetJS, ni point d'entrée de test exigé).
+    expect(JSON.parse(one<{ plan: string }>('SELECT plan FROM gen_sessions WHERE id = ?', [id])!.plan).files).toBe(false);
+    expect(draftOf(id)).not.toContain('window.__forge');
+  });
+
+  it('volet « fichiers » : annoncé par le plan, même sans fichier d\'exemple joint', async () => {
+    const { id, view } = await runToReady('Calcule le total TTC par client à partir de mon fichier Excel de factures', [], 'app');
+    expect(view.status, view.userMessage ?? '').toBe('ready');
+    expect(JSON.parse(one<{ plan: string }>('SELECT plan FROM gen_sessions WHERE id = ?', [id])!.plan).files).toBe(true);
+    expect(draftOf(id)).toContain('window.__forge');
   });
 });
 
@@ -274,9 +288,9 @@ describe('conversation', () => {
   });
 
   it("une demande d'adaptation qui n'est qu'une question reçoit une réponse ; la suite devient la demande", async () => {
-    const { id: first } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'mini-app');
+    const { id: first } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'app');
     const toolId = publish(first, alice, { name: 'Calcul TTC', description: '', visibility: 'private', previewConfirmed: true });
-    const id = createSession({ user: alice, cardId: 'mini-app', description: 'Comment est calculée la remise dans cet outil ?', files: [], baseToolId: toolId, mode: 'version' });
+    const id = createSession({ user: alice, cardId: 'app', description: 'Comment est calculée la remise dans cet outil ?', files: [], baseToolId: toolId, mode: 'version' });
     await pendingJob(id);
     let v = sessionView(id, alice, true, preview);
     expect(v.status).toBe('answered');
@@ -292,7 +306,7 @@ describe('conversation', () => {
   });
 
   it("refuse un message pendant le traitement", async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     expect(() => sendMessage(id, alice, 'encore')).toThrow(/Patientez/);
     await pendingJob(id);
   });
@@ -304,7 +318,7 @@ describe("import d'un outil existant", () => {
   type Step = { label: string; state: string; details?: string[] };
 
   it('un outil conforme est contrôlé sans modification puis publié', async () => {
-    const source = html('html-app-generic/examples/calculateur-ttc.html');
+    const source = html('html-app/examples/calculateur-ttc.html');
     const id = createImport({ user: alice, file: file(source), note: '' });
     await pendingJob(id);
     const v = sessionView(id, alice, true, preview);
@@ -517,7 +531,7 @@ describe('arrêt, reprise et suppression', () => {
   const attempts = (id: string) => one<{ n: number }>('SELECT COUNT(*) AS n FROM gen_attempts WHERE session_id = ?', [id])!.n;
 
   it("arrête l'analyse : la réponse tardive de l'IA est ignorée, puis l'analyse est relancée", async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     stopSession(id, alice);
     await pendingJob(id);
     let v = sessionView(id, alice, true, preview);
@@ -540,7 +554,7 @@ describe('arrêt, reprise et suppression', () => {
       throw new Error('Disque plein');
     };
     let v: ReturnType<typeof sessionView>;
-    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     try {
       await pendingJob(id);
       confirmPlan(id, alice);
@@ -560,7 +574,7 @@ describe('arrêt, reprise et suppression', () => {
   });
 
   it('arrête la fabrication sans enregistrer d\'essai ; on peut relancer ou préciser la demande', async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     await pendingJob(id);
     confirmPlan(id, alice);
     stopSession(id, alice);
@@ -586,7 +600,7 @@ describe('arrêt, reprise et suppression', () => {
   });
 
   it("arrête l'analyse d'un outil importé puis la relance", async () => {
-    const source = readFileSync(resolve(ROOT, 'skills/html-app-generic/examples/calculateur-ttc.html'), 'utf8');
+    const source = readFileSync(resolve(ROOT, 'skills/html-app/examples/calculateur-ttc.html'), 'utf8');
     const id = createImport({ user: alice, file: { name: 'calc.html', data: Buffer.from(source) }, note: 'Calculateur' });
     stopSession(id, alice);
     await pendingJob(id);
@@ -598,7 +612,7 @@ describe('arrêt, reprise et suppression', () => {
   });
 
   it('une demande est un brouillon dès sa création, jusqu\'à sa publication ou son abandon', async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: `${DEMANDE}\nDeuxième ligne`, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: `${DEMANDE}\nDeuxième ligne`, files: FACTURES() });
     // Pendant le traitement en arrière-plan : déjà listé, avec la première ligne de la demande pour titre.
     expect(listDrafts(alice).find((d) => d.id === id)).toMatchObject({ status: 'analyzing', mode: 'new', title: DEMANDE.split('\n')[0].slice(0, 89) });
     await pendingJob(id);
@@ -609,7 +623,7 @@ describe('arrêt, reprise et suppression', () => {
   });
 
   it('un traitement interrompu par un redémarrage du serveur passe en « arrêté » et se relance', async () => {
-    const id = createSession({ user: alice, cardId: 'excel', description: DEMANDE, files: FACTURES() });
+    const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     await pendingJob(id);
     confirmPlan(id, alice);
     await pendingJob(id);
@@ -625,9 +639,9 @@ describe('arrêt, reprise et suppression', () => {
   });
 
   it("supprime un outil (propriétaire uniquement) et clôt l'adaptation en cours", async () => {
-    const { id } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'mini-app');
+    const { id } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix', [], 'app');
     const toolId = publish(id, alice, { name: 'À supprimer', description: '', visibility: 'public', previewConfirmed: true });
-    const adapt = createSession({ user: alice, cardId: 'mini-app', description: 'Ajoute un champ pour la quantité commandée', files: [], baseToolId: toolId, mode: 'version' });
+    const adapt = createSession({ user: alice, cardId: 'app', description: 'Ajoute un champ pour la quantité commandée', files: [], baseToolId: toolId, mode: 'version' });
     await pendingJob(adapt);
     const bob = one<User>("SELECT id, username, display_name, role, active FROM users WHERE username = 'bob'")!;
     expect(() => deleteTool(toolId, bob)).toThrow(/introuvable/);
@@ -644,7 +658,7 @@ describe('arrêt, reprise et suppression', () => {
 
 describe("erreurs du service d'IA dans la conversation", () => {
   it('une demande trop longue donne un message explicite, sans proposer de relancer à l\'identique', async () => {
-    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix [[mock:context]]', [], 'mini-app');
+    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix [[mock:context]]', [], 'app');
     expect(view.status).toBe('error');
     expect(view.userMessage).toMatch(/Impossible de fabriquer l'outil : le contenu à transmettre dépasse la capacité du modèle/);
     expect(view.userMessage).toMatch(/1\s784\s988 tokens, pour une limite de 1\s000\s000/);
@@ -653,7 +667,7 @@ describe("erreurs du service d'IA dans la conversation", () => {
   });
 
   it('une réponse coupée à la longueur maximale arrête la fabrication, sans nouvel essai payant', async () => {
-    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix [[mock:coupe]]', [], 'mini-app');
+    const { id, view } = await runToReady('Un calculateur de prix TTC avec remise et TVA au choix [[mock:coupe]]', [], 'app');
     expect(view.status).toBe('error');
     expect(view.userMessage).toMatch(/atteint la longueur maximale autorisée.*Longueur maximale d'une réponse/);
     expect(view.messages.at(-1)).toMatchObject({ kind: 'error', data: expect.objectContaining({ retry: false, cause: 'length' }) });

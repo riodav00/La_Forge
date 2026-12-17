@@ -28,9 +28,9 @@ describe('registre de modules', () => {
       `export default {
         manifest: {
           id: 'fictif', name: 'Module fictif', description: 'Démonstration', version: '0.1.0', enabled: true,
-          cards: [{ id: 'carte-fictive', title: 'Outil fictif', description: '...', icon: '🧪', skill: 'html-app-generic' }],
+          cards: [{ id: 'carte-fictive', title: 'Outil fictif', description: '...', icon: '🧪', skill: 'html-app' }],
           inputs: { acceptedFiles: [], fields: [] },
-          skills: ['html-app-generic'], allowedDependencies: [], mandatoryChecks: {},
+          skills: ['html-app'], allowedDependencies: [], mandatoryChecks: {},
           output: { kind: 'texte', mimeType: 'text/plain', extension: '.txt', description: 'Texte' },
         },
         buildGenerationRequest: () => ({ purpose: 'generate', system: '', messages: [] }),

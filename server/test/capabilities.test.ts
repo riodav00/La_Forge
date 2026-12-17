@@ -186,7 +186,7 @@ describe('contrôle caps.declared', () => {
 
   it('le module refuse au packaging une capacité que le skill ne permet pas', async () => {
     const { getModule } = await import('../src/modules/registry.ts');
-    const skill = { ...loadSkillFromDisk('html-app-generic'), capabilities: [] };
+    const skill = { ...loadSkillFromDisk('html-app'), capabilities: [] };
     const draft = { source: doc(GOOD), manifest: { dependencies: [], assertions: [], capabilities: CAPS } };
     expect(() =>
       getModule('web-app').package(draft, { policy: currentPolicy().content, dependencies: currentDependencies().content, skill, toolName: 'T' }),
@@ -229,14 +229,14 @@ describe('contexte utilisateur conservé par la Forge', () => {
   const plainId = 'outil-sans-capacites';
 
   const insertTool = (id: string, content: string) => {
-    run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'mini-app', 'published', 'public', 1)`, [
+    run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'app', 'published', 'public', 1)`, [
       id,
       alice.id,
       id,
     ]);
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+       VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
       [id, content, sha256(content), alice.id],
     );
   };
@@ -305,7 +305,7 @@ describe('contexte utilisateur conservé par la Forge', () => {
     const v2 = pack(doc(GOOD), { ...CAPS, slots: [CAPS.slots[0], { ...CAPS.slots[1], accept: ['.csv', '.xlsx'] }] });
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES (?, 2, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+       VALUES (?, 2, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
       [toolId, v2, sha256(v2), alice.id],
     );
     run('UPDATE tools SET current_version = 2 WHERE id = ?', [toolId]);
@@ -322,7 +322,7 @@ describe('contexte utilisateur conservé par la Forge', () => {
     setAppConfig({ capabilities: { ...before, localFolders: false } });
     try {
       const { allowedCapabilities } = await import('../src/core/capabilities.ts');
-      const allowed = allowedCapabilities(loadSkillFromDisk('html-app-generic'));
+      const allowed = allowedCapabilities(loadSkillFromDisk('html-app'));
       // Impression et messages n'ont pas d'interrupteur général : ils ne dépendent que du skill.
       expect(allowed).toEqual(['settings', 'connector', 'print', 'dialogs']);
       expect(caps(await check(pack(doc(GOOD), CAPS), allowed)).verdict).toBe('fail');
@@ -422,19 +422,19 @@ describe('administration des accès', () => {
     const { saveSkill, currentSkill } = await import('../src/core/skills.ts');
     const { allowedCapabilities, skillCapabilities } = await import('../src/core/capabilities.ts');
     const admin = one<User>("SELECT id FROM users WHERE username = 'admin'")!;
-    const old = { ...loadSkillFromDisk('html-app-generic') } as Record<string, unknown>;
+    const old = { ...loadSkillFromDisk('html-app') } as Record<string, unknown>;
     delete old.capabilities;
     // Version enregistrée « à l'ancienne » : JSON sans champ capabilities.
-    run("INSERT INTO config_versions (kind, key, version, content, author_id) VALUES ('skill', 'html-app-generic', 900, ?, ?)", [JSON.stringify(old), admin.id]);
-    expect(skillCapabilities(currentSkill('html-app-generic').content)).toEqual([]);
+    run("INSERT INTO config_versions (kind, key, version, content, author_id) VALUES ('skill', 'html-app', 900, ?, ?)", [JSON.stringify(old), admin.id]);
+    expect(skillCapabilities(currentSkill('html-app').content)).toEqual([]);
     saveSkill({ ...old, capabilities: ['settings'] }, admin.id, 'réglages seulement');
-    expect(allowedCapabilities(currentSkill('html-app-generic').content)).toEqual(['settings']);
-    run("DELETE FROM config_versions WHERE kind = 'skill' AND key = 'html-app-generic'");
+    expect(allowedCapabilities(currentSkill('html-app').content)).toEqual(['settings']);
+    run("DELETE FROM config_versions WHERE kind = 'skill' AND key = 'html-app'");
   });
 
   it('la clarification ne présente plus le dossier comme impossible quand il est ouvert', async () => {
     const { buildAnalyzeRequest } = await import('../src/pipeline/prompts.ts');
-    const skill = loadSkillFromDisk('html-app-generic');
+    const skill = loadSkillFromDisk('html-app');
     const req = buildAnalyzeRequest({ cardTitle: 'Mini-app', skill, description: 'x', answers: [], dataBlock: '', mustPlan: false });
     expect(req.system).toMatch(/Possibilités ouvertes par la Forge/);
     expect(req.system).toMatch(/le choisit une fois/);
@@ -447,20 +447,20 @@ describe('administration des accès', () => {
     const call = await adminCall();
     const before = (await call('GET', '/api/admin/capabilities')).json();
     expect(before.platform).toMatchObject({ localFolders: true, settings: true, source: 'app.yaml' });
-    expect(before.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['local-folder', 'settings', 'connector', 'print', 'dialogs'] });
+    expect(before.skills.find((s: { id: string }) => s.id === 'html-import')).toMatchObject({ kinds: ['local-folder', 'settings', 'print', 'dialogs'] });
     expect(before.tools.find((t: { id: string }) => t.id === 'outil-capacites')).toMatchObject({ settings: true, users: expect.any(Number) });
 
     const off = await call('PUT', '/api/admin/capabilities', { localFolders: false, settings: true, settingsMaxKb: 16 });
     expect(off.json()).toMatchObject({ rescanAdvised: true, platform: { localFolders: false, settingsMaxKb: 16, source: 'console' } });
     const { allowedCapabilities } = await import('../src/core/capabilities.ts');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['settings', 'connector', 'print', 'dialogs']);
+    expect(allowedCapabilities(loadSkillFromDisk('html-import'))).toEqual(['settings', 'print', 'dialogs']);
     await call('POST', '/api/admin/capabilities/reset');
-    expect(allowedCapabilities(loadSkillFromDisk('excel-processing'))).toEqual(['local-folder', 'settings', 'connector', 'print', 'dialogs']);
+    expect(allowedCapabilities(loadSkillFromDisk('html-import'))).toEqual(['local-folder', 'settings', 'print', 'dialogs']);
 
-    expect((await call('PUT', '/api/admin/skills/excel-processing/capabilities', { capabilities: ['settings'] })).statusCode).toBe(200);
+    expect((await call('PUT', '/api/admin/skills/html-import/capabilities', { capabilities: ['settings'] })).statusCode).toBe(200);
     const after = (await call('GET', '/api/admin/capabilities')).json();
-    expect(after.skills.find((s: { id: string }) => s.id === 'excel-processing')).toMatchObject({ kinds: ['settings'], effective: ['settings'] });
-    expect((await call('PUT', '/api/admin/skills/excel-processing/capabilities', { capabilities: null })).statusCode).toBe(400);
+    expect(after.skills.find((s: { id: string }) => s.id === 'html-import')).toMatchObject({ kinds: ['settings'], effective: ['settings'] });
+    expect((await call('PUT', '/api/admin/skills/html-import/capabilities', { capabilities: null })).statusCode).toBe(400);
 
     run("INSERT OR REPLACE INTO tool_contexts (user_id, tool_id, settings) SELECT id, 'outil-capacites', '{}' FROM users WHERE username IN ('alice', 'bob')");
     expect((await call('DELETE', '/api/tools/outil-capacites/contexts'.replace('/api/', '/api/admin/'))).json()).toEqual({ cleared: 2 });

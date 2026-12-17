@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { currentPolicy } from '../src/core/policy.ts';
-import { loadSkillFromDisk } from '../src/core/skills.ts';
+import { loadSkillFromDisk, withFiles } from '../src/core/skills.ts';
 import { cspCheck } from '../src/checks/csp.ts';
 import { resolveRules } from '../src/core/policy.ts';
 import { htmlDoc, packageAndCheck, WEB_APP_MANDATORY } from './helpers.ts';
@@ -33,10 +33,10 @@ describe('corpus malveillant : chaque cas est bloqué', () => {
 
 describe('exemples de référence des skills', () => {
   it.each([
-    ['excel-processing', ['xlsx']],
-    ['html-app-generic', []],
-  ] as const)('%s : aucun échec', async (id, deps) => {
-    const skill = loadSkillFromDisk(id);
+    ['html-app avec le volet « fichiers »', true, ['xlsx']],
+    ['html-app', false, []],
+  ] as const)('%s : aucun échec', async (_name, files, deps) => {
+    const skill = withFiles(loadSkillFromDisk('html-app'), files);
     const { results } = await packageAndCheck(skill.examples[0].content, [...deps], { skill });
     const failed = results.filter((r) => r.verdict === 'fail');
     expect(failed, JSON.stringify(failed, null, 1)).toEqual([]);

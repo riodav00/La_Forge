@@ -62,14 +62,14 @@ async function session(username: string) {
 }
 
 function insertTool(id: string, content: string) {
-  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'mini-app', 'published', 'public', 1)`, [
+  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, '', 'web-app', 'app', 'published', 'public', 1)`, [
     id,
     alice.id,
     'Outil à espaces',
   ]);
   run(
     `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-     VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+     VALUES (?, 1, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
     [id, content, sha256(content), alice.id],
   );
 }
@@ -191,7 +191,7 @@ describe('espaces de stockage', () => {
     const c2 = pack(doc("forge.data('notes').list();"), v2);
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES (?, 2, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+       VALUES (?, 2, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
       [T, c2, sha256(c2), alice.id],
     );
     run('UPDATE tools SET current_version = 2 WHERE id = ?', [T]);

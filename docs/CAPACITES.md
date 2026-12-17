@@ -202,8 +202,8 @@ L'outil fonctionne donc partout.
 | Skill | console « Accès des outils », ou `capabilities: [local-folder, settings]` dans `skill.yaml` | Le LLM n'est informé du SDK que si le skill le permet. La clarification n'écarte plus « dossier » ou « mémoriser » pour ces skills. |
 | Outil | `"capabilities"` dans le manifeste produit par le LLM | Uniquement si la demande validée le justifie. |
 
-Activées par défaut : `excel-processing`, `html-app-generic`, `html-import`, `html-redesign` (dossiers et réglages seulement, comme `html-import`).
-Impression et messages : les quatre mêmes skills (`print`, `dialogs`). Espaces de stockage : `html-app-generic` dans le
+Activées par défaut : `html-app` (avec les connecteurs), `html-import`, `html-redesign` (dossiers et réglages seulement).
+Impression et messages : les trois mêmes skills (`print`, `dialogs`). Espaces de stockage : `html-app` dans le
 dépôt (`storage`), **coupés par défaut** au niveau de la plateforme.
 
 > Seules les capacités écrites dans la version courante du skill s'appliquent. Une version enregistrée en console avant

@@ -24,7 +24,7 @@ beforeAll(async () => {
   admin = u('admin');
   const id = createSession({
     user: alice,
-    cardId: 'excel',
+    cardId: 'app',
     description: 'Fusionne les fichiers en dédoublonnant les factures, puis inverse les colonnes B et C',
     files: [sample('factures_janvier.xlsx'), sample('factures_fevrier.xlsx')],
   });

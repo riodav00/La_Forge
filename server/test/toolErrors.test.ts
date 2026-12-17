@@ -24,7 +24,7 @@ beforeAll(async () => {
   seedUsers();
   await loadModules();
   alice = one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', ['alice'])!;
-  const id = createSession({ user: alice, cardId: 'excel', description: 'Fusionne les fichiers en dédoublonnant les factures', files: [sample('factures_janvier.xlsx'), sample('factures_fevrier.xlsx')] });
+  const id = createSession({ user: alice, cardId: 'app', description: 'Fusionne les fichiers en dédoublonnant les factures', files: [sample('factures_janvier.xlsx'), sample('factures_fevrier.xlsx')] });
   await pendingJob(id);
   confirmPlan(id, alice);
   await pendingJob(id);
@@ -97,7 +97,7 @@ describe('erreurs des outils', () => {
        VALUES (datetime('now'), ?, ?, 'annuaire', 'rechercher', 0, 503, 'Service indisponible pour 0612345678', 12)`,
       [toolId, alice.id],
     );
-    const sid = createSession({ user: alice, cardId: 'excel', description: 'Le bouton Fusionner ne fait rien', files: [], baseToolId: toolId, mode: 'version' });
+    const sid = createSession({ user: alice, cardId: 'app', description: 'Le bouton Fusionner ne fait rien', files: [], baseToolId: toolId, mode: 'version' });
     const d = diagnosticsFor({ id: sid, base_attempt_id: null, base_tool_id: toolId });
     expect(d).toMatch(/^<diagnostic>/);
     expect(d).toMatch(/Cannot read properties of null/);
@@ -122,7 +122,7 @@ describe('erreurs des outils', () => {
   });
 
   it('essai : signalé par l’auteur de la demande seulement ; purge après 30 jours', async () => {
-    const sid = createSession({ user: alice, cardId: 'excel', description: 'Un autre outil de fusion', files: [] });
+    const sid = createSession({ user: alice, cardId: 'app', description: 'Un autre outil de fusion', files: [] });
     const err = { error: { kind: 'error', message: 'ReferenceError: x is not defined', line: 3 } };
     expect((await app.inject({ method: 'POST', url: `/api/sessions/${sid}/errors`, cookies: cookies.bob, payload: err })).statusCode).toBe(404);
     const ok = await app.inject({ method: 'POST', url: `/api/sessions/${sid}/errors`, cookies: cookies.alice, payload: err });
@@ -133,7 +133,7 @@ describe('erreurs des outils', () => {
   });
 
   it("une modification rendue à l'identique par l'IA est refusée, puis refaite", async () => {
-    const sid = createSession({ user: alice, cardId: 'excel', description: 'Ajoute un titre [[mock:unchanged]]', files: [], baseToolId: toolId, mode: 'version' });
+    const sid = createSession({ user: alice, cardId: 'app', description: 'Ajoute un titre [[mock:unchanged]]', files: [], baseToolId: toolId, mode: 'version' });
     await pendingJob(sid);
     let v = sessionView(sid, alice, true, () => "");
     if (v.status === 'questions') {

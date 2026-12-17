@@ -80,9 +80,9 @@ describe('Assistant des workflows', () => {
     const proposal = s.messages.at(-1);
     expect(proposal.data).toMatchObject({ version: 2, previousVersion: 1, changed: true, errors: 0, corrections: 0 });
     expect(proposal.data.safety.every((c: { ok: boolean }) => c.ok)).toBe(true);
-    expect(scenario.data.skill).toMatchObject({ id: 'workflow-fichiers', name: 'Traiter des fichiers (lire, calculer, déposer, archiver)' });
+    expect(scenario.data.skill).toMatchObject({ id: 'workflow', name: 'Automatiser un traitement (fichiers et connecteurs)' });
     expect(labels(proposal)).toEqual([
-      'Savoir-faire : « Traiter des fichiers (lire, calculer, déposer, archiver) » : done',
+      'Savoir-faire : « Automatiser un traitement (fichiers et connecteurs) » : done',
       "[Essai 1 sur 3] Construction du plan par l'IA : done",
       '[Essai 1 sur 3] Contrôle de cohérence (schéma, références, emplacements, connecteurs) : done',
       '[Essai 1 sur 3] Vérifications de sécurité : done',

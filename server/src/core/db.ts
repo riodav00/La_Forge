@@ -514,6 +514,11 @@ function migrate(d: DatabaseSync): void {
   if (!columns('users').includes('skin')) d.exec('ALTER TABLE users ADD COLUMN skin TEXT');
   // Présentations enregistrées par l'utilisateur (filtres et affichage de « Mes outils »…), en JSON.
   if (!columns('users').includes('layouts')) d.exec('ALTER TABLE users ADD COLUMN layouts TEXT');
+  // Fusion des parcours « Traiter des fichiers Excel » et « Créer une petite application » (carte app, skill html-app) :
+  // brouillons et outils existants rattachés au parcours unique, pour pouvoir les reprendre et en publier de nouvelles versions.
+  d.exec(`UPDATE tools SET card_id = 'app' WHERE module_id = 'web-app' AND card_id IN ('excel', 'mini-app')`);
+  d.exec(`UPDATE gen_sessions SET card_id = 'app' WHERE module_id = 'web-app' AND card_id IN ('excel', 'mini-app')`);
+  d.exec(`UPDATE gen_sessions SET skill_id = 'html-app' WHERE skill_id IN ('excel-processing', 'html-app-generic')`);
   if (columns('connector_drafts').length && !columns('connector_drafts').includes('attachment')) d.exec('ALTER TABLE connector_drafts ADD COLUMN attachment TEXT');
   // Ce qui a été transmis au modèle : full | profile | profile-fallback
   if (!columns('gen_sessions').includes('files_shared')) d.exec('ALTER TABLE gen_sessions ADD COLUMN files_shared TEXT');

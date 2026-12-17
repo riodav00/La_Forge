@@ -195,17 +195,19 @@ describe('quotas des connecteurs', () => {
 describe('skills des workflows', () => {
   it("leur savoir-faire est éditable dans la console ; ils n'apparaissent pas parmi les capacités des outils HTML", async () => {
     const skills = workflowSkills();
-    expect(skills.map((s) => s.id).sort()).toEqual(['workflow-enrichissement', 'workflow-fichiers']);
-    const enrich = skills.find((s) => s.id === 'workflow-enrichissement')!;
-    expect(enrich.skill.instructions).toContain('QUOTAS');
-    expect(PlanSchema.safeParse(JSON.parse(enrich.skill.examples[0].content)).success).toBe(true);
-    const fichiers = skills.find((s) => s.id === 'workflow-fichiers')!;
-    expect(verifyPlan(PlanSchema.parse(JSON.parse(fichiers.skill.examples[0].content))).issues.filter((i) => i.severity === 'error')).toEqual([]);
+    // Un seul savoir-faire : fichiers et connecteurs, avec les deux exemples de plans.
+    expect(skills.map((s) => s.id)).toEqual(['workflow']);
+    const skill = skills[0].skill;
+    expect(skill.instructions).toContain('QUOTAS');
+    expect(skill.instructions).toContain('move_file');
+    const [fichiers, enrich] = skill.examples.map((e) => PlanSchema.parse(JSON.parse(e.content)));
+    expect(enrich).toBeDefined();
+    expect(verifyPlan(fichiers).issues.filter((i) => i.severity === 'error')).toEqual([]);
 
     const asAdmin = await session('admin');
-    expect((await asAdmin('GET', '/api/admin/skills')).json().filter((s: { module: string }) => s.module === 'workflows')).toHaveLength(2);
+    expect((await asAdmin('GET', '/api/admin/skills')).json().filter((s: { module: string }) => s.module === 'workflows')).toHaveLength(1);
     const caps = (await asAdmin('GET', '/api/admin/capabilities')).json();
-    expect(caps.skills.map((s: { id: string }) => s.id)).not.toContain('workflow-fichiers');
+    expect(caps.skills.map((s: { id: string }) => s.id)).not.toContain('workflow');
   });
 });
 
@@ -215,7 +217,7 @@ describe('les workflows parmi les outils', () => {
     const asAlice = await session('alice');
     const card = (await asAlice('GET', '/api/cards')).json().find((c: { kind: string }) => c.kind === 'workflow');
     expect(card).toMatchObject({ id: 'workflow', title: 'Automatiser un traitement', moduleId: 'workflows' });
-    expect(card.examples).toContain(workflowSkills().find((s) => s.id === 'workflow-fichiers')!.skill.examples[0].request);
+    expect(card.examples).toContain(workflowSkills()[0].skill.examples[0].request);
     expect((await asAlice('GET', '/api/cards')).json().filter((c: { kind: string }) => c.kind === 'tool').length).toBeGreaterThan(0);
 
     const settings = (await asAdmin('GET', '/api/admin/workflow-settings')).json().settings;

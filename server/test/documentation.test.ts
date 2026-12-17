@@ -46,7 +46,7 @@ function readySession(description = 'Calcule les primes des commerciaux'): strin
   const id = `doc-${++seq}`;
   run(
     `INSERT INTO gen_sessions (id, user_id, module_id, card_id, skill_id, status, description, plan, mode)
-     VALUES (?, ?, 'web-app', 'mini-app', 'html-app-generic', 'ready', ?, ?, 'new')`,
+     VALUES (?, ?, 'web-app', 'app', 'html-app', 'ready', ?, ?, 'new')`,
     [id, alice.id, description, JSON.stringify({ toolName: 'Calcul des primes', summary: 'Calcule les primes à partir du paramétrage.', toolDescription: 'Primes' })],
   );
   const content = artifact();
@@ -147,7 +147,7 @@ describe('documentation fonctionnelle', () => {
     const c = artifact();
     run(
       `INSERT INTO tool_versions (tool_id, version, content, source, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES (?, 2, ?, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, '{}', ?)`,
+       VALUES (?, 2, ?, ?, ?, 'text/html', 'outil.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, '{}', ?)`,
       [toolId, c, page, sha256(c), alice.id],
     );
     run('UPDATE tools SET current_version = 2 WHERE id = ?', [toolId]);

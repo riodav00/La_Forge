@@ -12,7 +12,7 @@ let alice: User;
 let bob: User;
 
 function insertTool(id: string, visibility: string, version = 1) {
-  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, 'desc', 'web-app', 'mini-app', 'published', ?, ?)`, [
+  run(`INSERT INTO tools (id, owner_id, name, description, module_id, card_id, status, visibility, current_version) VALUES (?, ?, ?, 'desc', 'web-app', 'app', 'published', ?, ?)`, [
     id,
     alice.id,
     `Outil ${id}`,
@@ -22,7 +22,7 @@ function insertTool(id: string, visibility: string, version = 1) {
   for (let v = 1; v <= version; v++)
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by, doc)
-       VALUES (?, ?, '<html></html>', 'x', 'text/html', 'o.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, ?, ?, ?)`,
+       VALUES (?, ?, '<html></html>', 'x', 'text/html', 'o.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, ?, ?, ?)`,
       [id, v, REPORT, alice.id, v === 1 ? '# Doc' : null],
     );
 }
@@ -72,7 +72,7 @@ describe('catalogue et abonnements', () => {
 
     run(
       `INSERT INTO tool_versions (tool_id, version, content, sha256, mime_type, file_name, prompt, provider, model, skill_id, skill_version, policy_version, deps_version, report, created_by)
-       VALUES ('t-cat', 2, '<html></html>', 'y', 'text/html', 'o.html', '{}', 'mock', 'mock', 'html-app-generic', 0, 0, 0, ?, ?)`,
+       VALUES ('t-cat', 2, '<html></html>', 'y', 'text/html', 'o.html', '{}', 'mock', 'mock', 'html-app', 0, 0, 0, ?, ?)`,
       [REPORT, alice.id],
     );
     run("UPDATE tools SET current_version = 2 WHERE id = 't-cat'");

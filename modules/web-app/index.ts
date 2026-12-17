@@ -23,27 +23,18 @@ const manifest: ModuleManifest = {
   enabled: true,
   cards: [
     {
-      id: 'excel',
-      title: 'Traiter des fichiers Excel',
-      description: 'Fusionner, nettoyer, filtrer ou réorganiser des tableaux Excel ou CSV. Tout se passe sur votre ordinateur.',
-      icon: '📊',
-      skill: 'excel-processing',
+      // Un seul parcours : le volet « fichiers » du skill s'ajoute quand l'outil traite des fichiers (core/skills.ts, withFiles).
+      id: 'app',
+      title: 'Créer une application',
+      description:
+        'Traiter des fichiers Excel ou CSV, calculer, remplir un formulaire, suivre une liste, tracer un graphique… Tout se passe sur votre ordinateur.',
+      icon: 'app',
+      skill: 'html-app',
       examples: [
         'Fusionne les fichiers en dédoublonnant les factures, puis inverse les colonnes B et C',
-        'Garde uniquement les lignes dont le montant TTC dépasse 1 000 €',
         'Calcule le total TTC par client, trié du plus grand au plus petit',
-      ],
-    },
-    {
-      id: 'mini-app',
-      title: 'Créer une petite application',
-      description: 'Calculateur, formulaire, liste de contrôle, petit graphique… sans connexion à Internet.',
-      icon: '🧮',
-      skill: 'html-app-generic',
-      examples: [
         'Un calculateur de prix TTC avec remise et TVA au choix',
         'Une liste de contrôle pour l\'accueil d\'un nouvel arrivant, imprimable',
-        'Un graphique en barres à partir de chiffres que je saisis',
       ],
     },
     {
@@ -64,7 +55,7 @@ const manifest: ModuleManifest = {
     fields: [{ id: 'description', label: 'Décrivez ce que l\'outil doit faire', type: 'textarea' }],
   },
   // html-redesign : reconstruction d'un outil importé à partir de son analyse fonctionnelle validée.
-  skills: ['excel-processing', 'html-app-generic', 'html-import', 'html-redesign'],
+  skills: ['html-app', 'html-import', 'html-redesign'],
   allowedDependencies: ['xlsx', 'dompurify', 'chart.js'],
   // Ces contrôles restent bloquants même si la politique est assouplie.
   mandatoryChecks: {

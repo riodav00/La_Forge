@@ -36,7 +36,18 @@ checks:
     type: requireGlobal       # requireDependency | requireGlobal | requireElement | requireCall | forbidIdentifier
     target: window.__forge
     severity: blocking
+files:                        # facultatif : volet « fichiers », ajouté quand l'outil traite des fichiers déposés
+  contract: forge-run         # contrat de test appliqué dans ce cas (essai sur les fichiers d'exemple)
+  instructions: |             # consignes ajoutées à celles du skill
+    ...
+  examples: [...]             # placés avant les exemples du skill
+  checks: [...]               # ajoutés aux contrôles du skill
 ```
+
+Le volet `files` est appliqué (`withFiles`, `core/skills.ts`) quand la demande comporte des tableaux d'exemple, quand
+le plan validé l'annonce (`"files": true`, demandé au cadrage pour les skills qui ont ce volet) ou quand la version de
+départ expose déjà `window.__forge`. C'est ainsi que `html-app` couvre à la fois les traitements de fichiers Excel/CSV
+et les petites applications, avec un seul parcours « Créer une application ».
 
 Ajoutez ensuite une carte qui pointe vers ce skill dans le manifeste du module (`cards`), puis redémarrez.
 L'exemple doit passer tous les contrôles : `server/test/security.test.ts` le vérifie pour les skills livrés.

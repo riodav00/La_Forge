@@ -56,6 +56,8 @@ export interface Plan {
   steps: string[];
   toolName: string;
   toolDescription: string;
+  /** L'outil traite des fichiers déposés par l'utilisateur (Excel, CSV) : volet « fichiers » du skill (core/skills.ts, withFiles). */
+  files?: boolean;
 }
 
 export interface GenerationContext {

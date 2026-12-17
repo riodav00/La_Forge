@@ -15,7 +15,7 @@ import { all, json, one, run, tx } from '../core/db.ts';
 import { diagnosticsFor } from '../core/toolErrors.ts';
 import { currentDependencies, findDependency, type DependenciesDoc } from '../core/dependencies.ts';
 import { currentPolicy, resolveRules, type PolicyDoc, type RuleSet } from '../core/policy.ts';
-import { currentSkill, type Skill } from '../core/skills.ts';
+import { currentSkill, withFiles, type Skill } from '../core/skills.ts';
 import { allowedCapabilities, extractCapabilities, isEmpty, NO_CAPABILITIES, type Capabilities, type CapabilityKind } from '../core/capabilities.ts';
 import { PRINT_UNDECLARED, staticAnalysis } from '../checks/static.ts';
 import { allowedOperations, describeOperation } from '../core/connectors.ts';
@@ -445,6 +445,7 @@ const AnalyzeSchema = z.object({
       steps: z.array(z.string()).default([]),
       toolName: z.string(),
       toolDescription: z.string().default(''),
+      files: z.boolean().optional(),
     })
     .optional(),
   refusal: z.object({ reason: z.string().default('hors-cadre'), message: z.string() }).optional(),
@@ -904,7 +905,6 @@ async function generate(id: string): Promise<void> {
   const policy = currentPolicy();
   const deps = currentDependencies();
   const skillV = currentSkill(s.skill_id);
-  const skill = skillV.content;
   const rules = resolveRules(policy.content, module.manifest.mandatoryChecks);
   const cfg = getAppConfig().pipeline;
   const plan = json.parse<Plan>(s.plan, { title: '', summary: s.description, steps: [], toolName: 'Outil', toolDescription: '' });
@@ -913,7 +913,7 @@ async function generate(id: string): Promise<void> {
   const samples = loadSamples(s).filter((f) => isTable(f.name));
   run('UPDATE gen_sessions SET skill_version = ?, policy_version = ?, deps_version = ? WHERE id = ?', [skillV.version, policy.version, deps.version, id]);
 
-  const allowedDependencies = skill.dependencies.flatMap((d) => {
+  const allowedDependencies = skillV.content.dependencies.flatMap((d) => {
     const e = findDependency(deps.content, d.name, d.version);
     return e && module.manifest.allowedDependencies.includes(d.name) ? [e] : [];
   });
@@ -940,6 +940,9 @@ async function generate(id: string): Promise<void> {
     const t = getTool(s.base_tool_id);
     baseSource = one<{ source: string | null }>('SELECT source FROM tool_versions WHERE tool_id = ? AND version = ?', [s.base_tool_id, t?.current_version ?? 0])?.source ?? undefined;
   }
+  // Volet « fichiers » du skill (consignes, contrôles, essai sur les fichiers d'exemple) : tableaux d'exemple joints,
+  // plan validé qui annonce un traitement de fichiers déposés, ou version de départ qui expose déjà le point d'entrée de test.
+  const skill = withFiles(skillV.content, samples.length > 0 || plan.files === true || /window\.__forge\b/.test(baseSource ?? ''));
   const ctx: GenerationContext = {
     skill,
     plan,
