@@ -4,6 +4,7 @@
  */
 import { getLlmConfig, type LlmProviderConfig } from '../core/config.ts';
 import { run } from '../core/db.ts';
+import { capturePrompt } from './capture.ts';
 import { GeminiProvider } from './gemini.ts';
 import { MockProvider } from './mock.ts';
 import { clearBudgetCache, saveModelPrice, getLiteLlmSettings, liteLlmEnabled, liteLlmProviderFor } from './litellm.ts';
@@ -66,6 +67,7 @@ export function providerInfo(): { provider: string; type: string; model: string;
 
 /** Appel journalisé (table llm_calls : Tokens, coût), avec une nouvelle tentative si l'erreur est transitoire. */
 export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?: string, userId?: number, workflowId?: string): Promise<LlmResponse> {
+  capturePrompt(req);
   const textChars = req.system.length + req.messages.reduce((n, m) => n + m.content.length, 0);
   const promptChars = textChars + (req.attachments ?? []).reduce((n, a) => n + a.data.length, 0);
   // Demande manifestement trop longue pour le modèle (limite publiée par le fournisseur) : on ne l'envoie pas.

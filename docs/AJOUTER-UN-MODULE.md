@@ -15,7 +15,7 @@ Le test `server/test/extensibility.test.ts` le vérifie avec un module fictif.
 | `manifest.allowedDependencies` | Sous-ensemble de la liste blanche autorisé pour ce module |
 | `manifest.mandatoryChecks` | Règles imposées et sévérité minimale (l'administrateur ne peut pas les assouplir) |
 | `manifest.output` | Nature du fichier produit (type MIME, extension) |
-| `buildGenerationRequest` / `buildRepairRequest` | Prompts de génération et de correction |
+| `buildGenerationRequest` / `buildRepairRequest` | Prompts de génération et de correction (textes dans `prompts/`, voir `prompts/LISEZMOI.md`) |
 | `parseGeneration` | Extraction de la proposition du LLM |
 | `package` | **Packager** : produit l'artefact rangé au catalogue (lever `PackagingError(ruleId, …)` pour un refus) |
 | `check` | Contrôles de l'artefact (rejoués aussi lors du rescan) |

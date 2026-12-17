@@ -36,6 +36,8 @@
   --selection: #e0e7ff;
   --code-fond: var(--encre);       /* blocs de code : toujours sombres */
   --code-texte: #e2e8f0;
+  --code-variable: #fcd34d;        /* prompts : {{variable}} (sur fond de code) */
+  --code-condition: #93c5fd;       /* prompts : {{#if}} {{else}} {{/if}} */
   --ombre-rvb: 15 23 42;           /* ombres et voiles (composantes rouge vert bleu) */
   --vert-texte: #064e3b; --vert-halo: #d1fae5;
   --orange-texte: #78350f; --orange-halo: #fef3c7;
@@ -1117,3 +1119,27 @@ aside .doc-texte { max-height: none; }
 .arguments .contre .signe { color: var(--orange); }
 .choix-final { margin-top: 10px; white-space: normal; }
 .choix-final .actions-bulle { margin-top: 10px; }
+
+/* Administration › Prompts (lecture seule) */
+.prompts { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .prompts { grid-template-columns: 1fr; } }
+.prompts-liste { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 16px; }
+.prompts-liste input[type="search"] { margin-bottom: 8px; }
+.prompts-liste h3 { font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; color: var(--texte-doux); margin: 12px 0 4px; font-weight: 500; }
+.prompts-liste button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; background: none; border: 1px solid transparent;
+  border-radius: var(--rayon-sm); padding: 6px 10px; color: var(--texte); font: inherit; font-size: .88rem; cursor: pointer;
+}
+.prompts-liste button:hover { background: var(--survol); }
+.prompts-liste button.actif { background: var(--accent-fond); border-color: var(--bord); color: var(--encre); font-weight: 500; }
+.prompts-liste button .aide { font-size: .74rem; font-weight: 400; }
+.prompts-detail h2 { margin-top: 0; }
+.prompts-infos { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: .88rem; margin: 12px 0; }
+.prompts-infos dt { color: var(--texte-doux); }
+.prompts-infos dd { margin: 0; }
+.prompts-texte + .prompts-texte { margin-top: 18px; }
+.prompts-texte h4 { margin: 0 0 6px; font-size: .9rem; font-weight: 500; }
+pre.prompt-texte { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 640px; }
+.prompt-variable { color: var(--code-variable); font-weight: 600; }
+.prompt-condition { color: var(--code-condition); font-weight: 600; }
+.prompt-legende { background: var(--code-fond); border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: .78rem; }

@@ -11,8 +11,11 @@ import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs
 import { recoverInterruptedAssistants } from './workflows/assistant.ts';
 import { cleanupToolStorage } from './storage/stores.ts';
 import { purgeToolErrors } from './core/toolErrors.ts';
+import { loadPrompts } from './core/promptTemplates.ts';
 
 async function main() {
+  // Prompts de l'IA (dossier prompts/) : contrôlés dès le démarrage, une erreur arrête le serveur avec le fichier en cause.
+  loadPrompts();
   getDb();
   seedUsers();
   cleanupSamples();

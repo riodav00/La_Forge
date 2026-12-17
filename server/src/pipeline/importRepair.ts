@@ -12,6 +12,7 @@ import { capabilitiesDoc } from '../../../modules/web-app/prompt.ts';
 import { staticAnalysis } from '../checks/static.ts';
 import type { CheckResult, Finding } from '../checks/types.ts';
 import type { RuleSet } from '../core/policy.ts';
+import { renderPrompt } from '../core/promptTemplates.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import type { GenerationContext } from '../modules/types.ts';
 
@@ -200,59 +201,21 @@ export function locateFragments(source: string, failures: CheckResult[], rules: 
 // ------------------------------------------------------------------ Demande au modèle
 
 export function buildFragmentRequest(fragments: Fragment[], ctx: GenerationContext, settingsDeclared: boolean): LlmRequest {
+  // Textes : prompts/import.correction.yaml.
   const libraries = ctx.allowedDependencies.map((d) => `${d.name} ${d.version} (${d.global ? `global ${d.global}` : 'module'})`).join(', ');
-  const system = [
-    "Tu corriges un outil HTML existant pour qu'il respecte les règles de sécurité de La Forge.",
-    "On ne t'envoie PAS le fichier entier : seulement des morceaux de son code (une fonction ou une instruction), chacun avec",
-    "le problème relevé par les contrôles automatiques. Tu renvoies chaque morceau corrigé, qui remplacera exactement l'original.",
-    '',
-    'Règles impératives :',
-    "- Modifie le moins possible : garde les noms, les paramètres, les textes affichés et le comportement. Le reste de l'outil",
-    "  n'est pas modifié et continue d'appeler ces fonctions : ne renomme rien, ne supprime aucune fonction.",
-    '- Chaque morceau renvoyé doit être du JavaScript complet et valide à lui seul (même nature que l\'original : une fonction',
-    '  reste une fonction du même nom, une instruction reste une instruction).',
-    "- Morceau marqué (HTML) : un élément de la page ; renvoie l'élément corrigé, ou une chaîne vide pour le retirer. Jamais de",
-    '  <script> dans un morceau HTML. Une bibliothèque chargée depuis Internet et absente de la liste disponible est retirée :',
-    "  si l'outil en dépend, signale-le dans « changes ».",
-    '- Interdits (contrôlés automatiquement) : eval, new Function, fetch, XMLHttpRequest, WebSocket, cookies, localStorage,',
-    '  sessionStorage, indexedDB, window.open, postMessage, changement de location (y compris mailto:), document.write,',
-    '  Object.defineProperty sur window, accès à window[...] ou à self/globalThis/top/parent, adresses Internet, iframe.',
-    "- Insertion de HTML construit à partir de données : utilise __forgeHtml(element, html) (fourni par la Forge, il assainit",
-    '  le HTML avec DOMPurify puis l\'insère) ou createElement + textContent. Jamais innerHTML = …',
-    "- Attributs onclick=… dans le HTML produit : écris data-forge-onclick=\"fonction(arguments simples)\" (relais fourni par",
-    '  la Forge) ou ajoute un addEventListener.',
-    '- Impression : pas de nouvelle fenêtre. Place le contenu à imprimer dans un élément de la page (créé au besoin) et',
-    "  imprime avec window.print(), en masquant le reste de la page par une règle @media print ajoutée via un élément <style>",
-    '  créé par document.createElement (textContent).',
-    '- E-mail : pas de mailto. Copie le texte dans le presse-papiers (navigator.clipboard.writeText) avec un message clair',
-    "  invitant à le coller dans la messagerie, ou propose le téléchargement d'un brouillon .eml s'il existe déjà dans l'outil.",
-    settingsDeclared || ctx.allowedCapabilities?.includes('settings')
-      ? "- Données conservées d'une utilisation à l'autre (localStorage) : remplace par forge.settings.get()/set() (asynchrones) et\n" +
-        '  indique "settings": true dans ta réponse. Si les données dépassent 64 Ko ou sont des fichiers, abandonne la conservation\n' +
-        "  et explique-le dans « changes ». Si forge est absent (outil hors de la Forge), l'outil doit continuer sans conservation."
-      : "- Données conservées dans le navigateur (localStorage) : supprime la conservation ; l'outil repart de zéro à chaque ouverture.",
-    ctx.allowedCapabilities?.includes('dialogs')
-      ? "- Fenêtres du navigateur : alert('…') → forge.notify('…') ; confirm('…') → await forge.confirm('…') (résultat true/false,\n" +
-        '  la fonction devient async : garde son nom et vérifie que ses appels attendent son résultat si elle en renvoie un) ;\n' +
-        '  prompt() → un champ de saisie dans la page. Indique alors "dialogs": true dans ta réponse.'
-      : "- Fenêtres du navigateur (alert, confirm, prompt) : remplace-les par un message ou un champ dans la page.",
-    `- Bibliothèques disponibles : ${libraries || 'aucune'}. Pour en utiliser une, indique son nom dans "dependencies".`,
-    '',
-    capabilitiesDoc(ctx),
-    '',
-    'Réponds UNIQUEMENT avec un objet JSON :',
-    '{"fragments": [{"id": "M1", "code": "…morceau corrigé…"}], "settings": false, "dialogs": false, "dependencies": [],',
-    ' "changes": ["phrase simple, pour un utilisateur non technicien, décrivant ce qui change pour lui"]}',
-    'Renvoie tous les morceaux reçus. « changes » : une phrase par changement visible (ex. « Le bouton Imprimer ouvre',
-    "désormais l'impression directement, sans nouvelle fenêtre. »), sans jargon.",
-  ]
-    .filter((l) => l !== undefined)
-    .join('\n');
-  const user = [
-    `Outil : ${ctx.plan.toolName}. ${ctx.plan.summary}`,
-    '',
-    ...fragments.flatMap((fr) => [`### Morceau ${fr.id}${fr.html ? ' (HTML)' : ''}`, 'Problèmes :', ...fr.problems.map((p) => `- ${p}`), '<code>', fr.code, '</code>', '']),
-  ].join('\n');
+  const system = renderPrompt('import.correction', 'system', {
+    reglages: settingsDeclared || Boolean(ctx.allowedCapabilities?.includes('settings')),
+    messages: Boolean(ctx.allowedCapabilities?.includes('dialogs')),
+    bibliotheques: libraries,
+    capacites: capabilitiesDoc(ctx),
+  });
+  const user = renderPrompt('import.correction', 'user', {
+    outil: ctx.plan.toolName,
+    resume: ctx.plan.summary,
+    morceaux: fragments
+      .map((fr) => renderPrompt('import.correction', 'morceau', { id: fr.id, html: Boolean(fr.html), problemes: fr.problems.map((p) => `- ${p}`).join('\n'), code: fr.code }))
+      .join('\n\n'),
+  });
   return { purpose: 'repair_fragment', system, messages: [{ role: 'user', content: user }], json: true, temperature: 0.1 };
 }
 

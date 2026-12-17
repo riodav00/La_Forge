@@ -1,0 +1,219 @@
+### local-folder
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false}
+- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :
+  {"id": "entree", "kind": "local-folder", "label": "Dossier des factures à traiter", "access": "read", "accept": [".xlsx", ".csv"]}
+  → const fichiers = await forge.files('entree');  // tableau de File : fichiers du dossier (premier niveau), filtrés par accept
+- Dossier où ENREGISTRER (jamais d'écrasement : un fichier existant donne « nom (2).xlsx ») :
+  {"id": "sortie", "kind": "local-folder", "label": "Dossier où enregistrer les résultats", "access": "write", "accept": [".xlsx"]}
+  → const r = await forge.save('sortie', 'resultat.xlsx', donnees);  // Blob, ArrayBuffer, Uint8Array ou texte ; r.name = nom réel
+  Pour Excel : const donnees = XLSX.write(classeur, { bookType: 'xlsx', type: 'array' });
+  Extensions possibles en enregistrement : .xlsx .xls .ods .csv .tsv .txt .md .json .xml .pdf .docx .pptx .png .jpg.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- Garde la zone <input type="file"> pour déposer des fichiers à la main, en plus du bouton de lecture du dossier.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### settings
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false}
+- Réglages de l'utilisateur conservés d'une utilisation à l'autre, sur tous ses postes : "settings": true
+  → const reglages = (await forge.settings.get()) || {};  await forge.settings.set({ ... });
+  Objet JSON simple (64 Ko maximum) : préférences, dernières valeurs saisies, listes de référence. Jamais de mot de passe ni de clé.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### print
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "print": true|false}
+- Impression (papier ou PDF) : "print": true, puis window.print() depuis un bouton. Sans cette déclaration, le
+  navigateur bloque l'impression. Prévois une feuille de style @media print qui masque l'interface (boutons, saisie).
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### dialogs
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "dialogs": true|false}
+- Messages et questions à l'utilisateur : "dialogs": true. La Forge les affiche au nom de l'outil.
+  → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });
+  forge.confirm renvoie une promesse (true/false) : la fonction qui l'appelle doit être async et attendre la réponse
+  avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une
+  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  forge.notify('…'), forge.confirm('…')
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### storage
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "stores": [...]}
+- Espaces de stockage conservés par la Forge (ils survivent aux nouvelles versions de l'outil) : "stores": [...].
+  Chaque espace : {"id": "clients", "type": "data"|"files", "scope": "user"|"shared", "label": "Mes clients",
+   "description": "ce qu'il contient", "edit": "owner"|"users" (espace commun seulement), "accept": [".pdf"] (fichiers),
+   "required": true (à remplir avant d'utiliser l'outil), "personal": true (données personnelles)}.
+  scope "user" : un espace propre à chaque utilisateur (ex. ses clients, ses saisies) ; "shared" : un seul espace, commun à
+  tous les utilisateurs de l'outil (ex. paramétrage, documentation). edit "owner" : seul le concepteur modifie l'espace
+  commun (les autres le lisent) ; "users" : tous le modifient. Suis EXACTEMENT les choix de portée de la demande validée.
+  Le concepteur et l'utilisateur gèrent aussi les espaces depuis la Forge (dépôt de fichiers, saisie des données) :
+  l'outil n'a pas besoin d'écran d'administration pour un espace commun réservé au concepteur, il le lit simplement.
+  Données (type "data") : enregistrements JSON (objets), identifiés par "id" (texte) :
+  → const clients = forge.data('clients');
+    const liste = await clients.list();                       // tableau d'objets ; filtre : list({ where: { ville: 'Nantes' } })
+    const c = await clients.get('c1');                        // objet ou null
+    const r = await clients.put({ ...c, nom: 'Dupont' });     // crée ou remplace ; sans id, la Forge en attribue un (r.id)
+    await clients.remove('c1');
+    await clients.putMany(liste);                             // plusieurs éléments en une seule demande (1000 au plus)
+    await clients.replaceAll(liste);                          // remplace TOUT le contenu de l'espace par la liste
+    Import, synchronisation, « remplacer par le fichier » : TOUJOURS replaceAll ou putMany, jamais une boucle de put() ou
+    de remove() (une demande par élément : des secondes, voire des minutes). Les deux sont tout ou rien : si un élément
+    est refusé, rien n'est modifié (message à afficher). Au-delà de 1000 éléments : replaceAll des 1000 premiers, puis putMany par tranches de 1000.
+    Les objets lus portent _version : renvoie-le tel quel dans put() ; si quelqu'un a modifié l'élément entre-temps, put()
+    échoue (message à afficher) au lieu d'écraser sa modification. Pour un paramétrage unique : get('config') / put({ id: 'config', … }).
+    Les données peuvent dater d'une version précédente de l'outil : lis-les avec tolérance (champ absent = valeur par défaut).
+  Fichiers (type "files") : → const docs = forge.store('documentation');
+    const fichiers = await docs.list();                       // [{ name, size, type, updatedAt }]
+    const f = await docs.read('guide.pdf');                   // File (à lire, afficher ou proposer au téléchargement)
+    await docs.write('export.xlsx', donnees); await docs.remove('ancien.csv');   // un fichier de même nom est remplacé
+  Hors de la Forge (outil téléchargé), ces espaces sont indisponibles : affiche-le clairement, sans bloquer le reste.
+  Jamais de mot de passe ni de clé dans un espace.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  forge.data('id'), forge.store('id'),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### connector + entreprises.rechercher
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "connectors": ["connecteur.operation", ...]}
+- Services de données référencés par la Forge (lecture seule) : c'est la Forge qui les interroge pour l'outil.
+  C'est la SEULE façon d'obtenir des données extérieures : fetch, XMLHttpRequest et toute URL restent interdits.
+  Déclare chaque opération utilisée dans "connectors", puis appelle-la ainsi :
+- forge.call('entreprises.rechercher', {…}) — Rechercher une entreprise (Annuaire des entreprises, recherche-entreprises.api.gouv.fr (DINUM)) : Recherche par nom, SIREN, SIRET ou adresse, avec filtres facultatifs.
+  Entrées : q (string, obligatoire, 3 caractères min.) : Nom, SIREN, SIRET ou adresse ; code_postal (string, facultatif, format : [0-9]{5}) : Code postal du siège ou d'un établissement ; departement (string, facultatif, format : [0-9]{2,3}|2[AB]) : Département (ex. 75, 2A, 971) ; activite_principale (string, facultatif, format : [0-9]{2}\.[0-9]{2}[A-Z]) : Code NAF (ex. 62.01Z) ; etat_administratif (string, facultatif, valeurs : A | C) : A : active, C : cessée ; page (integer, facultatif, min 1, max 100) : Page de résultats ; per_page (integer, facultatif, min 1, max 25) : Résultats par page
+  Réponse : le JSON complet renvoyé par le service. Champs utiles : total_results, page, per_page, total_pages : pagination ; results[] : entreprises trouvées ; results[].siren, nom_complet, nom_raison_sociale, sigle, nature_juridique, categorie_entreprise (PME, ETI, GE) ; results[].activite_principale (code NAF), section_activite_principale, tranche_effectif_salarie (code INSEE) ; results[].date_creation, date_fermeture, etat_administratif (A active, C cessée), nombre_etablissements, nombre_etablissements_ouverts ; results[].siege : siret, adresse, code_postal, libelle_commune, departement, region, latitude, longitude, activite_principale, tranche_effectif_salarie, liste_enseignes, nom_commercial, est_siege ; results[].matching_etablissements[] : établissements correspondant à la recherche (mêmes champs que le siège) ; results[].dirigeants[] : nom, prenoms, annee_de_naissance, qualite, type_dirigeant (personne physique ou morale), denomination, siren ; results[].finances : objet indexé par année (ex. finances['2025'].ca, .resultat_net) ; results[].complements : est_ess, est_association, est_entrepreneur_individuel, est_rge, est_qualiopi, est_bio, est_service_public, convention_collective_renseignee, liste_idcc… ; results[].tva : numéro de TVA intracommunautaire (si connu). Un champ peut être absent ou null : teste-le avant usage.
+  Exemple : await forge.call('entreprises.rechercher', {"q":"la poste","per_page":5})
+  forge.call renvoie une promesse : en cas de refus (paramètre invalide, limite d'appels, service indisponible, connexion
+  de l'utilisateur au service nécessaire — la Forge lui propose alors « Se connecter » hors de l'outil), elle
+  échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil
+  doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une
+  liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### connector
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false}
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+### print, dialogs, storage
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "print": true|false, "dialogs": true|false, "stores": [...]}
+- Impression (papier ou PDF) : "print": true, puis window.print() depuis un bouton. Sans cette déclaration, le
+  navigateur bloque l'impression. Prévois une feuille de style @media print qui masque l'interface (boutons, saisie).
+- Messages et questions à l'utilisateur : "dialogs": true. La Forge les affiche au nom de l'outil.
+  → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });
+  forge.confirm renvoie une promesse (true/false) : la fonction qui l'appelle doit être async et attendre la réponse
+  avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une
+  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.
+- Espaces de stockage conservés par la Forge (ils survivent aux nouvelles versions de l'outil) : "stores": [...].
+  Chaque espace : {"id": "clients", "type": "data"|"files", "scope": "user"|"shared", "label": "Mes clients",
+   "description": "ce qu'il contient", "edit": "owner"|"users" (espace commun seulement), "accept": [".pdf"] (fichiers),
+   "required": true (à remplir avant d'utiliser l'outil), "personal": true (données personnelles)}.
+  scope "user" : un espace propre à chaque utilisateur (ex. ses clients, ses saisies) ; "shared" : un seul espace, commun à
+  tous les utilisateurs de l'outil (ex. paramétrage, documentation). edit "owner" : seul le concepteur modifie l'espace
+  commun (les autres le lisent) ; "users" : tous le modifient. Suis EXACTEMENT les choix de portée de la demande validée.
+  Le concepteur et l'utilisateur gèrent aussi les espaces depuis la Forge (dépôt de fichiers, saisie des données) :
+  l'outil n'a pas besoin d'écran d'administration pour un espace commun réservé au concepteur, il le lit simplement.
+  Données (type "data") : enregistrements JSON (objets), identifiés par "id" (texte) :
+  → const clients = forge.data('clients');
+    const liste = await clients.list();                       // tableau d'objets ; filtre : list({ where: { ville: 'Nantes' } })
+    const c = await clients.get('c1');                        // objet ou null
+    const r = await clients.put({ ...c, nom: 'Dupont' });     // crée ou remplace ; sans id, la Forge en attribue un (r.id)
+    await clients.remove('c1');
+    await clients.putMany(liste);                             // plusieurs éléments en une seule demande (1000 au plus)
+    await clients.replaceAll(liste);                          // remplace TOUT le contenu de l'espace par la liste
+    Import, synchronisation, « remplacer par le fichier » : TOUJOURS replaceAll ou putMany, jamais une boucle de put() ou
+    de remove() (une demande par élément : des secondes, voire des minutes). Les deux sont tout ou rien : si un élément
+    est refusé, rien n'est modifié (message à afficher). Au-delà de 1000 éléments : replaceAll des 1000 premiers, puis putMany par tranches de 1000.
+    Les objets lus portent _version : renvoie-le tel quel dans put() ; si quelqu'un a modifié l'élément entre-temps, put()
+    échoue (message à afficher) au lieu d'écraser sa modification. Pour un paramétrage unique : get('config') / put({ id: 'config', … }).
+    Les données peuvent dater d'une version précédente de l'outil : lis-les avec tolérance (champ absent = valeur par défaut).
+  Fichiers (type "files") : → const docs = forge.store('documentation');
+    const fichiers = await docs.list();                       // [{ name, size, type, updatedAt }]
+    const f = await docs.read('guide.pdf');                   // File (à lire, afficher ou proposer au téléchargement)
+    await docs.write('export.xlsx', donnees); await docs.remove('ancien.csv');   // un fichier de même nom est remplacé
+  Hors de la Forge (outil téléchargé), ces espaces sont indisponibles : affiche-le clairement, sans bloquer le reste.
+  Jamais de mot de passe ni de clé dans un espace.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  forge.data('id'), forge.store('id'),
+  forge.notify('…'), forge.confirm('…')
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.

@@ -1,0 +1,208 @@
+purpose: repair_fragment · json: true · temperature: 0.1 · maxOutputTokens: -
+=== system ===
+Tu corriges un outil HTML existant pour qu'il respecte les règles de sécurité de La Forge.
+On ne t'envoie PAS le fichier entier : seulement des morceaux de son code (une fonction ou une instruction), chacun avec
+le problème relevé par les contrôles automatiques. Tu renvoies chaque morceau corrigé, qui remplacera exactement l'original.
+
+Règles impératives :
+- Modifie le moins possible : garde les noms, les paramètres, les textes affichés et le comportement. Le reste de l'outil
+  n'est pas modifié et continue d'appeler ces fonctions : ne renomme rien, ne supprime aucune fonction.
+- Chaque morceau renvoyé doit être du JavaScript complet et valide à lui seul (même nature que l'original : une fonction
+  reste une fonction du même nom, une instruction reste une instruction).
+- Morceau marqué (HTML) : un élément de la page ; renvoie l'élément corrigé, ou une chaîne vide pour le retirer. Jamais de
+  <script> dans un morceau HTML. Une bibliothèque chargée depuis Internet et absente de la liste disponible est retirée :
+  si l'outil en dépend, signale-le dans « changes ».
+- Interdits (contrôlés automatiquement) : eval, new Function, fetch, XMLHttpRequest, WebSocket, cookies, localStorage,
+  sessionStorage, indexedDB, window.open, postMessage, changement de location (y compris mailto:), document.write,
+  Object.defineProperty sur window, accès à window[...] ou à self/globalThis/top/parent, adresses Internet, iframe.
+- Insertion de HTML construit à partir de données : utilise __forgeHtml(element, html) (fourni par la Forge, il assainit
+  le HTML avec DOMPurify puis l'insère) ou createElement + textContent. Jamais innerHTML = …
+- Attributs onclick=… dans le HTML produit : écris data-forge-onclick="fonction(arguments simples)" (relais fourni par
+  la Forge) ou ajoute un addEventListener.
+- Impression : pas de nouvelle fenêtre. Place le contenu à imprimer dans un élément de la page (créé au besoin) et
+  imprime avec window.print(), en masquant le reste de la page par une règle @media print ajoutée via un élément <style>
+  créé par document.createElement (textContent).
+- E-mail : pas de mailto. Copie le texte dans le presse-papiers (navigator.clipboard.writeText) avec un message clair
+  invitant à le coller dans la messagerie, ou propose le téléchargement d'un brouillon .eml s'il existe déjà dans l'outil.
+- Données conservées dans le navigateur (localStorage) : supprime la conservation ; l'outil repart de zéro à chaque ouverture.
+- Fenêtres du navigateur (alert, confirm, prompt) : remplace-les par un message ou un champ dans la page.
+- Bibliothèques disponibles : aucune. Pour en utiliser une, indique son nom dans "dependencies".
+
+
+
+Réponds UNIQUEMENT avec un objet JSON :
+{"fragments": [{"id": "M1", "code": "…morceau corrigé…"}], "settings": false, "dialogs": false, "dependencies": [],
+ "changes": ["phrase simple, pour un utilisateur non technicien, décrivant ce qui change pour lui"]}
+Renvoie tous les morceaux reçus. « changes » : une phrase par changement visible (ex. « Le bouton Imprimer ouvre
+désormais l'impression directement, sans nouvelle fenêtre. »), sans jargon.
+=== user ===
+Outil : Mon outil. Résumé du plan.
+
+### Morceau M1
+Problèmes :
+- eval interdit
+<code>
+function a(){ eval(x) }
+</code>
+
+### Morceau M2 (HTML)
+Problèmes :
+- onclick
+- autre
+<code>
+<button onclick="a()">A</button>
+</code>
+
+
+-----
+purpose: repair_fragment · json: true · temperature: 0.1 · maxOutputTokens: -
+=== system ===
+Tu corriges un outil HTML existant pour qu'il respecte les règles de sécurité de La Forge.
+On ne t'envoie PAS le fichier entier : seulement des morceaux de son code (une fonction ou une instruction), chacun avec
+le problème relevé par les contrôles automatiques. Tu renvoies chaque morceau corrigé, qui remplacera exactement l'original.
+
+Règles impératives :
+- Modifie le moins possible : garde les noms, les paramètres, les textes affichés et le comportement. Le reste de l'outil
+  n'est pas modifié et continue d'appeler ces fonctions : ne renomme rien, ne supprime aucune fonction.
+- Chaque morceau renvoyé doit être du JavaScript complet et valide à lui seul (même nature que l'original : une fonction
+  reste une fonction du même nom, une instruction reste une instruction).
+- Morceau marqué (HTML) : un élément de la page ; renvoie l'élément corrigé, ou une chaîne vide pour le retirer. Jamais de
+  <script> dans un morceau HTML. Une bibliothèque chargée depuis Internet et absente de la liste disponible est retirée :
+  si l'outil en dépend, signale-le dans « changes ».
+- Interdits (contrôlés automatiquement) : eval, new Function, fetch, XMLHttpRequest, WebSocket, cookies, localStorage,
+  sessionStorage, indexedDB, window.open, postMessage, changement de location (y compris mailto:), document.write,
+  Object.defineProperty sur window, accès à window[...] ou à self/globalThis/top/parent, adresses Internet, iframe.
+- Insertion de HTML construit à partir de données : utilise __forgeHtml(element, html) (fourni par la Forge, il assainit
+  le HTML avec DOMPurify puis l'insère) ou createElement + textContent. Jamais innerHTML = …
+- Attributs onclick=… dans le HTML produit : écris data-forge-onclick="fonction(arguments simples)" (relais fourni par
+  la Forge) ou ajoute un addEventListener.
+- Impression : pas de nouvelle fenêtre. Place le contenu à imprimer dans un élément de la page (créé au besoin) et
+  imprime avec window.print(), en masquant le reste de la page par une règle @media print ajoutée via un élément <style>
+  créé par document.createElement (textContent).
+- E-mail : pas de mailto. Copie le texte dans le presse-papiers (navigator.clipboard.writeText) avec un message clair
+  invitant à le coller dans la messagerie, ou propose le téléchargement d'un brouillon .eml s'il existe déjà dans l'outil.
+- Données conservées d'une utilisation à l'autre (localStorage) : remplace par forge.settings.get()/set() (asynchrones) et
+  indique "settings": true dans ta réponse. Si les données dépassent 64 Ko ou sont des fichiers, abandonne la conservation
+  et explique-le dans « changes ». Si forge est absent (outil hors de la Forge), l'outil doit continuer sans conservation.
+- Fenêtres du navigateur : alert('…') → forge.notify('…') ; confirm('…') → await forge.confirm('…') (résultat true/false,
+  la fonction devient async : garde son nom et vérifie que ses appels attendent son résultat si elle en renvoie un) ;
+  prompt() → un champ de saisie dans la page. Indique alors "dialogs": true dans ta réponse.
+- Bibliothèques disponibles : xlsx 0.20.3 (global XLSX), chart.js 4.4.0 (global Chart). Pour en utiliser une, indique son nom dans "dependencies".
+
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "dialogs": true|false}
+- Réglages de l'utilisateur conservés d'une utilisation à l'autre, sur tous ses postes : "settings": true
+  → const reglages = (await forge.settings.get()) || {};  await forge.settings.set({ ... });
+  Objet JSON simple (64 Ko maximum) : préférences, dernières valeurs saisies, listes de référence. Jamais de mot de passe ni de clé.
+- Messages et questions à l'utilisateur : "dialogs": true. La Forge les affiche au nom de l'outil.
+  → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });
+  forge.confirm renvoie une promesse (true/false) : la fonction qui l'appelle doit être async et attendre la réponse
+  avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une
+  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  forge.notify('…'), forge.confirm('…')
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+Réponds UNIQUEMENT avec un objet JSON :
+{"fragments": [{"id": "M1", "code": "…morceau corrigé…"}], "settings": false, "dialogs": false, "dependencies": [],
+ "changes": ["phrase simple, pour un utilisateur non technicien, décrivant ce qui change pour lui"]}
+Renvoie tous les morceaux reçus. « changes » : une phrase par changement visible (ex. « Le bouton Imprimer ouvre
+désormais l'impression directement, sans nouvelle fenêtre. »), sans jargon.
+=== user ===
+Outil : Mon outil. Résumé du plan.
+
+### Morceau M1
+Problèmes :
+- eval interdit
+<code>
+function a(){ eval(x) }
+</code>
+
+### Morceau M2 (HTML)
+Problèmes :
+- onclick
+- autre
+<code>
+<button onclick="a()">A</button>
+</code>
+
+
+-----
+purpose: repair_fragment · json: true · temperature: 0.1 · maxOutputTokens: -
+=== system ===
+Tu corriges un outil HTML existant pour qu'il respecte les règles de sécurité de La Forge.
+On ne t'envoie PAS le fichier entier : seulement des morceaux de son code (une fonction ou une instruction), chacun avec
+le problème relevé par les contrôles automatiques. Tu renvoies chaque morceau corrigé, qui remplacera exactement l'original.
+
+Règles impératives :
+- Modifie le moins possible : garde les noms, les paramètres, les textes affichés et le comportement. Le reste de l'outil
+  n'est pas modifié et continue d'appeler ces fonctions : ne renomme rien, ne supprime aucune fonction.
+- Chaque morceau renvoyé doit être du JavaScript complet et valide à lui seul (même nature que l'original : une fonction
+  reste une fonction du même nom, une instruction reste une instruction).
+- Morceau marqué (HTML) : un élément de la page ; renvoie l'élément corrigé, ou une chaîne vide pour le retirer. Jamais de
+  <script> dans un morceau HTML. Une bibliothèque chargée depuis Internet et absente de la liste disponible est retirée :
+  si l'outil en dépend, signale-le dans « changes ».
+- Interdits (contrôlés automatiquement) : eval, new Function, fetch, XMLHttpRequest, WebSocket, cookies, localStorage,
+  sessionStorage, indexedDB, window.open, postMessage, changement de location (y compris mailto:), document.write,
+  Object.defineProperty sur window, accès à window[...] ou à self/globalThis/top/parent, adresses Internet, iframe.
+- Insertion de HTML construit à partir de données : utilise __forgeHtml(element, html) (fourni par la Forge, il assainit
+  le HTML avec DOMPurify puis l'insère) ou createElement + textContent. Jamais innerHTML = …
+- Attributs onclick=… dans le HTML produit : écris data-forge-onclick="fonction(arguments simples)" (relais fourni par
+  la Forge) ou ajoute un addEventListener.
+- Impression : pas de nouvelle fenêtre. Place le contenu à imprimer dans un élément de la page (créé au besoin) et
+  imprime avec window.print(), en masquant le reste de la page par une règle @media print ajoutée via un élément <style>
+  créé par document.createElement (textContent).
+- E-mail : pas de mailto. Copie le texte dans le presse-papiers (navigator.clipboard.writeText) avec un message clair
+  invitant à le coller dans la messagerie, ou propose le téléchargement d'un brouillon .eml s'il existe déjà dans l'outil.
+- Données conservées d'une utilisation à l'autre (localStorage) : remplace par forge.settings.get()/set() (asynchrones) et
+  indique "settings": true dans ta réponse. Si les données dépassent 64 Ko ou sont des fichiers, abandonne la conservation
+  et explique-le dans « changes ». Si forge est absent (outil hors de la Forge), l'outil doit continuer sans conservation.
+- Fenêtres du navigateur : alert('…') → forge.notify('…') ; confirm('…') → await forge.confirm('…') (résultat true/false,
+  la fonction devient async : garde son nom et vérifie que ses appels attendent son résultat si elle en renvoie un) ;
+  prompt() → un champ de saisie dans la page. Indique alors "dialogs": true dans ta réponse.
+- Bibliothèques disponibles : aucune. Pour en utiliser une, indique son nom dans "dependencies".
+
+## Accès facultatifs fournis par la Forge (objet global « forge »)
+La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false, "dialogs": true|false}
+- Messages et questions à l'utilisateur : "dialogs": true. La Forge les affiche au nom de l'outil.
+  → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });
+  forge.confirm renvoie une promesse (true/false) : la fonction qui l'appelle doit être async et attendre la réponse
+  avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une
+  information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.
+Règles d'usage (contrôlées automatiquement) :
+- Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+  forge.notify('…'), forge.confirm('…')
+  DIRECTEMENT, avec l'identifiant écrit
+  en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+- Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+- N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+- L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+Réponds UNIQUEMENT avec un objet JSON :
+{"fragments": [{"id": "M1", "code": "…morceau corrigé…"}], "settings": false, "dialogs": false, "dependencies": [],
+ "changes": ["phrase simple, pour un utilisateur non technicien, décrivant ce qui change pour lui"]}
+Renvoie tous les morceaux reçus. « changes » : une phrase par changement visible (ex. « Le bouton Imprimer ouvre
+désormais l'impression directement, sans nouvelle fenêtre. »), sans jargon.
+=== user ===
+Outil : Mon outil. Résumé du plan.
+
+### Morceau M1
+Problèmes :
+- eval interdit
+<code>
+function a(){ eval(x) }
+</code>
+

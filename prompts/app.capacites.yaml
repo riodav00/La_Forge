@@ -1,0 +1,111 @@
+# Documentation du SDK « forge » donnée à l'IA, limitée aux capacités ouvertes (skill et plateforme).
+# Syntaxe : voir LISEZMOI.md. Les appels décrits ici sont contrôlés par le code (checks/) : ne changez pas les noms des
+# fonctions ou des champs du manifeste sans changer le code.
+id: app.capacites
+title: Accès fournis par la Forge (SDK)
+description: >-
+  Explique à l'IA qui fabrique ou corrige une application comment utiliser les accès que la Forge lui ouvre : dossiers
+  choisis par l'utilisateur, réglages conservés, impression, messages, espaces de stockage, services de données
+  (connecteurs), et les règles d'usage contrôlées automatiquement. Seules les capacités ouvertes sont décrites.
+usedBy: modules/web-app/prompt.ts (capabilitiesDoc), core/connectors.ts (operationPromptDoc) ; repris par la fabrication et la correction des applications importées
+variables:
+  dossiers: vrai si l'accès aux dossiers choisis par l'utilisateur est ouvert
+  reglages: vrai si les réglages conservés sont ouverts
+  impression: vrai si l'impression est ouverte
+  messages: vrai si les messages et questions de la Forge (forge.notify, forge.confirm) sont ouverts
+  stockage: vrai si les espaces de stockage sont ouverts
+  avec_operations: vrai si des opérations de connecteurs sont ouvertes à l'outil
+  operations: description de chaque opération ouverte (texte « operation » ci-dessous), une par bloc
+  ref: identifiant de l'opération, « connecteur.operation »
+  libelle: libellé de l'opération
+  connecteur: nom du connecteur
+  fournisseur: fournisseur du service ; vide si inconnu
+  description: description de l'opération ; vide si aucune
+  entrees: entrées de l'opération, décrites par le code, séparées par « ; » ; vide si aucune
+  reponse_filtree: vrai si la Forge ne transmet que certains champs de la réponse
+  champs_transmis: champs transmis (réponse filtrée), séparés par des virgules
+  champs_utiles: champs utiles de la réponse complète, séparés par « ; » ; vide si non décrits
+  exemple: exemple d'entrées en JSON ; vide si aucun
+  interdit_dossier: vrai si l'opération ne peut pas servir dans un outil qui lit un dossier
+texts:
+  doc: |-
+    ## Accès facultatifs fournis par la Forge (objet global « forge »)
+    La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
+    la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
+    Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
+    Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false{{#if avec_operations}}, "connectors": ["connecteur.operation", ...]{{/if}}{{#if impression}}, "print": true|false{{/if}}{{#if messages}}, "dialogs": true|false{{/if}}{{#if stockage}}, "stores": [...]{{/if}}}
+    {{#if dossiers}}- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :
+      {"id": "entree", "kind": "local-folder", "label": "Dossier des factures à traiter", "access": "read", "accept": [".xlsx", ".csv"]}
+      → const fichiers = await forge.files('entree');  // tableau de File : fichiers du dossier (premier niveau), filtrés par accept
+    - Dossier où ENREGISTRER (jamais d'écrasement : un fichier existant donne « nom (2).xlsx ») :
+      {"id": "sortie", "kind": "local-folder", "label": "Dossier où enregistrer les résultats", "access": "write", "accept": [".xlsx"]}
+      → const r = await forge.save('sortie', 'resultat.xlsx', donnees);  // Blob, ArrayBuffer, Uint8Array ou texte ; r.name = nom réel
+      Pour Excel : const donnees = XLSX.write(classeur, { bookType: 'xlsx', type: 'array' });
+      Extensions possibles en enregistrement : .xlsx .xls .ods .csv .tsv .txt .md .json .xml .pdf .docx .pptx .png .jpg.
+    {{/if}}{{#if reglages}}- Réglages de l'utilisateur conservés d'une utilisation à l'autre, sur tous ses postes : "settings": true
+      → const reglages = (await forge.settings.get()) || {};  await forge.settings.set({ ... });
+      Objet JSON simple (64 Ko maximum) : préférences, dernières valeurs saisies, listes de référence. Jamais de mot de passe ni de clé.
+    {{/if}}{{#if impression}}- Impression (papier ou PDF) : "print": true, puis window.print() depuis un bouton. Sans cette déclaration, le
+      navigateur bloque l'impression. Prévois une feuille de style @media print qui masque l'interface (boutons, saisie).
+    {{/if}}{{#if messages}}- Messages et questions à l'utilisateur : "dialogs": true. La Forge les affiche au nom de l'outil.
+      → await forge.notify('Fichier enregistré.');   const ok = await forge.confirm('Remplacer le diagnostic en cours ?', { ok: 'Remplacer', cancel: 'Garder' });
+      forge.confirm renvoie une promesse (true/false) : la fonction qui l'appelle doit être async et attendre la réponse
+      avant de continuer. Texte simple, sans HTML. N'utilise jamais alert(), confirm() ni prompt() (bloqués) : pour une
+      information non bloquante, préfère un message dans la page ; pour une saisie, un champ de la page.
+    {{/if}}{{#if stockage}}- Espaces de stockage conservés par la Forge (ils survivent aux nouvelles versions de l'outil) : "stores": [...].
+      Chaque espace : {"id": "clients", "type": "data"|"files", "scope": "user"|"shared", "label": "Mes clients",
+       "description": "ce qu'il contient", "edit": "owner"|"users" (espace commun seulement), "accept": [".pdf"] (fichiers),
+       "required": true (à remplir avant d'utiliser l'outil), "personal": true (données personnelles)}.
+      scope "user" : un espace propre à chaque utilisateur (ex. ses clients, ses saisies) ; "shared" : un seul espace, commun à
+      tous les utilisateurs de l'outil (ex. paramétrage, documentation). edit "owner" : seul le concepteur modifie l'espace
+      commun (les autres le lisent) ; "users" : tous le modifient. Suis EXACTEMENT les choix de portée de la demande validée.
+      Le concepteur et l'utilisateur gèrent aussi les espaces depuis la Forge (dépôt de fichiers, saisie des données) :
+      l'outil n'a pas besoin d'écran d'administration pour un espace commun réservé au concepteur, il le lit simplement.
+      Données (type "data") : enregistrements JSON (objets), identifiés par "id" (texte) :
+      → const clients = forge.data('clients');
+        const liste = await clients.list();                       // tableau d'objets ; filtre : list({ where: { ville: 'Nantes' } })
+        const c = await clients.get('c1');                        // objet ou null
+        const r = await clients.put({ ...c, nom: 'Dupont' });     // crée ou remplace ; sans id, la Forge en attribue un (r.id)
+        await clients.remove('c1');
+        await clients.putMany(liste);                             // plusieurs éléments en une seule demande (1000 au plus)
+        await clients.replaceAll(liste);                          // remplace TOUT le contenu de l'espace par la liste
+        Import, synchronisation, « remplacer par le fichier » : TOUJOURS replaceAll ou putMany, jamais une boucle de put() ou
+        de remove() (une demande par élément : des secondes, voire des minutes). Les deux sont tout ou rien : si un élément
+        est refusé, rien n'est modifié (message à afficher). Au-delà de 1000 éléments : replaceAll des 1000 premiers, puis putMany par tranches de 1000.
+        Les objets lus portent _version : renvoie-le tel quel dans put() ; si quelqu'un a modifié l'élément entre-temps, put()
+        échoue (message à afficher) au lieu d'écraser sa modification. Pour un paramétrage unique : get('config') / put({ id: 'config', … }).
+        Les données peuvent dater d'une version précédente de l'outil : lis-les avec tolérance (champ absent = valeur par défaut).
+      Fichiers (type "files") : → const docs = forge.store('documentation');
+        const fichiers = await docs.list();                       // [{ name, size, type, updatedAt }]
+        const f = await docs.read('guide.pdf');                   // File (à lire, afficher ou proposer au téléchargement)
+        await docs.write('export.xlsx', donnees); await docs.remove('ancien.csv');   // un fichier de même nom est remplacé
+      Hors de la Forge (outil téléchargé), ces espaces sont indisponibles : affiche-le clairement, sans bloquer le reste.
+      Jamais de mot de passe ni de clé dans un espace.
+    {{/if}}{{#if avec_operations}}- Services de données référencés par la Forge (lecture seule) : c'est la Forge qui les interroge pour l'outil.
+      C'est la SEULE façon d'obtenir des données extérieures : fetch, XMLHttpRequest et toute URL restent interdits.
+      Déclare chaque opération utilisée dans "connectors", puis appelle-la ainsi :
+    {{operations}}
+      forge.call renvoie une promesse : en cas de refus (paramètre invalide, limite d'appels, service indisponible, connexion
+      de l'utilisateur au service nécessaire — la Forge lui propose alors « Se connecter » hors de l'outil), elle
+      échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil
+      doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une
+      liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.
+    {{/if}}Règles d'usage (contrôlées automatiquement) :
+    - Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
+    {{#if stockage}}  forge.data('id'), forge.store('id'),
+    {{/if}}{{#if messages}}  forge.notify('…'), forge.confirm('…')
+    {{/if}}  DIRECTEMENT, avec l'identifiant écrit
+      en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
+    - Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.
+    - N'écris jamais de chemin de dossier : c'est l'utilisateur qui choisit. Indique simplement le libellé de l'emplacement.
+    - L'outil doit aussi fonctionner sans la Forge : le SDK se replie alors sur le choix de fichiers et le téléchargement.
+    {{#if dossiers}}- Garde la zone <input type="file"> pour déposer des fichiers à la main, en plus du bouton de lecture du dossier.
+    {{/if}}- window.__forge.run(files) reste un traitement pur : il ne doit pas utiliser forge.
+
+  # Une opération de connecteur ouverte à l'outil (insérée dans « doc », variable « operations »).
+  operation: |-
+    - forge.call('{{ref}}', {…}) — {{libelle}} ({{connecteur}}{{#if fournisseur}}, {{fournisseur}}{{/if}}){{#if description}} : {{description}}{{/if}}
+      Entrées : {{#if entrees}}{{entrees}}{{else}}aucune{{/if}}
+    {{#if reponse_filtree}}  Réponse (seuls ces champs sont transmis, valeurs éventuellement nulles) : {{champs_transmis}}{{else}}  Réponse : le JSON complet renvoyé par le service{{#if champs_utiles}}. Champs utiles : {{champs_utiles}}{{/if}}. Un champ peut être absent ou null : teste-le avant usage.{{/if}}{{#if exemple}}
+      Exemple : await forge.call('{{ref}}', {{exemple}}){{/if}}{{#if interdit_dossier}}
+      Interdit dans un outil qui lit un dossier (déclaration refusée).{{/if}}

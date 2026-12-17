@@ -16,6 +16,7 @@
 ```
 config/            app.yaml, llm.yaml, policies.yaml, dependencies.yaml   (valeurs par défaut versionnées)
 skills/<id>/       skill.yaml + examples/                                    (skills initiaux)
+prompts/           un fichier YAML par prompt envoyé à l'IA, contrôlés au démarrage — prompts/LISEZMOI.md
 modules/<id>/      index.ts exportant un GeneratorModule                     (plugins, découverts automatiquement)
 server/src/connectors/oauth.ts  OAuth 2.0 des connecteurs (Client Credentials, Authorization Code + PKCE) — docs/CONNECTEURS.md
 modules/package.json  "type": "module" : sous tsx, les modules partagent ainsi la même instance des fichiers serveur (classes d'erreur, états)
@@ -25,7 +26,7 @@ server/src/
   core/            configuration, base, auth, audit, moteur de politiques, skills, liste blanche, documents versionnés
   llm/             passerelle abstraite (gateway) + fournisseurs gemini, openai-compatible, mock
   modules/         contrat GeneratorModule + registre
-  pipeline/        orchestrateur, profilage local des fichiers, prompts du noyau
+  pipeline/        orchestrateur, profilage local des fichiers, demandes à l'IA du noyau (textes : prompts/)
   checks/          analyse statique AST, dépendances, CSP, contrôles de skill, test headless, cohérence
   packaging/       embarquement des bibliothèques + CSP à empreintes
   catalog/         droits d'accès, rescan / quarantaine

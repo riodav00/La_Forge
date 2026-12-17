@@ -17,6 +17,7 @@ import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { allowedCapabilities, platformCapabilities, type Capabilities } from './capabilities.ts';
+import { renderPrompt } from './promptTemplates.ts';
 import { CONFIG_DIR } from './paths.ts';
 import { latestConfig } from './configStore.ts';
 import { all, one, run, tx as transaction } from './db.ts';
@@ -624,17 +625,22 @@ export function operationPromptDoc(ref: string, doc: ConnectorsDoc = currentConn
   const found = findOperation(ref, doc);
   if (!found) return '';
   const { connector: c, operation: o } = found;
-  return [
-    `- forge.call('${ref}', {…}) — ${o.label} (${c.name}${c.provider ? `, ${c.provider}` : ''})${o.description ? ` : ${o.description}` : ''}`,
-    `  Entrées : ${Object.entries(o.input).map(([n, f]) => fieldDoc(n, f)).join(' ; ') || 'aucune'}`,
-    o.output.pick
-      ? `  Réponse (seuls ces champs sont transmis, valeurs éventuellement nulles) : ${o.output.pick.join(', ')}`
-      : `  Réponse : le JSON complet renvoyé par le service${o.output.fields?.length ? `. Champs utiles : ${o.output.fields.join(' ; ')}` : ''}. Un champ peut être absent ou null : teste-le avant usage.`,
-    o.example ? `  Exemple : await forge.call('${ref}', ${JSON.stringify(o.example)})` : '',
-    o.withFolderData ? '' : "  Interdit dans un outil qui lit un dossier (déclaration refusée).",
-  ]
-    .filter(Boolean)
-    .join('\n');
+  // Texte : prompts/app.capacites.yaml (« operation »).
+  return renderPrompt('app.capacites', 'operation', {
+    ref,
+    libelle: o.label,
+    connecteur: c.name,
+    fournisseur: c.provider ?? '',
+    description: o.description ?? '',
+    entrees: Object.entries(o.input)
+      .map(([n, f]) => fieldDoc(n, f))
+      .join(' ; '),
+    reponse_filtree: Boolean(o.output.pick),
+    champs_transmis: o.output.pick?.join(', ') ?? '',
+    champs_utiles: o.output.fields?.join(' ; ') ?? '',
+    exemple: o.example ? JSON.stringify(o.example) : '',
+    interdit_dossier: !o.withFolderData,
+  });
 }
 
 /** Adresse de retour OAuth 2.0 de la Forge, à enregistrer chez le fournisseur (identique pour tous les connecteurs). */

@@ -3,6 +3,7 @@ import { DashboardTab } from './DashboardTab.tsx';
 import { RulesTab } from './RulesTab.tsx';
 import { DependenciesTab } from './DependenciesTab.tsx';
 import { SkillsTab } from './SkillsTab.tsx';
+import { PromptsTab } from './PromptsTab.tsx';
 import { UsersTab } from './UsersTab.tsx';
 import { AuditTab } from './AuditTab.tsx';
 import { LlmTab } from './LlmTab.tsx';
@@ -16,6 +17,7 @@ export function AdminPage() {
     ['regles', 'Règles de contrôle et rescan'],
     ['dependances', 'Bibliothèques autorisées'],
     ['skills', 'Skills'],
+    ['prompts', 'Prompts'],
     ['acces', 'Accès des outils'],
     ['connecteurs', 'Connecteurs'],
     ['workflows', 'Workflows'],
@@ -39,6 +41,7 @@ export function AdminPage() {
         <Route path="regles" element={<RulesTab />} />
         <Route path="dependances" element={<DependenciesTab />} />
         <Route path="skills" element={<SkillsTab />} />
+        <Route path="prompts" element={<PromptsTab />} />
         <Route path="acces" element={<CapabilitiesTab />} />
         <Route path="connecteurs/*" element={<ConnectorsTab />} />
         <Route path="workflows" element={<WorkflowsAdminTab />} />

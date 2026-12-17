@@ -58,5 +58,8 @@ un fichier d'exemple, l'utilisateur le joint avec ses réponses (bouton « Joind
 questions ont la même présentation pour une application et un workflow (`QuestionsForm`, `web/src/chat.tsx`) : un choix
 se met en surbrillance, ou l'on répond avec ses mots. Les skills des workflows ont le même bloc.
 
+Un skill complète le cadre commun des prompts (dossier `prompts/`, voir `prompts/LISEZMOI.md`) : ce qui est propre à un
+type d'outil va dans le skill, ce qui vaut pour tous (règles de sécurité, formats de réponse) reste dans `prompts/`.
+
 Ajoutez ensuite une carte qui pointe vers ce skill dans le manifeste du module (`cards`), puis redémarrez.
 L'exemple doit passer tous les contrôles : `server/test/security.test.ts` le vérifie pour les skills livrés.

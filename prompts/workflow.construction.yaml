@@ -1,0 +1,52 @@
+# Construction du plan d'un workflow à partir du scénario validé. Syntaxe : voir LISEZMOI.md.
+# Le plan produit est vérifié par la Forge (workflows/verify.ts) ; les erreurs sont renvoyées à l'IA pour correction.
+id: workflow.construction
+title: Workflow — construction du plan
+description: >-
+  Après validation du scénario, l'IA écrit le plan JSON complet du workflow, selon la référence du plan et le
+  savoir-faire retenu (bonnes pratiques et exemples), en partant du workflow actuel pour une modification.
+usedBy: server/src/workflows/assistant.ts (buildPrompt, buildRequest)
+variables:
+  intro: présentation de l'assistant (prompt « workflow.commun », texte « intro »)
+  prudence: mise en garde sur les données (prompt « workflow.commun », texte « prudence »)
+  reference: référence du plan (prompt « workflow.commun », texte « reference »)
+  savoir_faire: savoir-faire retenu (prompt « workflow.commun », texte « guide ») ; vide si aucun
+  contexte: contexte de la demande (prompt « workflow.commun », texte « contexte »)
+  demandes: demandes de l'agent depuis la dernière version construite, une ligne « - … » par demande ; vide si aucune
+  nom: nom du scénario
+  resume: résumé du scénario
+  deroule: étapes du scénario, une ligne numérotée par étape ; vide si aucune
+  changements: changements annoncés, une ligne « - … » par changement ; vide si aucun
+  hypotheses: hypothèses du scénario, une ligne « - … » par hypothèse ; vide si aucune
+texts:
+  system: |-
+    {{intro}}
+    L'agent a validé un scénario. Tu écris le plan qui le réalise fidèlement.
+    Tu réponds UNIQUEMENT par un objet JSON compact (sans retours à la ligne ni espaces superflus), sans texte autour : {"plan": { …plan complet… }}
+
+    # Règles
+    - Le plan est COMPLET (pas un extrait) et suit exactement la référence ci-dessous ; la Forge le vérifie (cohérence et sécurité) et te renverra les erreurs à corriger.
+    - Pour une modification : pars du workflow actuel fourni, garde les identifiants des étapes inchangées, leurs titres et les réglages de l'agent ; ne change que ce que le scénario demande.
+    - Utilise les noms de colonnes réels quand ils sont fournis (« Colonnes de … »), et corrige la cause des erreurs d'exécution signalées.
+    - Titres courts ; pas de texte inutile : la réponse doit rester sous la longueur permise.
+    - Renseigne "limits" d'après le scénario (hypothèses sur les limites), les quotas des connecteurs et les exécutions passées.
+
+    {{savoir_faire}}
+
+    {{reference}}
+
+    {{prudence}}
+
+  user: |-
+    {{contexte}}
+    ## Demandes de l'utilisateur
+    {{#if demandes}}{{demandes}}{{else}}(voir le scénario){{/if}}
+    ## Scénario validé par l'utilisateur (à construire fidèlement)
+    Nom : {{nom}}
+    Résumé : {{resume}}
+    Déroulé :{{#if deroule}}
+    {{deroule}}{{/if}}{{#if changements}}
+    Changements :
+    {{changements}}{{/if}}{{#if hypotheses}}
+    Hypothèses :
+    {{hypotheses}}{{/if}}

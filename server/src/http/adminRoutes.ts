@@ -7,6 +7,7 @@ import { all, json, one, run } from '../core/db.ts';
 import { listConfigVersions, configVersion } from '../core/configStore.ts';
 import { currentDependencies, saveDependencies, storeDependencyFile, type DependenciesDoc, type DependencyEntry } from '../core/dependencies.ts';
 import { currentPolicy, defaultPolicy, savePolicy, type PolicyDoc } from '../core/policy.ts';
+import { promptCatalog } from '../core/promptTemplates.ts';
 import { currentSkill, listSkillIds, loadSkillFromDisk, saveSkill, skillAtVersion } from '../core/skills.ts';
 import { providerInfo } from '../llm/gateway.ts';
 import { getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
@@ -200,6 +201,12 @@ export function adminRoutes(app: FastifyInstance) {
     const version = saveDependencies(doc, user.id, `Ajout de ${meta.name}@${meta.version}`);
     audit(user.id, 'dependencies.add', 'dependencies', version, { name: meta.name, version: meta.version, sha256: sha });
     return { version, entry };
+  });
+
+  // ---------------------------------------------------------------- Prompts (lecture seule : ils se modifient dans le dépôt)
+  app.get('/api/admin/prompts', async (req) => {
+    requireAdmin(req);
+    return promptCatalog();
   });
 
   // ---------------------------------------------------------------- Skills

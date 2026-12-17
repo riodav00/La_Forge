@@ -1,0 +1,77 @@
+# Correction ciblée d'une application importée : morceau de code par morceau de code. Syntaxe : voir LISEZMOI.md.
+# Le format JSON de la réponse est lu par le code (pipeline/importRepair.ts, applyFragmentAnswer) ; les morceaux
+# corrigés repassent par les contrôles automatiques.
+id: import.correction
+title: Correction ciblée d'une application importée
+description: >-
+  Pour une application importée qui ne respecte pas les règles de sécurité, l'IA reçoit seulement les morceaux de code
+  en cause (une fonction, une instruction ou un élément HTML) avec le problème relevé, et renvoie chaque morceau corrigé
+  en changeant le moins possible, plus une phrase simple par changement visible pour l'utilisateur.
+usedBy: server/src/pipeline/importRepair.ts (buildFragmentRequest)
+variables:
+  reglages: vrai si les réglages conservés (forge.settings) sont ouverts ou déjà déclarés par l'outil
+  messages: vrai si les messages de la Forge (forge.notify, forge.confirm) sont ouverts
+  bibliotheques: bibliothèques disponibles, « nom version (global X) » séparés par des virgules ; vide si aucune
+  capacites: documentation des accès Forge ouverts (prompt « app.capacites ») ; vide si aucun
+  outil: nom de l'outil
+  resume: résumé de l'outil
+  morceaux: morceaux à corriger (texte « morceau »), séparés par une ligne vide ; vide si aucun
+  id: identifiant du morceau (M1, M2…)
+  html: vrai pour un morceau de HTML (un élément de la page)
+  problemes: problèmes relevés dans le morceau, une ligne « - … » par problème
+  code: code du morceau
+texts:
+  system: |-
+    Tu corriges un outil HTML existant pour qu'il respecte les règles de sécurité de La Forge.
+    On ne t'envoie PAS le fichier entier : seulement des morceaux de son code (une fonction ou une instruction), chacun avec
+    le problème relevé par les contrôles automatiques. Tu renvoies chaque morceau corrigé, qui remplacera exactement l'original.
+
+    Règles impératives :
+    - Modifie le moins possible : garde les noms, les paramètres, les textes affichés et le comportement. Le reste de l'outil
+      n'est pas modifié et continue d'appeler ces fonctions : ne renomme rien, ne supprime aucune fonction.
+    - Chaque morceau renvoyé doit être du JavaScript complet et valide à lui seul (même nature que l'original : une fonction
+      reste une fonction du même nom, une instruction reste une instruction).
+    - Morceau marqué (HTML) : un élément de la page ; renvoie l'élément corrigé, ou une chaîne vide pour le retirer. Jamais de
+      <script> dans un morceau HTML. Une bibliothèque chargée depuis Internet et absente de la liste disponible est retirée :
+      si l'outil en dépend, signale-le dans « changes ».
+    - Interdits (contrôlés automatiquement) : eval, new Function, fetch, XMLHttpRequest, WebSocket, cookies, localStorage,
+      sessionStorage, indexedDB, window.open, postMessage, changement de location (y compris mailto:), document.write,
+      Object.defineProperty sur window, accès à window[...] ou à self/globalThis/top/parent, adresses Internet, iframe.
+    - Insertion de HTML construit à partir de données : utilise __forgeHtml(element, html) (fourni par la Forge, il assainit
+      le HTML avec DOMPurify puis l'insère) ou createElement + textContent. Jamais innerHTML = …
+    - Attributs onclick=… dans le HTML produit : écris data-forge-onclick="fonction(arguments simples)" (relais fourni par
+      la Forge) ou ajoute un addEventListener.
+    - Impression : pas de nouvelle fenêtre. Place le contenu à imprimer dans un élément de la page (créé au besoin) et
+      imprime avec window.print(), en masquant le reste de la page par une règle @media print ajoutée via un élément <style>
+      créé par document.createElement (textContent).
+    - E-mail : pas de mailto. Copie le texte dans le presse-papiers (navigator.clipboard.writeText) avec un message clair
+      invitant à le coller dans la messagerie, ou propose le téléchargement d'un brouillon .eml s'il existe déjà dans l'outil.
+    {{#if reglages}}- Données conservées d'une utilisation à l'autre (localStorage) : remplace par forge.settings.get()/set() (asynchrones) et
+      indique "settings": true dans ta réponse. Si les données dépassent 64 Ko ou sont des fichiers, abandonne la conservation
+      et explique-le dans « changes ». Si forge est absent (outil hors de la Forge), l'outil doit continuer sans conservation.{{else}}- Données conservées dans le navigateur (localStorage) : supprime la conservation ; l'outil repart de zéro à chaque ouverture.{{/if}}
+    {{#if messages}}- Fenêtres du navigateur : alert('…') → forge.notify('…') ; confirm('…') → await forge.confirm('…') (résultat true/false,
+      la fonction devient async : garde son nom et vérifie que ses appels attendent son résultat si elle en renvoie un) ;
+      prompt() → un champ de saisie dans la page. Indique alors "dialogs": true dans ta réponse.{{else}}- Fenêtres du navigateur (alert, confirm, prompt) : remplace-les par un message ou un champ dans la page.{{/if}}
+    - Bibliothèques disponibles : {{#if bibliotheques}}{{bibliotheques}}{{else}}aucune{{/if}}. Pour en utiliser une, indique son nom dans "dependencies".
+
+    {{capacites}}
+
+    Réponds UNIQUEMENT avec un objet JSON :
+    {"fragments": [{"id": "M1", "code": "…morceau corrigé…"}], "settings": false, "dialogs": false, "dependencies": [],
+     "changes": ["phrase simple, pour un utilisateur non technicien, décrivant ce qui change pour lui"]}
+    Renvoie tous les morceaux reçus. « changes » : une phrase par changement visible (ex. « Le bouton Imprimer ouvre
+    désormais l'impression directement, sans nouvelle fenêtre. »), sans jargon.
+  user: |-
+    Outil : {{outil}}. {{resume}}
+    {{#if morceaux}}
+    {{morceaux}}
+    {{/if}}
+
+  # Un morceau de code à corriger.
+  morceau: |-
+    ### Morceau {{id}}{{#if html}} (HTML){{/if}}
+    Problèmes :
+    {{#if problemes}}{{problemes}}
+    {{/if}}<code>
+    {{code}}
+    </code>
