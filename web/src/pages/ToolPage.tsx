@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type CheckReport, type ConversationSession, type UserReport } from '../api.ts';
 import { History } from '../chat.tsx';
 import { useApp } from '../App.tsx';
@@ -10,6 +10,7 @@ import type { HostConfig, ToolContext } from '../forgeHost.ts';
 import { addError, ToolProblemsPanel, type ReportedError } from '../toolErrors.tsx';
 import { JournalStore, SessionJournal } from '../journal.tsx';
 import { ToolDocPanel } from '../documentation.tsx';
+import { ToolSpecPanel } from '../similar.tsx';
 import { IconAlert, IconBook, IconCheck, IconPlus, IconList, IconLeaf, IconMessage, IconArchive, IconTrash, IconArrowLeft, IconCopy, IconDownload, IconHistory, IconMaximize, IconMinimize, IconMore, IconUsers, IconX } from '../icons.tsx';
 
 interface ToolDetail {
@@ -61,12 +62,15 @@ interface ToolDetail {
   }[];
 }
 
-type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan' | 'problemes' | 'journal' | 'documentation';
+type Panel = 'infos' | 'controles' | 'versions' | 'conversation' | 'bilan' | 'problemes' | 'journal' | 'documentation' | 'fiche';
 
 export function ToolPage() {
   const { id } = useParams();
   const { user, advanced } = useApp();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // Arrivée depuis une demande en pause (outils similaires) : le retour y ramène.
+  const fromRequest = searchParams.get('demande');
   const [tool, setTool] = useState<ToolDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [frame, setFrame] = useState<{ url: string; version: number; host?: HostConfig } | null>(null);
@@ -97,7 +101,8 @@ export function ToolPage() {
   useEffect(() => {
     setTool(null);
     setFrame(null);
-    setPanel(null);
+    // « ?volet=documentation » : lien « Voir la documentation » (outils similaires proposés à la création).
+    setPanel(searchParams.get('volet') === 'documentation' ? 'documentation' : null);
     setCode(null);
     setSharing(false);
     setLive([]);
@@ -218,7 +223,11 @@ export function ToolPage() {
   return (
     <div ref={zone} className={`espace-outil${fullscreen ? ' plein-ecran' : ''}`} style={fullscreen ? undefined : { height }}>
       <div className="barre-outil">
-        {!fullscreen && <Link to="/" title="Retour au catalogue"><IconArrowLeft /></Link>}
+        {!fullscreen && (fromRequest ? (
+          <Link to={`/demande/${fromRequest}`} className="retour-demande" title="Revenir à ma demande"><IconArrowLeft /> Revenir à ma demande</Link>
+        ) : (
+          <Link to="/" title="Retour au catalogue"><IconArrowLeft /></Link>
+        ))}
         <strong className="nom">{tool.name}</strong>
         {tool.status !== 'published' && <span className={`badge ${tool.status}`}>{STATUS_LABEL[tool.status]}</span>}
         {tool.subscription && tool.subscription.seenVersion < tool.current_version && !newsSeen && (
@@ -309,6 +318,7 @@ export function ToolPage() {
               <button className={panel === 'versions' ? 'actif' : ''} onClick={() => setPanel('versions')}>Versions</button>
               <button className={panel === 'bilan' ? 'actif' : ''} onClick={() => setPanel('bilan')}>Bilan</button>
               {tool.canEdit && <button className={panel === 'conversation' ? 'actif' : ''} onClick={() => setPanel('conversation')}>Conversation</button>}
+              {tool.canEdit && <button className={panel === 'fiche' ? 'actif' : ''} title="Fiche technico-fonctionnelle" onClick={() => setPanel('fiche')}>Fiche</button>}
               {problems > 0 && <button className={panel === 'problemes' ? 'actif' : ''} onClick={() => setPanel('problemes')}>Problèmes</button>}
               {advanced && tool.usable && <button className={panel === 'journal' ? 'actif' : ''} onClick={() => setPanel('journal')}>Journal</button>}
               <span className="espace" />
@@ -413,6 +423,7 @@ export function ToolPage() {
 
             {panel === 'bilan' && <ToolUsagePanel toolId={tool.id} />}
 
+            {panel === 'fiche' && <ToolSpecPanel toolId={tool.id} published={tool.status === 'published'} />}
             {panel === 'documentation' && <ToolDocPanel toolId={tool.id} toolName={tool.name} version={shownVersion} />}
 
             {panel === 'journal' && advanced && <SessionJournal store={journal} title={tool.name} />}

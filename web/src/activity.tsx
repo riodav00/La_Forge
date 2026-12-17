@@ -49,7 +49,7 @@ function flowTone(f: FlowActivity): string {
   return '';
 }
 /** États où la Forge attend une action de l'utilisateur. */
-const WAITING = ['questions', 'plan', 'ready', 'nonconforming', 'doc_review'];
+const WAITING = ['questions', 'plan', 'ready', 'nonconforming', 'doc_review', 'similar'];
 
 export function draftStatusLabel(d: Pick<DraftSummary, 'status' | 'mode'> & { doc?: boolean }): string {
   if (d.doc && d.status === 'generating') return 'Rédaction de la documentation';
@@ -62,6 +62,8 @@ export function draftStatusLabel(d: Pick<DraftSummary, 'status' | 'mode'> & { do
       return 'Questions en attente';
     case 'plan':
       return 'Reformulation à valider';
+    case 'similar':
+      return 'Outils existants à regarder';
     case 'ready':
       return d.mode === 'version' ? 'Nouvelle version prête' : 'Prêt à publier';
     case 'nonconforming':
@@ -107,6 +109,8 @@ function doneMessage(d: DraftSummary): string {
       return 'La Forge a quelques questions avant de continuer.';
     case 'plan':
       return 'La reformulation est prête : confirmez-la pour lancer la fabrication.';
+    case 'similar':
+      return 'Des outils existants répondent peut-être déjà à votre besoin : regardez-les avant de créer le vôtre.';
     case 'ready':
       return d.mode === 'import' ? 'Votre outil est conforme : essayez-le puis publiez-le.' : 'Votre outil est prêt : essayez-le puis publiez-le.';
     case 'nonconforming':

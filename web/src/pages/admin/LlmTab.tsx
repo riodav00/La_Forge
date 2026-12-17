@@ -117,6 +117,7 @@ export function LlmTab() {
         </div>
         {models.length > 0 && <p className="aide">Modèles disponibles avec votre clé : {models.join(', ')}</p>}
       </form>
+      <EmbeddingsCard proxy={Boolean(s.endpoint)} models={models} />
       <UsageSettingsCard />
       <div className="message info">
         Les budgets (montant, période) se fixent sur chaque clé virtuelle dans LiteLLM : la Forge les lit (/key/info), les affiche à chaque
@@ -130,6 +131,133 @@ export function LlmTab() {
   );
 }
 
+
+interface EmbeddingsState {
+  settings: { model: string | null; hasKey: boolean; keyHint: string | null; keyUnreadable: boolean; simulated: boolean; ready: boolean };
+  specs: { published: number; ready: number; missing: number; running: number; indexed: number; embeddingModel: string | null };
+}
+
+/**
+ * Outils similaires : modèle d'embeddings et clé de la PLATEFORME (le modèle n'a pas à être ouvert sur la clé de chaque
+ * utilisateur), état des fiches technico-fonctionnelles, et actions volontaires (elles consomment des Tokens).
+ */
+function EmbeddingsCard({ proxy, models }: { proxy: boolean; models: string[] }) {
+  const [st, setSt] = useState<EmbeddingsState | null>(null);
+  const [model, setModel] = useState('');
+  const [key, setKey] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const apply = (r: EmbeddingsState) => {
+    setSt(r);
+    setModel(r.settings.model ?? '');
+  };
+  const load = () => api<EmbeddingsState>('/api/admin/embeddings').then(apply, (e) => setMsg({ ok: false, text: e.message }));
+  useEffect(() => void load(), []);
+  // Fiches en cours de rédaction : on suit l'avancement.
+  useEffect(() => {
+    if (!st?.specs.running) return;
+    const t = setTimeout(() => api<EmbeddingsState>('/api/admin/embeddings').then(setSt, () => undefined), 3000);
+    return () => clearTimeout(t);
+  }, [st]);
+  if (!st) return msg ? <ErrorMsg error={msg.text} /> : null;
+
+  const action = async (name: string, run: () => Promise<string>) => {
+    setMsg(null);
+    setBusy(name);
+    try {
+      setMsg({ ok: true, text: await run() });
+    } catch (err) {
+      setMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    void action('save', async () => {
+      const r = await api<EmbeddingsState & { modelChanged: boolean }>('/api/admin/embeddings', { method: 'PUT', body: { model: model.trim() || null, ...(key.trim() ? { key } : {}) } });
+      apply(r);
+      setKey('');
+      return r.modelChanged && r.specs.ready > 0
+        ? 'Réglages enregistrés. Le modèle a changé : recalculez les vecteurs pour que la recherche par le sens reprenne.'
+        : 'Réglages enregistrés.';
+    });
+  };
+  const clearKey = () =>
+    action('clear', async () => {
+      apply(await api<EmbeddingsState>('/api/admin/embeddings', { method: 'PUT', body: { model: model.trim() || null, clearKey: true } }));
+      return 'Clé effacée : la recherche se fait par les mots seuls.';
+    });
+  const test = () => action('test', async () => (await api<{ message: string }>('/api/admin/embeddings/test', { method: 'POST' })).message);
+  const generate = () => {
+    if (!confirm(`Rédiger ${st.specs.missing} fiche(s) ? L'IA relit le code de chaque outil : cela consomme des Tokens sur VOTRE clé.`)) return;
+    void action('generate', async () => {
+      const r = await api<{ started: number; specs: EmbeddingsState['specs'] }>('/api/admin/specs/generate', { method: 'POST' });
+      setSt({ ...st, specs: r.specs });
+      return `${r.started} fiche(s) en cours de rédaction.`;
+    });
+  };
+  const reindex = () =>
+    action('reindex', async () => {
+      const r = await api<{ done: number; specs: EmbeddingsState['specs'] }>('/api/admin/specs/reindex', { method: 'POST' });
+      setSt({ ...st, specs: r.specs });
+      return `${r.done} fiche(s) vectorisée(s) avec ${r.specs.embeddingModel}.`;
+    });
+
+  const { settings: cfg, specs } = st;
+  return (
+    <form className="carte" onSubmit={save}>
+      <h3 style={{ marginTop: 0 }}>Outils similaires</h3>
+      <p className="aide">
+        Avant de créer une application, la Forge cherche les outils existants qui répondent au même besoin, parmi ceux que la personne peut ouvrir. Elle lit
+        la fiche technico-fonctionnelle de chaque outil, rédigée par l'IA à la publication. La recherche par les mots fonctionne toujours ; la recherche par
+        le sens demande un modèle d'embeddings, appelé avec la clé de la plateforme ci-dessous.
+      </p>
+      {cfg.simulated && <div className="message info">IA simulée (sans proxy) : des vecteurs simulés sont utilisés.</div>}
+      {!proxy && !cfg.simulated && <div className="message info">Renseignez d'abord le proxy LiteLLM ci-dessus.</div>}
+      {cfg.keyUnreadable && <div className="message attention">La clé enregistrée ne peut plus être déchiffrée (secret du serveur changé) : saisissez-la à nouveau.</div>}
+      <div className="deux-colonnes">
+        <label className="champ">
+          Modèle d'embeddings
+          <input type="text" list="modeles-embeddings" placeholder="ada002" value={model} onChange={(e) => setModel(e.target.value)} />
+          <datalist id="modeles-embeddings">{models.map((m) => <option key={m} value={m} />)}</datalist>
+          <span className="aide">Les vecteurs ne se comparent qu'au sein d'un même modèle : après un changement, recalculez-les.</span>
+        </label>
+        <label className="champ">
+          Clé de la plateforme
+          <input type="password" autoComplete="off" placeholder={cfg.hasKey ? `Enregistrée (${cfg.keyHint}) : laisser vide pour la garder` : 'sk-…'} value={key} onChange={(e) => setKey(e.target.value)} />
+          <span className="aide">Clé virtuelle LiteLLM dédiée, autorisée sur ce modèle. Chiffrée en base, jamais renvoyée au navigateur.</span>
+        </label>
+      </div>
+      <div className="actions">
+        <button className="btn" type="submit" disabled={busy !== null}>Enregistrer</button>
+        <button className="btn secondaire" type="button" disabled={busy !== null || !cfg.ready} onClick={test}>{busy === 'test' ? 'Essai…' : 'Tester'}</button>
+        {cfg.hasKey && <button className="btn secondaire" type="button" disabled={busy !== null} onClick={clearKey}>Effacer la clé</button>}
+      </div>
+      <h4>Fiches des outils publiés</h4>
+      <p>
+        {specs.ready} / {specs.published} rédigée(s)
+        {specs.running > 0 && ` · ${specs.running} en cours`}
+        {' · '}
+        {cfg.ready ? `${specs.indexed} vectorisée(s) avec ${specs.embeddingModel}` : 'recherche par les mots seuls'}
+      </p>
+      <div className="actions">
+        <button className="btn secondaire" type="button" disabled={busy !== null || specs.missing === 0 || specs.running > 0} onClick={generate}>
+          {busy === 'generate' ? 'Lancement…' : `Rédiger les fiches manquantes (${specs.missing})`}
+        </button>
+        <button className="btn secondaire" type="button" disabled={busy !== null || !cfg.ready || specs.ready === 0} onClick={reindex}>
+          {busy === 'reindex' ? 'Calcul…' : 'Recalculer les vecteurs'}
+        </button>
+      </div>
+      <p className="aide">
+        Les fiches manquantes sont rédigées avec votre clé (Tokens à votre compte) ; les vecteurs, avec la clé de la plateforme. Chaque nouvelle
+        publication rédige sa fiche avec la clé de son concepteur.
+      </p>
+      {msg && <div className={`message ${msg.ok ? 'ok' : 'erreur'}`}>{msg.text}</div>}
+    </form>
+  );
+}
 
 /** Facteurs utilisés pour estimer les économies (équivalent IA d'une utilisation, CO2). */
 function UsageSettingsCard() {

@@ -63,6 +63,8 @@ export function buildAnalyzeRequest(args: {
   diagnostics?: string;
   /** Autre type de création proposé si le besoin y correspond mieux (filet de bascule vers un workflow). */
   workflow?: { title: string; description: string; scope: string } | null;
+  /** Outils existants proches de la demande (recherche des outils similaires) : l'IA signale ceux qui y répondent. */
+  similar?: SimilarCandidate[];
 }): LlmRequest {
   const caps = allowedCapabilities(args.skill);
   const settings = caps.includes('settings');
@@ -90,6 +92,8 @@ export function buildAnalyzeRequest(args: {
     series_max: args.maxRounds,
     series_epuisees: args.rounds >= args.maxRounds,
     series_en_cours: args.rounds > 0 && args.rounds < args.maxRounds,
+    similaires: similarBlock(args.similar),
+    similaires_max: SIMILAR_MAX,
   });
   const user = renderPrompt('app.cadrage', 'user', {
     besoin: args.description.trim(),
@@ -98,8 +102,26 @@ export function buildAnalyzeRequest(args: {
     dernier_message: args.lastMessage?.trim() ?? '',
     diagnostic: args.diagnostics ?? '',
     donnees: args.dataBlock,
+    similaires: similarBlock(args.similar),
   });
   return { purpose: 'analyze', system, messages: [{ role: 'user', content: user }], json: true, temperature: 0.1 };
+}
+
+/** Outils similaires que l'IA du cadrage peut retenir, au plus. */
+export const SIMILAR_MAX = 3;
+
+export interface SimilarCandidate {
+  id: string;
+  name: string;
+  description: string;
+  /** Fiche technico-fonctionnelle résumée, ou à défaut la reformulation validée de la demande. */
+  sheet: string;
+}
+
+function similarBlock(list: SimilarCandidate[] | undefined): string {
+  return (list ?? [])
+    .map((c) => renderPrompt('app.cadrage', 'candidat', { id: c.id, nom: c.name, description: c.description.trim(), fiche: c.sheet.trim() }))
+    .join('\n');
 }
 
 /** Réponse à une question sur l'outil, d'après son code : aucune modification. */

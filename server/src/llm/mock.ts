@@ -37,6 +37,55 @@ function headersFromProfile(text: string): string[] {
   return [...text.matchAll(/"header":\s*"([^"]*)"/g)].map((m) => m[1]);
 }
 
+/** Mots significatifs (sans accents, 5 lettres et plus) : la simulation rapproche les textes qui en partagent. */
+const mockWords = (t: string) =>
+  new Set(
+    t
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 5),
+  );
+
+/**
+ * Outils similaires : parmi les candidats fournis au cadrage, ceux qui partagent au moins deux mots significatifs avec
+ * la demande. [[mock:pas-similaire]] : aucun. [[mock:similaire-inconnu]] : un identifiant hors des candidats (ignoré).
+ */
+function mockSimilar(out: string, user: string): string {
+  const blocks = [...user.matchAll(/<outil id="([^"]+)">\n([\s\S]*?)\n<\/outil>/g)];
+  if (!blocks.length) return out;
+  const r = JSON.parse(out) as Record<string, unknown>;
+  if (r.status === 'answer') return out;
+  const need = mockWords(section(user, "Besoin de l'utilisateur"));
+  const similar = user.includes('[[mock:pas-similaire]]')
+    ? []
+    : blocks
+        .filter(([, , text]) => [...mockWords(text)].filter((w) => need.has(w)).length >= 2)
+        .map(([, id, text]) => ({ id, why: `Il traite déjà ${text.split('\n')[0].replace(/^Nom : /, '« ')} » : même usage.`, difference: "Rien d'essentiel." }));
+  if (user.includes('[[mock:similaire-inconnu]]')) similar.unshift({ id: 't_inconnu', why: 'Inventé.', difference: '' });
+  return JSON.stringify({ ...r, similar });
+}
+
+/** Fiche technico-fonctionnelle simulée, tirée du nom, de la reformulation et des accès fournis. [[mock:fiche-panne]] : réponse illisible. */
+function mockSpec(all: string): string {
+  if (all.includes('[[mock:fiche-panne]]')) return 'Désolé, pas de fiche.';
+  const name = all.match(/^Nom : (.*)$/m)?.[1] ?? 'Outil';
+  const summary = section(all, "Ce que fait l'outil \\(reformulation validée par le concepteur\\)").split('\n')[0] || `Outil « ${name} ».`;
+  const steps = [...section(all, "Ce que fait l'outil \\(reformulation validée par le concepteur\\)").matchAll(/^- (.+)$/gm)].map((m) => m[1]);
+  const files = /fichier|excel|csv|classeur/i.test(all);
+  return JSON.stringify({
+    summary,
+    users: 'Les collaborateurs qui ont ce besoin (simulation).',
+    inputs: files ? ['Fichiers Excel ou CSV déposés par l’utilisateur'] : ['Saisies de l’utilisateur'],
+    outputs: files ? ['Tableau à l’écran', 'Export Excel'] : ['Résultat à l’écran'],
+    features: (steps.length ? steps : [summary]).slice(0, 5).map((s) => ({ title: s.slice(0, 80), description: s, rules: [] })),
+    dataHandled: files ? ['Lignes des fichiers déposés'] : [],
+    limits: ['Fonctionne dans le navigateur, sans Internet.'],
+    keywords: [...mockWords(`${name} ${summary}`)].slice(0, 8),
+  });
+}
+
 export class MockProvider implements LlmProvider {
   readonly id: string;
   readonly model: string;
@@ -57,7 +106,9 @@ export class MockProvider implements LlmProvider {
     const text = (() => {
       switch (req.purpose) {
         case 'analyze':
-          return this.analyze(req.system, req.messages[0].content);
+          return mockSimilar(this.analyze(req.system, req.messages[0].content), req.messages[0].content);
+        case 'spec':
+          return mockSpec(all);
         case 'generate':
         case 'repair':
           return this.generateTool(req.system, req.messages[0].content, req.purpose === 'repair', all);

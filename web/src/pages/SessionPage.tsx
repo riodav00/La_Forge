@@ -10,10 +10,11 @@ import { BackgroundNotice } from '../activity.tsx';
 import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
 import { EvaluationCard, RetroCard, RetroOffer, type AiEstimate, type Evaluation, type Feature, type FunctionalAnalysis } from '../importAssess.tsx';
 import { DocRetry, DocReview, Markdown } from '../documentation.tsx';
+import { SimilarCard, type SimilarTool } from '../similar.tsx';
 import { CardIcon, IconCheck, IconLock, IconPaperclip, IconPencil, IconRotate, IconWrench } from '../icons.tsx';
 
 const BUSY = ['analyzing', 'generating'];
-const CAN_WRITE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered'];
+const CAN_WRITE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered', 'similar'];
 
 function placeholderFor(s: SessionView): string {
   switch (s.status) {
@@ -28,6 +29,8 @@ function placeholderFor(s: SessionView): string {
       return 'Ou décrivez vous-même la correction souhaitée…';
     case 'plan':
       return 'Quelque chose à corriger ou à préciser ? Écrivez-le ici…';
+    case 'similar':
+      return 'Aucun ne convient ? Vous pouvez aussi préciser votre besoin ici : la demande reprendra…';
     case 'questions':
       return 'Répondez ci-dessus, ou précisez votre besoin ici…';
     case 'refused':
@@ -193,6 +196,16 @@ export function SessionPage() {
                   <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
                 </div>
               </>
+            );
+          else if (m.kind === 'similar' && Array.isArray(m.data?.tools))
+            extra = (
+              <SimilarCard
+                sessionId={s.id}
+                tools={m.data.tools as SimilarTool[]}
+                choices={(m.data.choices as { choice: 'dismiss'; toolId?: string }[]) ?? []}
+                waiting={s.status === 'similar'}
+                onResume={load}
+              />
             );
           else if (isLast && m.kind === 'result' && s.status === 'ready')
             extra = <ReadyStep s={s} onAskFix={(message) => act('message', { message })} onPublishRequested={() => { load(); refreshDrafts(); }} />;

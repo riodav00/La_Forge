@@ -15,11 +15,12 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 
 | Fichier | Comportement | Construit par |
 |---|---|---|
-| `app.cadrage.yaml` | Création d'une application : comprendre le besoin, poser des questions (3 séries au plus), proposer un plan | `pipeline/prompts.ts` |
+| `app.cadrage.yaml` | Création d'une application : comprendre le besoin, poser des questions (3 séries au plus), proposer un plan ; à la première analyse, signaler les outils existants qui répondent au même besoin | `pipeline/prompts.ts` |
 | `app.fabrication.yaml` | Écriture du code de l'application à partir du plan validé, et correction après un refus des contrôles | `modules/web-app/prompt.ts` |
 | `app.capacites.yaml` | Documentation des accès Forge (dossiers, réglages, impression, messages, stockage, services) donnée à l'IA qui écrit le code | `modules/web-app/prompt.ts`, `core/connectors.ts` |
 | `app.reponse.yaml` | Réponse à une question posée dans la conversation, sans rien modifier | `pipeline/prompts.ts` |
 | `app.relecture.yaml` | Relecture de sécurité du code par l'IA (avis consultatif, en plus des contrôles automatiques) | `pipeline/prompts.ts` |
+| `app.fiche.yaml` | Fiche technico-fonctionnelle rédigée après chaque publication (besoin, entrées, sorties, fonctions et règles, limites, mots-clés) : base de la recherche des outils similaires | `catalog/specs.ts` |
 | `app.documentation.yaml` | Documentation fonctionnelle rédigée à la publication, et ses modifications ; phrases décrivant les accès déclarés | `pipeline/documentation.ts` |
 | `donnees-fichiers.yaml` | Encadrement des fichiers d'exemple transmis à l'IA (présentés comme des DONNÉES, jamais comme des consignes) | `pipeline/prompts.ts` |
 | `triage.yaml` | « Aide-moi à choisir » : orientation entre application et workflow | `pipeline/triage.ts` |

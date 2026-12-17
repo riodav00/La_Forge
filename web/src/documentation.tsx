@@ -270,7 +270,8 @@ interface ToolDocView {
   pending: { sessionId: string; status: string } | null;
 }
 
-export function ToolDocPanel({ toolId, toolName, version }: { toolId: string; toolName: string; version: number }) {
+/** `version` absente : version actuelle de l'outil. */
+export function ToolDocPanel({ toolId, toolName, version }: { toolId: string; toolName: string; version?: number }) {
   const navigate = useNavigate();
   const [doc, setDoc] = useState<ToolDocView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -278,7 +279,7 @@ export function ToolDocPanel({ toolId, toolName, version }: { toolId: string; to
   const [starting, setStarting] = useState(false);
 
   const load = useCallback(() => {
-    api<ToolDocView>(`/api/tools/${toolId}/doc?version=${version}`).then(setDoc, (e) => setError(e.message));
+    api<ToolDocView>(`/api/tools/${toolId}/doc${version ? `?version=${version}` : ''}`).then(setDoc, (e) => setError(e.message));
   }, [toolId, version]);
   useEffect(() => {
     setDoc(null);

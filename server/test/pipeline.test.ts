@@ -31,6 +31,7 @@ import {
   resumeSession,
   sendMessage,
   sessionView,
+  similarChoice,
   stopSession,
   toolConversation,
 } from '../src/pipeline/orchestrator.ts';
@@ -55,6 +56,11 @@ async function runToReady(description: string, files: SampleFile[], cardId = 'ap
   const id = createSession({ user: alice, cardId, description, files });
   await pendingJob(id);
   let view = sessionView(id, alice, true, preview);
+  // Outils existants proches (publiés par les tests précédents) : créer quand même.
+  if (view.status === 'similar') {
+    similarChoice(id, alice, 'dismiss');
+    view = sessionView(id, alice, true, preview);
+  }
   if (view.status === 'questions') {
     answerQuestions(id, alice, { q1: 'Les fusionner' });
     await pendingJob(id);
@@ -66,6 +72,11 @@ async function runToReady(description: string, files: SampleFile[], cardId = 'ap
     view = sessionView(id, alice, true, preview);
   }
   return { id, view };
+}
+
+/** Outils existants proposés (publiés par les tests précédents) : créer quand même. */
+function createAnyway(id: string) {
+  if (sessionView(id, alice, true, preview).status === 'similar') similarChoice(id, alice, 'dismiss');
 }
 
 /** Code de l'essai retenu. */
@@ -543,8 +554,12 @@ describe('arrêt, reprise et suppression', () => {
     resumeSession(id, alice);
     await pendingJob(id);
     v = sessionView(id, alice, true, preview);
+    // Alice a déjà publié un outil pour cette même demande (tests précédents) : il lui est proposé, la demande attend.
+    expect(v.status).toBe('similar');
+    similarChoice(id, alice, 'dismiss');
+    v = sessionView(id, alice, true, preview);
     expect(v.status).toBe('plan');
-    expect(v.messages.map((m) => m.kind)).toEqual(['request', 'stopped', 'confirm', 'plan']);
+    expect(v.messages.map((m) => m.kind)).toEqual(['request', 'stopped', 'confirm', 'similar', 'plan']);
   });
 
   it("une erreur imprévue est expliquée (étape, cause) et se relance d'un clic", async () => {
@@ -557,6 +572,7 @@ describe('arrêt, reprise et suppression', () => {
     const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     try {
       await pendingJob(id);
+      createAnyway(id);
       confirmPlan(id, alice);
       await pendingJob(id);
       v = sessionView(id, alice, true, preview);
@@ -576,6 +592,7 @@ describe('arrêt, reprise et suppression', () => {
   it('arrête la fabrication sans enregistrer d\'essai ; on peut relancer ou préciser la demande', async () => {
     const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     await pendingJob(id);
+    createAnyway(id);
     confirmPlan(id, alice);
     stopSession(id, alice);
     await pendingJob(id);
@@ -617,7 +634,7 @@ describe('arrêt, reprise et suppression', () => {
     expect(listDrafts(alice).find((d) => d.id === id)).toMatchObject({ status: 'analyzing', mode: 'new', title: DEMANDE.split('\n')[0].slice(0, 89) });
     await pendingJob(id);
     const d = listDrafts(alice).find((x) => x.id === id)!;
-    expect(['plan', 'questions']).toContain(d.status);
+    expect(['plan', 'questions', 'similar']).toContain(d.status);
     const bob = one<User>("SELECT id, username, display_name, role, active FROM users WHERE username = 'bob'")!;
     expect(listDrafts(bob).some((x) => x.id === id)).toBe(false);
   });
@@ -625,6 +642,7 @@ describe('arrêt, reprise et suppression', () => {
   it('un traitement interrompu par un redémarrage du serveur passe en « arrêté » et se relance', async () => {
     const id = createSession({ user: alice, cardId: 'app', description: DEMANDE, files: FACTURES() });
     await pendingJob(id);
+    createAnyway(id);
     confirmPlan(id, alice);
     await pendingJob(id);
     // Simule un arrêt du serveur en pleine fabrication : statut « en cours », aucun traitement actif.

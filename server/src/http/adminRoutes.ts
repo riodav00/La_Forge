@@ -10,6 +10,8 @@ import { currentPolicy, defaultPolicy, savePolicy, type PolicyDoc } from '../cor
 import { promptCatalog } from '../core/promptTemplates.ts';
 import { currentSkill, listSkillIds, loadSkillFromDisk, saveSkill, skillAtVersion } from '../core/skills.ts';
 import { providerInfo } from '../llm/gateway.ts';
+import { embed, embeddingInfo, saveEmbeddingSettings } from '../llm/embeddings.ts';
+import { generateMissingSpecs, reindexSpecs, specsOverview } from '../catalog/specs.ts';
 import { getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
 import { getUsageSettings, platformUsage, saveUsageSettings } from '../usage/usage.ts';
 import { registryStatus } from '../modules/registry.ts';
@@ -62,6 +64,53 @@ export function adminRoutes(app: FastifyInstance) {
     saveLiteLlmSettings(next);
     audit(admin.id, 'llm.settings', 'settings', 'litellm', next);
     return { settings: next };
+  });
+
+  // ---------------------------------------------------------------- Outils similaires : vecteurs (clé de la plateforme) et fiches
+  app.get('/api/admin/embeddings', async (req) => {
+    requireAdmin(req);
+    return { settings: embeddingInfo(), specs: specsOverview() };
+  });
+
+  /** Modèle et clé de la plateforme. La clé n'est jamais renvoyée : `key` absent la garde, `clearKey` l'efface. */
+  app.put('/api/admin/embeddings', async (req) => {
+    const admin = requireAdmin(req);
+    const body = z.object({ model: z.string().trim().max(200).nullable(), key: z.string().max(500).optional(), clearKey: z.boolean().optional() }).parse(req.body);
+    const before = embeddingInfo().model;
+    saveEmbeddingSettings({ model: body.model, key: body.clearKey ? null : body.key });
+    const after = embeddingInfo();
+    audit(admin.id, 'embeddings.settings', 'settings', 'embeddings', { model: after.model, keyChanged: Boolean(body.key?.trim()) || Boolean(body.clearKey) });
+    return { settings: after, specs: specsOverview(), modelChanged: before !== after.model };
+  });
+
+  /** Essai : un vecteur pour un petit texte, avec la clé de la plateforme. */
+  app.post('/api/admin/embeddings/test', async (req) => {
+    requireAdmin(req);
+    try {
+      const t0 = Date.now();
+      const { model, vectors } = await embed(['Essai de la Forge : fusion de fichiers Excel'], 'essai');
+      return { message: `Modèle ${model} : vecteur de ${vectors[0].length} dimensions reçu en ${Date.now() - t0} ms.` };
+    } catch (e) {
+      throw new UserError((e as Error).message);
+    }
+  });
+
+  /** Rédige les fiches manquantes des outils publiés : Tokens de l'administrateur (action volontaire). */
+  app.post('/api/admin/specs/generate', async (req) => {
+    const admin = requireAdmin(req);
+    return { started: generateMissingSpecs(admin), specs: specsOverview() };
+  });
+
+  /** Recalcule les vecteurs de toutes les fiches (après un changement de modèle). */
+  app.post('/api/admin/specs/reindex', async (req) => {
+    const admin = requireAdmin(req);
+    if (!embeddingInfo().ready) throw new UserError('Renseignez d’abord le modèle d’embeddings et la clé de la plateforme.');
+    try {
+      const done = await reindexSpecs(admin);
+      return { done, specs: specsOverview() };
+    } catch (e) {
+      throw new UserError((e as Error).message);
+    }
   });
 
   /** Teste le proxy avec la clé de l'administrateur connecté (ou sans clé : vérifie seulement qu'il répond). */

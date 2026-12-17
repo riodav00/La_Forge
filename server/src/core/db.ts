@@ -153,6 +153,23 @@ CREATE TABLE IF NOT EXISTS tool_subscriptions (
   PRIMARY KEY (user_id, tool_id)
 );
 
+-- Fiche technico-fonctionnelle d'une version publiée, rédigée par l'IA à la publication (catalog/specs.ts), et son
+-- vecteur (embedding, modèle de la plateforme) pour la recherche des outils similaires (catalog/similar.ts).
+CREATE TABLE IF NOT EXISTS tool_specs (
+  tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','ready','error')),
+  content TEXT,                -- JSON : la fiche
+  error TEXT,
+  model TEXT,                  -- modèle d'IA qui l'a rédigée
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  embedding BLOB,              -- Float32, little-endian
+  embedding_model TEXT,
+  embedded_at TEXT,
+  PRIMARY KEY (tool_id, version)
+);
+
 CREATE TABLE IF NOT EXISTS tool_shares (
   tool_id TEXT NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
   user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,

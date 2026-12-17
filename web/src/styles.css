@@ -1143,3 +1143,30 @@ pre.prompt-texte { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6
 .prompt-variable { color: var(--code-variable); font-weight: 600; }
 .prompt-condition { color: var(--code-condition); font-weight: 600; }
 .prompt-legende { background: var(--code-fond); border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: .78rem; }
+
+/* Outils similaires proposés avant de créer une application, et fiche technico-fonctionnelle d'un outil */
+.liste-similaires { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.liste-similaires > li { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--bord-leger); font-size: .92rem; }
+.liste-similaires > li:last-child { padding-bottom: 0; border-bottom: 0; }
+.liste-similaires .etiquette { margin-right: 4px; }
+.similaires > .actions-bulle { margin-top: 14px; }
+.similaires > details summary, details.similaires summary { cursor: pointer; }
+details.similaires .liste-similaires { margin-top: 10px; }
+.titre-similaire strong { color: var(--encre); }
+.actions-similaire { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.actions-similaire .aide { display: inline-flex; align-items: center; gap: 4px; color: var(--vert); }
+.fiche-outil h4 { margin: 14px 0 4px; font-size: .86rem; color: var(--encre); }
+.fiche-outil ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 3px; font-size: .9rem; }
+.fiche-outil ul ul { margin-top: 3px; color: var(--texte-doux); }
+
+/* Visionneuse : essai d'un outil par-dessus la page (outils similaires, catalogue) */
+.visionneuse-fond { position: fixed; inset: 0; z-index: 60; background: rgb(var(--ombre-rvb) / .55); display: flex; align-items: center; justify-content: center; padding: 3vh 3vw; }
+.visionneuse { width: 100%; height: 100%; max-width: 1600px; background: var(--carte); border: 1px solid var(--bord); border-radius: var(--rayon); box-shadow: var(--ombre-md); display: flex; flex-direction: column; overflow: hidden; }
+.visionneuse-entete { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--bord); }
+.visionneuse-entete .nom { color: var(--encre); }
+.visionneuse-entete .espace { flex: 1; }
+.visionneuse-corps { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.visionneuse-corps .cadre-outil { flex: 1; height: auto; border: 0; border-radius: 0; }
+.aide.abonne { display: inline-flex; align-items: center; gap: 4px; color: var(--vert); }
+.barre-outil > a.retour-demande { width: auto; height: 32px; padding: 0 10px; gap: 6px; display: inline-flex; align-items: center; font-size: .86rem; font-weight: 600; white-space: nowrap; color: var(--encre); border: 1px solid var(--bord); border-radius: var(--rayon-sm); flex: none; }
+.liste-similaires .doc-catalogue { margin-top: 8px; }

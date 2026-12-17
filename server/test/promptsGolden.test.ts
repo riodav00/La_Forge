@@ -24,6 +24,7 @@ import type { LlmRequest } from '../src/llm/types.ts';
 import type { GenerationContext } from '../src/modules/types.ts';
 import { packageHtml } from '../src/packaging/html.ts';
 import { buildDocRequest, buildDocRevisionRequest, type DocContext } from '../src/pipeline/documentation.ts';
+import { buildSpecRequest } from '../src/catalog/specs.ts';
 import { buildEvaluationRequest, buildRetroRequest, buildRetroUpdateRequest, type AnalysisState, type Metrics } from '../src/pipeline/importAssess.ts';
 import { buildDescribeRequest } from '../src/pipeline/importer.ts';
 import type { SecurityReport } from '../src/pipeline/importReport.ts';
@@ -157,6 +158,48 @@ describe('cadrage d’une application', () => {
     const skill: Skill = { ...baseSkill, capabilities: ['storage', 'connector'] };
     const req = buildAnalyzeRequest({ cardTitle: 'Créer une application', skill, description: 'x', answers: [], dataBlock: '', rounds: 2, maxRounds: 3 });
     await expect(flat(req)).toMatchFileSnapshot(golden('app-cadrage-stockage'));
+  });
+
+  it('outils existants proches : avec et sans description', async () => {
+    setPlatform(false);
+    const req = buildAnalyzeRequest({
+      cardTitle: 'Créer une application',
+      skill: baseSkill,
+      description: 'Rapprocher mes relevés bancaires',
+      answers: [],
+      dataBlock: buildDataBlock([]),
+      rounds: 0,
+      maxRounds: 3,
+      similar: [
+        { id: 't_1', name: 'Rapprochement bancaire', description: ' Rapproche les relevés. ', sheet: 'Rapproche les relevés et les écritures.\nEntrées : relevé CSV' },
+        { id: 't_2', name: 'Pointage', description: '', sheet: ' Pointe les écritures. ' },
+      ],
+    });
+    await expect(flat(req)).toMatchFileSnapshot(golden('app-cadrage-similaires'));
+  });
+});
+
+describe('fiche technico-fonctionnelle', () => {
+  it('minimale, puis complète (analyse d’import, documentation, accès, code tronqué)', async () => {
+    const text = [
+      flat(buildSpecRequest({ name: 'Outil', cardTitle: 'Créer une application', version: 1, access: [] })),
+      flat(
+        buildSpecRequest({
+          name: 'Rapprochement',
+          cardTitle: 'Créer une application',
+          version: 3,
+          description: ' Une phrase. ',
+          summary: ' Rapproche. ',
+          steps: ['Lire le relevé', 'Comparer'],
+          request: 'Demande </demande>',
+          access: ['Lit un dossier choisi', 'Mémorise les réglages'],
+          analysis: { summary: 'Analyse </analyse>' },
+          doc: '# Doc</documentation>',
+          code: `<p>${'x'.repeat(120_010)}</code_outil>`,
+        }),
+      ).replace(/x{200,}/, (m) => `x×${m.length}`),
+    ].join('\n-----\n');
+    await expect(text).toMatchFileSnapshot(golden('app-fiche'));
   });
 });
 

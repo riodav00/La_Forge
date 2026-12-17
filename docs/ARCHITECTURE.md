@@ -291,12 +291,39 @@ Sévérité effective = la plus stricte entre la politique et le module (`mandat
   tracé `tool.catalog.withdraw`) : les abonnés perdent l'accès ; l'abonnement reste listé « Retiré du catalogue » jusqu'à
   ce qu'ils le retirent.
 
+## Outils similaires (`catalog/specs.ts`, `catalog/similar.ts`, `llm/embeddings.ts`)
+
+Avant de créer une application, la Forge propose (au plus 3) les outils existants qui répondent déjà au besoin.
+
+- **Fiche technico-fonctionnelle** (prompt `app.fiche`) : rédigée par l'IA en arrière-plan après chaque publication,
+  avec la clé du concepteur (comptée dans la fabrication de l'outil). Besoin, utilisateurs, entrées, sorties, fonctions
+  et règles exactes, données, limites, mots du métier ; d'après le code, la demande validée, les accès déclarés, la
+  documentation et, pour un import, l'analyse fonctionnelle validée. Jamais les fichiers d'exemple. Table `tool_specs`
+  (une fiche par version). Visible par le concepteur et les administrateurs (volet « Fiche » de l'outil), qui peuvent
+  la faire rédiger à nouveau. L'administration rédige à la demande les fiches manquantes (avec sa clé).
+- **Vecteurs** : modèle d'embeddings et **clé de la plateforme** réglés dans Administration › Service IA (clé chiffrée,
+  jamais renvoyée) ; appel standard `/v1/embeddings` du proxy, consommation journalisée sans utilisateur
+  (`llm_calls.purpose = embedding:…`, fournisseur `litellm-plateforme`). Le vecteur de chaque fiche est stocké avec son
+  modèle ; après un changement de modèle, « Recalculer les vecteurs ». Sans réglage, la recherche se fait par les mots.
+- **Recherche** : droits d'abord (outils publiés que la personne pourrait ouvrir en simple membre : les siens, ceux
+  partagés avec elle, ceux du catalogue), puis BM25 sur les mots (sans accents) et cosinus sur les vecteurs du même
+  modèle, fusionnés par rang réciproque : 6 candidats au plus.
+- **Jugement** : dans le premier appel de cadrage (aucun appel en plus), les candidats sont donnés à l'IA comme
+  DONNÉES ; elle renvoie `similar` (id, pourquoi, ce qui diffère). Seuls les identifiants des candidats sont retenus.
+  Une seule fois par demande (première analyse d'une nouvelle demande d'application) ; une panne de la recherche ne
+  bloque jamais l'analyse.
+- **Pause** : quand des outils sont proposés, la demande passe à l'état `similar` ; les questions ou le plan du
+  cadrage sont mis de côté (dans le message, jamais envoyés au navigateur). Essayer (visionneuse `web/src/viewer.tsx`,
+  par-dessus la demande ; aussi utilisée par le catalogue), S'abonner, la documentation dépliée dans la carte, ou la
+  page de l'outil (`?demande=…` : lien « Revenir à ma demande ») laissent la demande en attente ; « créer quand même », ou un message écrit dans la conversation, les présente sans
+  nouvel appel à l'IA. Audit : `session.similar` (méthode, candidats et scores, outils proposés) et `session.similar-choice`.
+
 ## Modèle de données (SQLite)
 
 `users` (dont `skin`, l'apparence choisie), `groups`, `group_members`, `auth_sessions` · `config_versions` (politique, liste blanche, skills : une ligne par
 version) · `gen_sessions`, `gen_attempts` (code, artefact, rapport, avant/après de chaque essai) · `tools`,
 `tool_versions` (prompt, fournisseur/modèle, skill + version, politique + version, liste blanche + version, rapport,
-sha256, documentation validée), `tool_shares`, `tool_subscriptions` (abonnements au catalogue), `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
+sha256, documentation validée), `tool_shares`, `tool_subscriptions` (abonnements au catalogue), `tool_specs` (fiche technico-fonctionnelle de chaque version et son vecteur), `tool_contexts` (réglages et derniers dossiers de chaque utilisateur pour un outil) · `connectors`, `connector_versions` (catalogue des connecteurs : une fiche par connecteur et ses versions) · `connector_drafts` (analyses de l'assistant, 7 jours) · `connector_calls` (trace des appels aux connecteurs, rattachée à l'exécution de workflow le cas échéant) · `tool_errors` (erreurs relevées dans les outils, 30 jours) · `workflows`, `workflow_versions` (plans de workflows, une version par enregistrement) · `workflow_runs`, `workflow_run_steps` (exécutions et leur déroulé, conservés `workflows.retentionDays` jours) · `file_roots`, `file_root_access` (dossiers ouverts aux workflows par l'administration, et à qui) · `workflow_bindings` (emplacement d'un workflow relié à un dossier) · `check_results` (statistiques par règle) · `llm_calls` (utilisateur, Tokens, coût) ·
 `model_prices` · `audit_log`.
 
 ## Apparence de l'interface (skins)

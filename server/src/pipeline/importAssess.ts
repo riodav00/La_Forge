@@ -40,6 +40,8 @@ const list = (max: number, items: number) =>
         .map(cut(max)),
     ),
   );
+/** Mêmes lectures tolérantes, pour la fiche technico-fonctionnelle (catalog/specs.ts). */
+export { text as zText, required as zRequired, list as zList };
 const bool = (fallback: boolean) => z.preprocess((v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : fallback), z.boolean());
 
 export const FeatureSchema = z.object({

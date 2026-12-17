@@ -57,7 +57,10 @@ import {
   type Evaluation,
 } from './importAssess.ts';
 import { canEdit, canView, getTool } from '../catalog/access.ts';
-import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest } from './prompts.ts';
+import { findSimilar, type SimilarSearch } from '../catalog/similar.ts';
+import { scheduleSpec } from '../catalog/specs.ts';
+import { inCatalog, subscribe } from '../catalog/subscriptions.ts';
+import { buildAnalyzeRequest, buildAnswerRequest, buildReviewRequest, SIMILAR_MAX } from './prompts.ts';
 import { isTable, profileFile, type FileProfile } from './profile.ts';
 import { prepareFiles, profileOnly, type SharedFiles } from './sharing.ts';
 import { purgeToolStorage } from '../storage/stores.ts';
@@ -494,6 +497,11 @@ const AnalyzeSchema = z.object({
     })
     .optional(),
   refusal: z.object({ reason: z.string().default('hors-cadre'), message: z.string() }).optional(),
+  /** Outils existants qui répondent au même besoin (parmi les candidats fournis) : un champ mal formé est ignoré. */
+  similar: z
+    .array(z.object({ id: z.coerce.string(), why: z.string().default(''), difference: z.string().default('') }))
+    .optional()
+    .catch(undefined),
 });
 
 export function parseJsonObject(text: string): unknown {
@@ -534,6 +542,9 @@ async function analyze(id: string): Promise<void> {
   const answers = pending ? [] : json.parse<QA[]>(s.answers, []);
   const rounds = pending ? 0 : questionRounds(id);
   const profiles = json.parse<FileProfile[]>(s.profiles, []);
+  resetLog(id);
+  // Outils existants proches : une fois par demande, à sa première analyse (jamais pour une version, une copie, un import).
+  const similar = await searchSimilar(id, s, !pending && !answers.length && rounds === 0);
   const make = (dataBlock: string) =>
     buildAnalyzeRequest({
       cardTitle: card.title,
@@ -548,9 +559,9 @@ async function analyze(id: string): Promise<void> {
       diagnostics: diagnosticsFor({ id, base_attempt_id: pending ? pending.baseAttempt : s.base_attempt_id, base_tool_id: s.base_tool_id }, 3000) || undefined,
       // Filet : une nouvelle demande qui relève d'un workflow le signale (seulement si les workflows sont ouverts).
       workflow: s.mode === 'new' && !s.base_attempt_id && !pending ? workflowAlternative() : undefined,
+      similar: similar?.candidates,
     });
   let parsed: z.infer<typeof AnalyzeSchema>;
-  resetLog(id);
   try {
     const provider = providerForUser(s.user_id);
     if (profiles.length) startStep(id, `Lecture de vos fichiers d'exemple (${plural(profiles.length, 'fichier')})`);
@@ -590,17 +601,127 @@ async function analyze(id: string): Promise<void> {
   }
   if (parsed.status === 'refused' && parsed.refusal) {
     setStatus(id, 'refused', { progress: null, refusal: JSON.stringify(parsed.refusal), user_message: parsed.refusal.message });
-  } else if (parsed.status === 'questions' && parsed.questions?.length && rounds < MAX_QUESTION_ROUNDS) {
-    const questions = parsed.questions.slice(0, 3).map((q, i) => ({ ...q, id: q.id || `q${i + 1}`, choices: q.choices.slice(0, 6) }));
-    addMessage(id, 'assistant', 'questions', 'Quelques précisions avant de commencer :', { questions });
-    setStatus(id, 'questions', { progress: null, questions: JSON.stringify(questions) });
-  } else if (parsed.plan) {
-    addMessage(id, 'assistant', 'plan', parsed.plan.summary, { plan: parsed.plan });
-    setStatus(id, 'plan', { progress: null, plan: JSON.stringify(parsed.plan) });
+  } else {
+    const next: Deferred =
+      parsed.status === 'questions' && parsed.questions?.length && rounds < MAX_QUESTION_ROUNDS
+        ? { kind: 'questions', questions: parsed.questions.slice(0, 3).map((q, i) => ({ ...q, id: q.id || `q${i + 1}`, choices: q.choices.slice(0, 6) })) }
+        : parsed.plan
+          ? { kind: 'plan', plan: parsed.plan }
+          : { kind: 'error' };
+    // Outils existants proposés : la demande s'arrête là, le temps de les regarder. Questions ou plan suivent si
+    // l'utilisateur choisit de créer quand même (ou écrit dans la conversation), sans nouvel appel à l'IA.
+    if (similar && next.kind !== 'error' && proposeSimilar(id, s.user_id, similar, parsed.similar ?? [], next)) setStatus(id, 'similar', { progress: null });
+    else applyOutcome(id, next);
+  }
+  audit(s.user_id, `session.${parsed.status}`, 'session', id);
+}
+
+type Deferred =
+  | { kind: 'questions'; questions: { id: string; question: string; choices: string[]; allowFreeText: boolean }[] }
+  | { kind: 'plan'; plan: NonNullable<z.infer<typeof AnalyzeSchema>['plan']> }
+  | { kind: 'error' };
+
+/** Résultat du cadrage présenté à l'utilisateur : questions, plan à valider, ou demande à préciser. */
+function applyOutcome(id: string, next: Deferred) {
+  if (next.kind === 'questions') {
+    addMessage(id, 'assistant', 'questions', 'Quelques précisions avant de commencer :', { questions: next.questions });
+    setStatus(id, 'questions', { progress: null, questions: JSON.stringify(next.questions) });
+  } else if (next.kind === 'plan') {
+    addMessage(id, 'assistant', 'plan', next.plan.summary, { plan: next.plan });
+    setStatus(id, 'plan', { progress: null, plan: JSON.stringify(next.plan) });
   } else {
     setStatus(id, 'error', { progress: null, user_message: "Nous n'avons pas pu reformuler votre demande. Pouvez-vous la préciser ?", error_detail: 'Réponse de cadrage incomplète' });
   }
-  audit(s.user_id, `session.${parsed.status}`, 'session', id);
+}
+
+// ------------------------------------------------------------------ Outils similaires
+
+/**
+ * Recherche des outils proches pour la première analyse d'une nouvelle demande. Ne bloque jamais : sans résultat ou
+ * en cas d'erreur, l'analyse continue sans candidats (l'erreur est journalisée dans l'audit).
+ */
+async function searchSimilar(id: string, s: SessionRow, first: boolean): Promise<SimilarSearch | null> {
+  if (!first || s.mode !== 'new' || s.base_attempt_id) return null;
+  if (one('SELECT 1 FROM session_messages WHERE session_id = ? AND kind = ?', [id, 'similar'])) return null;
+  const user = one<User>('SELECT * FROM users WHERE id = ?', [s.user_id]);
+  if (!user) return null;
+  try {
+    startStep(id, 'Recherche d’outils existants proches de votre demande');
+    const r = await findSimilar(user, s.description);
+    endStep(id, 'done', [r.candidates.length ? `${plural(r.candidates.length, 'outil')} à examiner` : 'Aucun outil proche']);
+    if (r.degraded) audit(s.user_id, 'session.similar-degraded', 'session', id, { error: r.degraded });
+    return r.candidates.length ? r : null;
+  } catch (e) {
+    if (e instanceof Cancelled) throw e;
+    endStep(id, 'done', ['Recherche indisponible : la demande continue sans elle.']);
+    audit(s.user_id, 'session.similar-error', 'session', id, { error: (e as Error).message });
+    return null;
+  }
+}
+
+/** Message « outils similaires » : seulement ceux que l'IA a retenus PARMI les candidats (jamais un autre identifiant). */
+function proposeSimilar(id: string, userId: number, search: SimilarSearch, chosen: { id: string; why: string; difference: string }[], next: Deferred): boolean {
+  const byId = new Map(search.candidates.map((c) => [c.id, c]));
+  const seen = new Set<string>();
+  const tools = chosen
+    .filter((c) => byId.has(c.id) && !seen.has(c.id) && seen.add(c.id))
+    .slice(0, SIMILAR_MAX)
+    .map((c) => {
+      const t = getTool(c.id)!;
+      const owner = one<{ display_name: string }>('SELECT display_name FROM users WHERE id = ?', [t.owner_id]);
+      const hasDoc = Boolean(one('SELECT 1 FROM tool_versions WHERE tool_id = ? AND version = ? AND doc IS NOT NULL', [t.id, t.current_version]));
+      return {
+        id: t.id,
+        name: t.name,
+        description: t.description ?? '',
+        cardId: t.card_id,
+        version: t.current_version,
+        owner: owner?.display_name ?? '',
+        mine: t.owner_id === userId,
+        inCatalog: inCatalog(t),
+        hasDoc,
+        why: c.why.trim().slice(0, 400),
+        difference: c.difference.trim().slice(0, 400),
+      };
+    });
+  audit(userId, 'session.similar', 'session', id, {
+    method: search.method,
+    candidates: search.candidates.map((c) => ({ id: c.id, ...c.score })),
+    proposed: tools.map((t) => t.id),
+  });
+  if (!tools.length) return false;
+  addMessage(
+    id,
+    'assistant',
+    'similar',
+    tools.length === 1 ? 'Un outil existant répond peut-être déjà à votre besoin :' : 'Des outils existants répondent peut-être déjà à votre besoin :',
+    { tools, next },
+  );
+  return true;
+}
+
+/** Fin de la pause « outils similaires » : questions ou plan mis de côté, présentés maintenant. */
+function resumeAfterSimilar(id: string) {
+  const msg = one<{ id: number; data: string | null }>("SELECT id, data FROM session_messages WHERE session_id = ? AND kind = 'similar' ORDER BY id DESC LIMIT 1", [id]);
+  const data = json.parse<{ next?: Deferred }>(msg?.data ?? null, {});
+  applyOutcome(id, data.next ?? { kind: 'error' });
+}
+
+/** essayé (visionneuse), page de l'outil ouverte, abonnement, documentation lue, ou « créer quand même ». */
+export type SimilarChoice = 'try' | 'open' | 'subscribe' | 'doc' | 'dismiss';
+
+/** Choix de l'utilisateur devant les outils similaires : audit ; « subscribe » abonne, « dismiss » reprend la demande. */
+export function similarChoice(id: string, user: User, choice: SimilarChoice, toolId?: string): void {
+  const s = ownSession(id, user);
+  const msg = one<{ id: number; data: string | null }>("SELECT id, data FROM session_messages WHERE session_id = ? AND kind = 'similar' ORDER BY id DESC LIMIT 1", [s.id]);
+  if (!msg) throw new UserError('Aucun outil similaire proposé pour cette demande.', 404);
+  const data = json.parse<{ tools: { id: string }[]; choices?: { choice: string; toolId?: string; at: string }[] }>(msg.data, { tools: [] });
+  if (choice !== 'dismiss' && !data.tools.some((t) => t.id === toolId)) throw new UserError('Outil non proposé pour cette demande.', 404);
+  if (choice === 'subscribe') subscribe(toolId!, user);
+  data.choices = [...(data.choices ?? []), { choice, ...(toolId && choice !== 'dismiss' ? { toolId } : {}), at: new Date().toISOString() }];
+  run('UPDATE session_messages SET data = ? WHERE id = ?', [JSON.stringify(data), msg.id]);
+  audit(user.id, 'session.similar-choice', 'session', id, { choice, toolId });
+  if (choice === 'dismiss' && s.status === 'similar') resumeAfterSimilar(id);
 }
 
 /** Code sur lequel porte une question : version d'essai en cours, sinon version de départ, sinon outil publié. */
@@ -692,7 +813,7 @@ export function answerQuestions(id: string, user: User, answers: Record<string, 
 
 export function reviseDescription(id: string, user: User, description: string): void {
   const s = ownSession(id, user);
-  if (!['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'answered'].includes(s.status)) throw new UserError('La demande ne peut pas être modifiée maintenant.');
+  if (!['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'answered', 'similar'].includes(s.status)) throw new UserError('La demande ne peut pas être modifiée maintenant.');
   if (description.trim().length < 5) throw new UserError('Décrivez en quelques mots ce que doit faire l\'outil.');
   setStatus(id, 'analyzing', {
     description: description.trim().slice(0, 4000),
@@ -713,7 +834,7 @@ export function reviseDescription(id: string, user: User, description: string): 
 const MAX_CONTEXT = 16000;
 
 /** États où l'utilisateur peut écrire dans la conversation (l'interface s'aligne sur cette liste). */
-const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered', 'doc_review'];
+const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'nonconforming', 'stopped', 'answered', 'doc_review', 'similar'];
 
 /**
  * Message libre dans la conversation. L'analyse dit s'il s'agit d'une simple question (réponse, rien ne change) ou
@@ -721,7 +842,12 @@ const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'n
  * modification porte sur son code (et non sur une page blanche). D'ici là, le message reste en attente.
  */
 export function sendMessage(id: string, user: User, message: string): void {
-  const s = ownSession(id, user);
+  let s = ownSession(id, user);
+  // Écrire pendant la pause « outils similaires » vaut « créer quand même » : la demande reprend, ce message la complète.
+  if (s.status === 'similar' && message.trim().length >= 2) {
+    similarChoice(id, user, 'dismiss');
+    s = ownSession(id, user);
+  }
   if (s.mode === 'doc') throw new UserError('Pour faire modifier la documentation, utilisez le champ prévu sous celle-ci.');
   if (!WRITABLE.includes(s.status)) throw new UserError('Patientez : la Forge traite votre demande.');
   const text = message.trim();
@@ -2038,6 +2164,7 @@ export function deleteTool(toolId: string, user: User): void {
     run('DELETE FROM tool_subscriptions WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_errors WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_contexts WHERE tool_id = ?', [toolId]);
+    run('DELETE FROM tool_specs WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tool_versions WHERE tool_id = ?', [toolId]);
     run('DELETE FROM tools WHERE id = ?', [toolId]);
   });
@@ -2137,6 +2264,8 @@ export function publish(id: string, user: User, input: PublishInput, doc: string
   });
   deleteSamples(id);
   audit(user.id, 'tool.publish', 'tool', toolId, { session: id, mode: s.mode, sha256: attempt.sha256, visibility: input.visibility, doc: !!doc });
+  // Fiche technico-fonctionnelle (recherche des outils similaires) : en arrière-plan, Tokens du concepteur.
+  scheduleSpec(toolId, getTool(toolId)!.current_version, user.id);
   return toolId;
 }
 
@@ -2549,6 +2678,8 @@ function sessionMessages(s: SessionRow, attempts?: AttemptRow[]): ChatMessage[] 
       const a = list.find((x) => x.id === data.attemptId);
       data.report = userReport(json.parse<CheckReport | null>(a?.report, null));
     }
+    // Questions ou plan mis de côté pendant la pause « outils similaires » : présentés seulement après le choix.
+    if (m.kind === 'similar' && data) delete data.next;
     return { id: `${s.id}-${m.id}`, role: m.role, kind: m.kind, text: m.text, data, at: m.created_at };
   });
 }

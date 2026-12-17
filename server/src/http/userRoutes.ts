@@ -8,11 +8,13 @@ import { all, json, one, run } from '../core/db.ts';
 import { fixRequest, userReport } from '../core/reportView.ts';
 import type { CheckReport } from '../checks/types.ts';
 import { canEdit, canView, getTool, isUsable } from '../catalog/access.ts';
+import { regenerateSpec, toolSpecView } from '../catalog/specs.ts';
 import { inCatalog, listCatalog, listSubscriptions, markSeen, subscribe, subscription, unsubscribe } from '../catalog/subscriptions.ts';
 import {
   abandon,
   answerQuestions,
   confirmPlan,
+  similarChoice,
   createImport,
   createSession,
   deleteTool,
@@ -345,6 +347,32 @@ export function userRoutes(app: FastifyInstance) {
   app.get('/api/tools/:id/conversation', async (req) => {
     const user = requireUser(req);
     return toolConversation((req.params as { id: string }).id, user);
+  });
+
+  /** Choix devant les outils similaires proposés au cadrage (audit ; « subscribe » abonne réellement). */
+  app.post('/api/sessions/:id/similar', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ choice: z.enum(['try', 'open', 'subscribe', 'doc', 'dismiss']), toolId: z.string().max(64).optional() }).parse(req.body);
+    similarChoice((req.params as { id: string }).id, user, body.choice, body.toolId);
+    return { ok: true };
+  });
+
+  /** Fiche technico-fonctionnelle de la version actuelle : concepteur et administrateurs. */
+  app.get('/api/tools/:id/spec', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+    return toolSpecView(tool.id, tool.current_version);
+  });
+
+  /** Nouvelle rédaction de la fiche (Tokens de la personne qui la demande). */
+  app.post('/api/tools/:id/spec', async (req) => {
+    const user = requireUser(req);
+    const tool = getTool((req.params as { id: string }).id);
+    if (!tool || !canEdit(tool, user)) throw new UserError('Outil introuvable', 404);
+    if (tool.status !== 'published') throw new UserError('Seul un outil publié a une fiche.');
+    regenerateSpec(tool.id, user);
+    return toolSpecView(tool.id, tool.current_version);
   });
 
   app.post('/api/sessions/:id/confirm', async (req) => {

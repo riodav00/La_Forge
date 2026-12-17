@@ -3,12 +3,12 @@
  * et s'y abonner pour le retrouver dans « Mes outils ». Un administrateur peut retirer un outil du catalogue.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { api, type Card, type ToolSummary } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { ErrorMsg, formatDate, Spinner } from '../components.tsx';
 import { ToolDocPanel } from '../documentation.tsx';
 import { CardIcon, IconBook, IconCheck, IconPlay, IconPlus } from '../icons.tsx';
+import { ToolViewer } from '../viewer.tsx';
 
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -19,6 +19,8 @@ export function StorePage() {
   const [query, setQuery] = useState('');
   const [type, setType] = useState<string | null>(null);
   const [doc, setDoc] = useState<string | null>(null);
+  // Essai dans la visionneuse : le catalogue reste à l'écran (filtres, défilement).
+  const [trying, setTrying] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -99,7 +101,7 @@ export function StorePage() {
                 </div>
               </div>
               <div className="actions">
-                <Link className="btn secondaire petit" to={`/outils/${t.id}`}><IconPlay /> Essayer</Link>
+                <button className="btn secondaire petit" onClick={() => setTrying(t.id)}><IconPlay /> Essayer</button>
                 <button className={`btn secondaire petit${doc === t.id ? ' actif' : ''}`} onClick={() => setDoc(doc === t.id ? null : t.id)}>
                   <IconBook /> {t.hasDoc ? 'Documentation' : 'Documentation (non rédigée)'}
                 </button>
@@ -122,6 +124,27 @@ export function StorePage() {
           ))}
         </div>
       )}
+      {(() => {
+        const t = tools?.find((x) => x.id === trying);
+        if (!t) return null;
+        return (
+          <ToolViewer
+            toolId={t.id}
+            name={t.name}
+            version={t.current_version}
+            pageUrl={`/outils/${t.id}`}
+            actions={
+              !t.mine &&
+              (t.subscribed ? (
+                <span className="aide abonne"><IconCheck /> Abonné</span>
+              ) : (
+                <button className="btn petit" onClick={() => toggle(t)}><IconPlus /> S'abonner</button>
+              ))
+            }
+            onClose={() => setTrying(null)}
+          />
+        );
+      })()}
     </div>
   );
 }
