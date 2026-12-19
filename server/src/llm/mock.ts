@@ -139,6 +139,12 @@ export class MockProvider implements LlmProvider {
           if (req.onText) for (let i = 40; i < out.length; i += 40) req.onText(out.slice(0, i));
           return out;
         }
+        case 'agent_design':
+          return mockAgentDesign(req.system, req.messages[0].content);
+        case 'agent_doc':
+          return mockAgentDoc(all);
+        case 'agent_spec':
+          return mockSpec(all);
         case 'workflow_build': {
           const r = this.workflowBuild(req.messages);
           if (r.truncated) return { truncated: r.text };
@@ -550,4 +556,70 @@ function mockDoc(all: string, onText?: (text: string) => void): string {
   ].join('\n');
   if (onText) for (let i = 200; i < text.length; i += 200) onText(text.slice(0, i));
   return text;
+}
+
+/**
+ * Conception d'agent simulée. [[mock:agent-questions]] : questions (première série seulement) ;
+ * [[mock:agent-refus]] : refus ; [[mock:agent-outil-inconnu]] : propose un service non ouvert (retiré par la Forge).
+ * Sinon : fiche proposée (avec un espace de stockage si la consigne en propose un et que la demande parle de notes).
+ */
+function mockAgentDesign(system: string, user: string): string {
+  const message = user.split("Dernier message de l'utilisateur :\n").at(-1) ?? '';
+  // Agents existants proches : ceux qui partagent au moins deux mots significatifs avec la demande.
+  const need = mockWords(message);
+  const similar = [...user.matchAll(/<agent id="([^"]+)">\n([\s\S]*?)\n<\/agent>/g)]
+    .filter(([, , text]) => !message.includes('[[mock:pas-similaire]]') && [...mockWords(text)].filter((w) => need.has(w)).length >= 2)
+    .map(([, id]) => ({ id, why: 'Il fait déjà cela (simulation).', difference: "Rien d'essentiel." }));
+  const out = mockAgentDesignAnswer(system, user, message);
+  return similar.length ? JSON.stringify({ ...JSON.parse(out), similar }) : out;
+}
+
+/** Documentation d'agent simulée, aux sections imposées. [[mock:doc-agent-panne]] : réponse sans sections. */
+function mockAgentDoc(all: string): string {
+  const name = all.match(/^Nom : (.+)$/m)?.[1] ?? 'Agent';
+  if (all.includes('[[mock:doc-agent-panne]]')) return `# ${name}\n\nRien.`;
+  return [
+    `# ${name}`,
+    '',
+    'Documentation simulée.',
+    '## À quoi sert cet agent',
+    all.match(/^Description : (.+)$/m)?.[1] ?? 'Il aide l’utilisateur.',
+    '## Comment l’utiliser',
+    '1. Ouvrez la conversation.',
+    '## Ce qu’il peut consulter ou modifier',
+    '- Rien.',
+    '## Limites et bonnes pratiques',
+    '- Vérifiez ses réponses.',
+    '## Données conservées et confidentialité',
+    'Les conversations sont chiffrées.',
+  ].join('\n');
+}
+
+function mockAgentDesignAnswer(system: string, user: string, message: string): string {
+  if (message.includes('[[mock:agent-refus]]'))
+    return JSON.stringify({ status: 'refused', message: "Un agent ne peut pas envoyer d'e-mails. Il peut en revanche rédiger un brouillon que vous enverrez vous-même." });
+  if (message.includes('[[mock:agent-questions]]') && !user.includes('Échanges précédents'))
+    return JSON.stringify({ status: 'questions', message: 'Quelques précisions :', questions: [{ id: 'q1', question: 'Pour qui est cet agent ?', choices: ['Moi seul', 'Mon équipe'] }] });
+  const existing = user.match(/<<<FICHE\n([\s\S]*?)\nFICHE>>>/)?.[1];
+  const current = existing ? (JSON.parse(existing) as Record<string, unknown>) : null;
+  const store = system.match(/tool "([^"]+)" \/ store "([^"]+)"/);
+  const tools: unknown[] = [];
+  if (store && /note/i.test(message)) tools.push({ kind: 'store', tool: store[1], store: store[2], access: /modifi|enregistr/i.test(message) ? 'read_write' : 'read' });
+  if (message.includes('[[mock:agent-outil-inconnu]]')) tools.push({ kind: 'connector', operation: 'inconnu.envoyer' });
+  const spec = current
+    ? { ...current, instructions: `${String(current.instructions)}\nNouvelle consigne : ${message.slice(0, 200)}` }
+    : {
+        name: 'Assistant simulé',
+        description: `Agent conçu d'après : ${message.slice(0, 120)}`,
+        // [[mock:agent-les-deux]] : conversation et résultat structuré (ex. extracteur de factures interrogeable).
+        usages: { conversation: true, structured: message.includes('[[mock:agent-les-deux]]') },
+        ...(message.includes('[[mock:agent-les-deux]]') ? { output: { fournisseur: 'string', ttc: 'number' } } : {}),
+        instructions: `Tu aides l'utilisateur : ${message.slice(0, 300)}\nRéponds en français, simplement.`,
+        welcome: 'Bonjour, que puis-je faire pour vous ?',
+        starters: ['Que sais-tu faire ?'],
+        tools,
+        native: { documents: true, codeInterpreter: false, webSearch: false },
+        confirmWrites: true,
+      };
+  return JSON.stringify({ status: 'proposal', summary: current ? 'Consigne ajoutée.' : 'Voici un agent qui répond à votre besoin.', changes: current ? ['Consigne ajoutée'] : [], spec });
 }

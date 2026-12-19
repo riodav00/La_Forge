@@ -258,8 +258,8 @@ export function setConversation(id: string, fields: Partial<Pick<ConversationRow
 
 export function listConversations(user: User, agentId: string, channel?: Channel, limit = 20) {
   migrateStudio();
-  return all<{ id: string; title: string | null; turns: number; updated_at: string; channel: Channel }>(
-    `SELECT id, title, turns, updated_at, channel FROM agent_conversations WHERE user_id = ? AND agent_id = ? ${channel ? 'AND channel = ?' : ''}
+  return all<{ id: string; title: string | null; turns: number; updated_at: string; channel: Channel; agent_version: number }>(
+    `SELECT id, title, turns, updated_at, channel, agent_version FROM agent_conversations WHERE user_id = ? AND agent_id = ? ${channel ? 'AND channel = ?' : ''}
       ORDER BY updated_at DESC LIMIT ?`,
     channel ? [user.id, agentId, channel, limit] : [user.id, agentId, limit],
   );

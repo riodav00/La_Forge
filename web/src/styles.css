@@ -903,6 +903,7 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .ligne-workflow { cursor: pointer; }
 .ligne-workflow:focus-visible { box-shadow: var(--anneau); outline: none; }
 .badge.type-workflow { background: var(--indigo-fond); color: var(--indigo); border-color: var(--indigo-bord); }
+.badge.type-agent { background: var(--vert-fond); color: var(--vert); border-color: var(--vert-bord); }
 
 /* Workflows : pièces jointes de la conversation */
 .pieces-wf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; }
@@ -1205,14 +1206,6 @@ details.similaires .liste-similaires { margin-top: 10px; }
 
 /* ------------------------------------------------------------------ Studio : page et éditeur */
 .titre-ligne { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.agent-carte { color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 6px; }
-.agent-carte-tete { display: flex; align-items: center; gap: 8px; }
-.agent-carte-tete h3 { margin: 0; }
-.agent-carte-pied { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; }
-.studio-editeur { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; padding: 24px 28px 48px; align-items: start; }
-.studio-volet { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 96px); }
-.studio-essai { display: flex; flex-direction: column; gap: 8px; min-height: 420px; flex: 1; }
-.studio-essai .agent-conv { min-height: 420px; }
 .studio-champs { border: 0; padding: 0; margin: 0; min-width: 0; }
 .studio-champs .champ { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .studio-champs .grille-quotas { margin-left: 0; }
@@ -1228,5 +1221,47 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .studio-facteurs .plus > span { color: var(--vert); }
 .studio-versions { padding-left: 18px; }
 @media (max-width: 1000px) { .studio-editeur { grid-template-columns: 1fr; } .studio-volet { position: static; max-height: none; } }
-.studio-boutons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.studio-exemples { width: auto; }
+
+/* ------------------------------------------------------------------ Studio : conception assistée */
+.concepteur-carte { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 16px; }
+.concepteur { display: flex; flex-direction: column; border: 1px solid var(--bord); border-radius: var(--rayon); overflow: hidden; background: var(--surface); }
+.concepteur-fil { max-height: 560px; min-height: 220px; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.concepteur .composer { position: static; padding: 8px; background: var(--surface); border-top: 1px solid var(--bord); }
+.concepteur-question { margin: 8px 0; }
+.concepteur-proposition { border: 1px solid var(--bord-fort); border-radius: var(--rayon-sm); background: var(--surface); padding: 10px 12px; margin-top: 6px; }
+.concepteur-proposition-msg { max-width: 100%; width: 100%; }
+.concepteur-liste { margin: 6px 0; padding-left: 18px; }
+.concepteur-consignes { white-space: pre-wrap; font-size: .84rem; max-height: 260px; overflow: auto; background: var(--fond); border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 8px; }
+.agent-msg .bulle.refus { background: var(--orange-fond); border-color: var(--orange-bord); color: var(--orange-texte); }
+
+/* Studio : assistant de création d'un agent (frise des phases, comme les applications et les workflows) */
+.assistant-agent { height: calc(100vh - 230px); position: relative; }
+/* Page d'un agent : disposée comme celle d'une application (essai au centre, volet à droite). */
+.zone-essai { padding: 14px 18px 0; gap: 10px; background: var(--fond); }
+.zone-essai .agent-conv { flex: 1; min-height: 0; max-width: 920px; width: 100%; margin: 0 auto 14px; }
+.zone-essai > .message { max-width: 920px; width: 100%; margin: 0 auto; }
+.essai-tete { display: flex; align-items: center; gap: 10px; max-width: 920px; width: 100%; margin: 0 auto; flex-wrap: wrap; }
+.volet-agent { width: 500px; }
+.volet-agent .assistant-agent { height: calc(100% - 52px); min-height: 420px; }
+.volet-agent { display: flex; flex-direction: column; }
+.volet-agent .onglets { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: thin; }
+.volet-agent .onglets > button { padding-left: 6px; padding-right: 6px; font-size: .88rem; white-space: nowrap; flex: none; }
+.volet-agent .studio-champs .carte { padding: 12px 14px; }
+.pastille-confiance { width: auto !important; padding: 0 10px !important; gap: 6px; font-weight: 600; font-size: .86rem; color: var(--encre) !important; border-color: var(--bord) !important; }
+.pastille-confiance .feu { margin-top: 0; }
+.essai-structure { position: relative; flex: 1; min-height: 0; overflow: auto; max-width: 920px; width: 100%; margin: 0 auto 14px; display: flex; flex-direction: column; gap: 10px; }
+.essai-structure .carte { margin: 0; }
+.essai-structure .pieces { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tableau-resultat { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: .9rem; }
+.tableau-resultat th { text-align: left; padding: 5px 10px; width: 30%; color: var(--texte-doux); font-weight: 600; border-top: 1px solid var(--bord-leger); }
+.tableau-resultat td { padding: 5px 10px; border-top: 1px solid var(--bord-leger); }
+.studio-usage { margin: 14px 0 6px; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--texte-doux); }
+.panneau-confiance .feu { margin-right: 4px; }
+.chat-agent .assistant-agent { height: calc(100vh - 260px); }
+.agent-conv { position: relative; }
+.phases-agent { display: flex; gap: 6px; list-style: none; margin: 0 0 4px; padding: 0; flex-wrap: wrap; }
+.phases-agent li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--bord); border-radius: 999px; font-size: .8rem; color: var(--texte-doux); background: var(--surface); }
+.phases-agent li .num { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; background: var(--fond); font-size: .72rem; font-weight: 600; }
+.phases-agent li.courante { border-color: var(--accent, var(--bord-fort)); color: var(--texte); font-weight: 600; }
+.phases-agent li.faite { color: var(--vert); border-color: var(--vert-bord); background: var(--vert-fond); }
+.phases-agent li.faite .num { background: none; }

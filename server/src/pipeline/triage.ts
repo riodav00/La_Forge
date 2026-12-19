@@ -27,6 +27,7 @@ import { enabledModules } from '../modules/registry.ts';
 import type { SampleFile } from '../modules/types.ts';
 import { acceptedExtensions } from '../workflows/attachments.ts';
 import { createFromDescription, workflowCard, workflowSkills } from '../workflows/assistant.ts';
+import { agentCard, createAgentDraft } from '../studio/assistant.ts';
 import { createSession, parseJsonObject, sessionRequest, UserError } from './orchestrator.ts';
 import { profileFile, type FileProfile } from './profile.ts';
 import { closeStep, estimate, openStep, plural, type ProgressStep } from './progress.ts';
@@ -37,7 +38,7 @@ export const TRIAGE_MAX_QUESTIONS = 3;
 
 export interface CreationCard {
   id: string;
-  kind: 'tool' | 'workflow';
+  kind: 'tool' | 'workflow' | 'agent';
   title: string;
   description: string;
   icon: string;
@@ -61,7 +62,8 @@ export function creationCards(): CreationCard[] {
     })),
   );
   const workflow = workflowCard();
-  return workflow ? [...cards, workflow] : cards;
+  const agent = agentCard();
+  return [...cards, ...(workflow ? [workflow] : []), ...(agent ? [agent] : [])];
 }
 
 /** Cartes entre lesquelles l'IA peut orienter (celles que l'utilisateur voit). */
@@ -72,6 +74,7 @@ function choices(): CreationCard[] {
 /** Cadre du type de création : le skill de la carte et ce que la Forge lui permet, ou les skills des workflows. */
 function scopeOf(card: CreationCard, userId?: number): string {
   if (card.kind === 'workflow') return workflowSkills().map((s) => s.skill.scope.trim()).join('\n');
+  if (card.kind === 'agent') return card.description;
   try {
     const skill = currentSkill(card.skill).content;
     const possible = toolPossibilities(skill, userId);
@@ -374,7 +377,7 @@ function filesFor(r: Row, accepted: string[]): SampleFile[] {
 }
 
 /** Crée l'application ou le workflow choisi, avec le récapitulatif comme demande : la conversation de création démarre aussitôt. */
-export function createFromTriage(id: string, user: User, cardId: string): { kind: 'tool' | 'workflow'; id: string } {
+export function createFromTriage(id: string, user: User, cardId: string): { kind: 'tool' | 'workflow' | 'agent'; id: string } {
   const r = ownTriage(id, user);
   const decision = json.parse<TriageDecision | null>(r.decision, null);
   if (r.status === 'working' || !decision) throw new UserError("Attendez la recommandation de l'IA avant de lancer la création.", 409);
@@ -384,7 +387,9 @@ export function createFromTriage(id: string, user: User, cardId: string): { kind
   const created =
     card.kind === 'workflow'
       ? { kind: 'workflow' as const, id: createFromDescription(user, decision.summary, files) }
-      : { kind: 'tool' as const, id: createSession({ user, cardId: card.id, description: decision.summary, files }) };
+      : card.kind === 'agent'
+        ? { kind: 'agent' as const, id: createAgentDraft(user, decision.summary, files) }
+        : { kind: 'tool' as const, id: createSession({ user, cardId: card.id, description: decision.summary, files }) };
   audit(user.id, 'triage.create-from', 'triage', id, { card: card.id, recommended: decision.cardId, created: created.id });
   return created;
 }
@@ -408,6 +413,7 @@ export function buildTriageRequest(args: { userId?: number; cards: CreationCard[
     return renderPrompt('triage', 'type', {
       identifiant: c.id,
       workflow: c.kind === 'workflow',
+      agent: c.kind === 'agent',
       titre: c.title,
       description: c.description,
       cadre: scope ? scope.replace(/^/gm, '    ') : '',

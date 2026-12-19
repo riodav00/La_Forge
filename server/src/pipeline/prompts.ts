@@ -55,13 +55,19 @@ function oneLine(v: string, max: number): string {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
+/** Ce qu'une application peut faire d'un agent, d'après ses usages. */
+function usageText(u: { conversation: boolean; structured: boolean }): string {
+  const parts = [u.structured ? "traitement confié par l'application, résultat structuré (run)" : '', u.conversation ? "conversation affichée dans l'application (chat)" : ''];
+  return parts.filter(Boolean).join(' ou ');
+}
+
 /** Agents du Studio que l'utilisateur peut intégrer (les siens, ceux du catalogue) : l'application peut les interroger. */
 function agentPossibility(userId: number | null): string[] {
   if (userId === null) return [];
   const agents = agentsForAuthor(userId);
   if (!agents.length) return [];
   const list = agents
-    .map((a) => `« ${oneLine(a.name, 80)} » (${a.mode === 'task' ? 'traitement confié par l\'application' : 'conversation affichée dans l\'application'}${a.description ? ' : ' + oneLine(a.description, 160) : ''})`)
+    .map((a) => `« ${oneLine(a.name, 80)} » (${usageText(a.usages)}${a.description ? ' : ' + oneLine(a.description, 160) : ''})`)
     .join(' ; ');
   return [renderPrompt('app.cadrage', 'possibilite_agents', { agents: list })];
 }

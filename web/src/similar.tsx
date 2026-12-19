@@ -149,7 +149,7 @@ function SimilarList({ tools, actions }: { tools: SimilarTool[]; actions?: (t: S
 
 // ------------------------------------------------------------------ Fiche technico-fonctionnelle
 
-interface ToolSpec {
+export interface ToolSpec {
   summary: string;
   users: string;
   inputs: string[];
@@ -194,13 +194,6 @@ export function ToolSpecPanel({ toolId, published }: { toolId: string; published
 
   if (!view) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
   const s = view.spec;
-  const list = (title: string, items: string[]) =>
-    items.length > 0 && (
-      <>
-        <h4>{title}</h4>
-        <ul>{items.map((x) => <li key={x}>{x}</li>)}</ul>
-      </>
-    );
   return (
     <div className="fiche-outil">
       <ErrorMsg error={error} />
@@ -213,23 +206,7 @@ export function ToolSpecPanel({ toolId, published }: { toolId: string; published
       {view.status === 'error' && <div className="message attention">La rédaction de la fiche a échoué : {view.error}</div>}
       {s && view.status !== 'pending' && (
         <>
-          <p>{s.summary}</p>
-          {s.users && <p><span className="etiquette">Pour qui</span> {s.users}</p>}
-          {list('Entrées', s.inputs)}
-          {list('Sorties', s.outputs)}
-          <h4>Fonctions</h4>
-          <ul>
-            {s.features.map((f) => (
-              <li key={f.title}>
-                <strong>{f.title}</strong>
-                {f.description && <> : {f.description}</>}
-                {f.rules.length > 0 && <ul>{f.rules.map((r) => <li key={r}>{r}</li>)}</ul>}
-              </li>
-            ))}
-          </ul>
-          {list('Données manipulées', s.dataHandled)}
-          {list('Limites', s.limits)}
-          {s.keywords.length > 0 && <p><span className="etiquette">Mots-clés</span> {s.keywords.join(', ')}</p>}
+          <SpecSheet spec={s} />
           <p className="aide">
             Version {view.version} · {formatDate(view.updatedAt)}{view.model ? ` · ${view.model}` : ''} · {view.indexed ? 'recherche par le sens et par les mots' : 'recherche par les mots'}
           </p>
@@ -242,5 +219,37 @@ export function ToolSpecPanel({ toolId, published }: { toolId: string; published
       )}
       {!published && <p className="aide">Un outil archivé n'est proposé à personne ; sa fiche est conservée.</p>}
     </div>
+  );
+}
+
+/** Contenu d'une fiche technico-fonctionnelle (outils et agents : même format). */
+export function SpecSheet({ spec: s }: { spec: ToolSpec }) {
+  const list = (title: string, items: string[]) =>
+    items.length > 0 && (
+      <>
+        <h4>{title}</h4>
+        <ul>{items.map((x) => <li key={x}>{x}</li>)}</ul>
+      </>
+    );
+  return (
+    <>
+      <p>{s.summary}</p>
+      {s.users && <p><span className="etiquette">Pour qui</span> {s.users}</p>}
+      {list('Entrées', s.inputs)}
+      {list('Sorties', s.outputs)}
+      <h4>Fonctions</h4>
+      <ul>
+        {s.features.map((f) => (
+          <li key={f.title}>
+            <strong>{f.title}</strong>
+            {f.description && <> : {f.description}</>}
+            {f.rules.length > 0 && <ul>{f.rules.map((r) => <li key={r}>{r}</li>)}</ul>}
+          </li>
+        ))}
+      </ul>
+      {list('Données manipulées', s.dataHandled)}
+      {list('Limites', s.limits)}
+      {s.keywords.length > 0 && <p><span className="etiquette">Mots-clés</span> {s.keywords.join(', ')}</p>}
+    </>
   );
 }

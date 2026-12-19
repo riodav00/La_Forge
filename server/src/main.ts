@@ -9,6 +9,7 @@ import { buildApp, buildToolsApp } from './http/server.ts';
 import { closeBrowser } from './checks/runtime.ts';
 import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
 import { recoverInterruptedAssistants } from './workflows/assistant.ts';
+import { recoverAgentAssistants } from './studio/assistant.ts';
 import { cleanupToolStorage } from './storage/stores.ts';
 import { purgeToolErrors } from './core/toolErrors.ts';
 import { loadPrompts } from './core/promptTemplates.ts';
@@ -30,6 +31,8 @@ async function main() {
   const assisted = recoverInterruptedAssistants();
   if (assisted) console.log(`  ${assisted} traitement(s) de l'assistant des workflows interrompu(s) par l'arrêt du serveur.`);
   migrateStudio();
+  const designs = recoverAgentAssistants();
+  if (designs) console.log(`  ${designs} traitement(s) de l'assistant des agents interrompu(s) par l'arrêt du serveur.`);
   const turns = recoverInterruptedTurns();
   if (turns) console.log(`  ${turns} réponse(s) d'agent interrompue(s) par l'arrêt du serveur.`);
   purgeRuns();

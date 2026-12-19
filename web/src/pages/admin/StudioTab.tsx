@@ -73,7 +73,7 @@ export function StudioTab() {
         <label className="interrupteur">
           <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Studio ouvert aux
           utilisateurs
-          <span className="aide"> — entrée « Studio » du menu, agents intégrables aux applications (accès « Agents IA du Studio »)</span>
+          <span className="aide"> — carte « Créer un agent IA », agents dans « Mes outils », intégrables aux applications (accès « Agents IA du Studio »)</span>
         </label>
         <p className="aide">
           {data.stats.agents} agent(s), {data.stats.conversations} conversation(s), {formatUsd(data.stats.spend30d)} dépensés sur 30 jours.

@@ -1,5 +1,5 @@
 /** Briques de l'interface conversationnelle : fil de messages, bulles, zone de saisie. */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { ChatMessage, ConversationSession, Plan, ProgressStep, UserReport } from './api.ts';
 import { Feu, formatDate } from './components.tsx';
@@ -348,6 +348,42 @@ export function QuestionsForm({
       </div>
     </div>
   );
+}
+
+/**
+ * Glisser-déposer de fichiers sur une conversation (même geste partout : création d'application, de workflow, d'agent).
+ * À étaler sur le conteneur ; `hover` affiche le voile « Déposez… ». Sans `onFiles`, rien n'est accepté.
+ */
+export function useFileDrop(onFiles: ((list: FileList) => void) | undefined) {
+  const [hover, setHover] = useState(false);
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  const props = onFiles
+    ? {
+        onDragOver: (e: DragEvent) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          setHover(true);
+        },
+        onDragLeave: (e: DragEvent) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(false);
+        },
+        onDrop: (e: DragEvent) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          setHover(false);
+          onFiles(e.dataTransfer.files);
+        },
+      }
+    : {};
+  return { hover, props };
+}
+
+/** Garde les fichiers dont l'extension est acceptée ; `onRefused` reçoit le message à afficher (ou null). */
+export function acceptFiles(list: FileList | null, accepted: string[], onRefused: (msg: string | null) => void): File[] {
+  if (!list) return [];
+  const ok = Array.from(list).filter((f) => accepted.some((ext) => f.name.toLowerCase().endsWith(ext.toLowerCase())));
+  onRefused(ok.length < list.length ? `Seuls les fichiers ${accepted.join(', ')} sont acceptés.` : null);
+  return ok;
 }
 
 export function Composer(p: {

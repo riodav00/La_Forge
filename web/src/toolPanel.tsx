@@ -505,7 +505,7 @@ function AccessSection({ host, config }: { host: ForgeHost; config: HostConfig }
             <span className="badge info">Agent</span>
             <span className="acces-libelle">{ag ? ag.name : id}</span>
             <span className={`acces-etat ${ag && !ag.available ? 'prompt' : 'granted'}`}>
-              {ag && !ag.available ? 'indisponible (archivé ou supprimé)' : ag?.mode === 'task' ? 'tâches confiées par l’outil' : 'conversation affichée par la Forge ; l’outil ne la voit pas'}
+              {ag && !ag.available ? 'indisponible (archivé ou supprimé)' : [ag?.usages.structured ? 'traitements confiés par l’outil (résultat structuré)' : '', ag?.usages.conversation ?? true ? 'conversation affichée par la Forge ; l’outil ne la voit pas' : ''].filter(Boolean).join(' ; ')}
             </span>
           </div>
         );

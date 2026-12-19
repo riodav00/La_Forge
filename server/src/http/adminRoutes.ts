@@ -12,6 +12,7 @@ import { currentSkill, listSkillIds, loadSkillFromDisk, saveSkill, skillAtVersio
 import { providerInfo } from '../llm/gateway.ts';
 import { embed, embeddingInfo, saveEmbeddingSettings } from '../llm/embeddings.ts';
 import { generateMissingSpecs, reindexSpecs, specsOverview } from '../catalog/specs.ts';
+import { generateMissingAgentDocs } from '../studio/docs.ts';
 import { getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
 import { getUsageSettings, platformUsage, saveUsageSettings } from '../usage/usage.ts';
 import { registryStatus } from '../modules/registry.ts';
@@ -98,7 +99,8 @@ export function adminRoutes(app: FastifyInstance) {
   /** Rédige les fiches manquantes des outils publiés : Tokens de l'administrateur (action volontaire). */
   app.post('/api/admin/specs/generate', async (req) => {
     const admin = requireAdmin(req);
-    return { started: generateMissingSpecs(admin), specs: specsOverview() };
+    // Les agents du Studio aussi : documentation et fiche de leur version actuelle.
+    return { started: generateMissingSpecs(admin) + generateMissingAgentDocs(admin), specs: specsOverview() };
   });
 
   /** Recalcule les vecteurs de toutes les fiches (après un changement de modèle). */

@@ -14,6 +14,7 @@ variables:
   doit_decider: vrai si les questions sont épuisées (la décision devient obligatoire)
   identifiant: identifiant de la carte
   workflow: vrai si le type est un workflow, faux pour une application
+  agent: vrai si le type est un agent IA du Studio
   titre: titre de la carte
   description: description de la carte
   cadre: périmètre du type (skill et possibilités ouvertes), indenté de 4 espaces ; vide si inconnu
@@ -67,7 +68,7 @@ texts:
   # Un type de création proposé (une carte de « Créer un outil »).
   type: |-
     - Identifiant : {{identifiant}}
-      Nature : {{#if workflow}}workflow (un traitement en étapes exécuté par la Forge, sans écran à utiliser){{else}}application (une page que l'utilisateur ouvre et utilise lui-même){{/if}}
+      Nature : {{#if workflow}}workflow (un traitement en étapes exécuté par la Forge, sans écran à utiliser){{else}}{{#if agent}}agent (un assistant IA qui converse ou traite un document confié par une application ; il peut être intégré à une application){{else}}application (une page que l'utilisateur ouvre et utilise lui-même){{/if}}{{/if}}
       Titre : {{titre}}
       Description : {{description}}{{#if cadre}}
       Cadre :

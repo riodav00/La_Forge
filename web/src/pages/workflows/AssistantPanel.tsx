@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, type ProgressStep } from '../../api.ts';
 import { useApp } from '../../App.tsx';
 import { BackgroundNotice } from '../../activity.tsx';
-import { Composer, LogSummary, ProgressPanel, QuestionsForm, type ClarifyingQuestion } from '../../chat.tsx';
+import { Composer, LogSummary, ProgressPanel, QuestionsForm, useFileDrop, type ClarifyingQuestion } from '../../chat.tsx';
 import { IconCheck, IconFile, IconRotate, IconX, Logo } from '../../icons.tsx';
 
 export interface AssistantMessage {
@@ -150,6 +150,8 @@ export function AssistantPanel(p: {
     setFiles((prev) => [...prev, ...ok.slice(0, room)]);
   };
 
+  const drop = useFileDrop(p.editable && state && !state.working ? addFiles : undefined);
+
   const removeAttachment = async (id: number) => {
     try {
       setState({ ...(await api<AssistantState>(`/api/workflows/${p.workflowId}/attachments/${id}`, { method: 'DELETE' })), currentVersion: state!.currentVersion });
@@ -208,7 +210,8 @@ export function AssistantPanel(p: {
   };
 
   return (
-    <div className="assistant-wf">
+    <div className={`assistant-wf${drop.hover ? ' survol-depot' : ''}`} {...drop.props}>
+      {drop.hover && <div className="voile-depot">Déposez vos pièces jointes</div>}
       <div className="fil-wf" ref={thread}>
         {state.messages.length === 0 && (
           <div className="accueil-assistant">

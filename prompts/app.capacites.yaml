@@ -28,7 +28,7 @@ variables:
   exemple: exemple d'entrées en JSON ; vide si aucun
   interdit_dossier: vrai si l'opération ne peut pas servir dans un outil qui lit un dossier
   agents: vrai si des agents du Studio peuvent être intégrés à l'outil
-  liste_agents: agents disponibles, un par ligne (identifiant, nom, mode, description, forme du résultat)
+  liste_agents: agents disponibles, un par ligne (identifiant, nom, usages, description, forme du résultat)
 texts:
   doc: |-
     ## Accès facultatifs fournis par la Forge (objet global « forge »)
@@ -103,8 +103,12 @@ texts:
       Donne à l'élément une taille visible (ex. height: 480px) ; l'outil ne lit JAMAIS la conversation : il ne reçoit que ce
       que l'utilisateur envoie avec « Envoyer à l'application ».
       Traitement depuis un bouton (tout agent, sans panneau) : → const r = await forge.agent('identifiant').run({ ... });
-        // agent en mode tâche : r.data (forme ci-dessus) ; agent de conversation : r.text (texte rédigé, Markdown simple)
+        // agent à résultat structuré : r.data (forme ci-dessus) ; sinon : r.text (texte rédigé, Markdown simple)
         Les paramètres décrivent la demande (ex. { consigne: 'Résume cette conversation', texte: … }) ; affiche r.text avec textContent.
+      Documents à faire lire par l'agent (PDF, images, Word, Excel, texte ; 5 au plus, 10 Mo chacun) : passe les File
+        (input type=file, glisser-déposer, forge.files) dans files, JAMAIS dans les paramètres :
+        → const r = await forge.agent('identifiant').run({ consigne: 'Extrais la facture' }, { files: [fichier] });
+        Un document par demande pour un traitement document par document (progression visible, un échec n'arrête pas les autres).
       Appelle-la depuis un clic, avec un indicateur d'attente (jusqu'à plusieurs minutes) et un try/catch (message à afficher tel quel).
       N'enregistre jamais d'échange avec un agent dans un espace commun modifiable par tous (contrôle bloquant).
       Hors de la Forge (outil téléchargé), les agents sont indisponibles : affiche-le clairement.

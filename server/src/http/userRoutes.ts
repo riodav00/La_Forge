@@ -92,7 +92,7 @@ export function userRoutes(app: FastifyInstance) {
   // « Mes outils » : filtres cochés et affichage (vignettes ou liste). Simple confort : aucun effet sur les droits.
   const MyToolsLayout = z.object({
     origins: z.array(z.enum(['mine', 'shared', 'subscriptions', 'others'])).min(1).max(4),
-    kinds: z.array(z.enum(['tools', 'workflows'])).min(1).max(2),
+    kinds: z.array(z.enum(['tools', 'workflows', 'agents'])).min(1).max(3),
     archived: z.boolean(),
     view: z.enum(['cards', 'list']),
   });
@@ -339,8 +339,21 @@ export function userRoutes(app: FastifyInstance) {
 
   app.post('/api/sessions/:id/message', async (req) => {
     const user = requireUser(req);
-    const body = z.object({ message: z.string() }).parse(req.body);
-    sendMessage((req.params as { id: string }).id, user, body.message);
+    // JSON, ou formulaire quand des fichiers d'exemple accompagnent le message.
+    if (!req.isMultipart()) {
+      const body = z.object({ message: z.string() }).parse(req.body);
+      sendMessage((req.params as { id: string }).id, user, body.message);
+      return { ok: true };
+    }
+    let message = '';
+    const files: SampleFile[] = [];
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        const data = await part.toBuffer();
+        if (part.filename) files.push({ name: part.filename, data });
+      } else if (part.fieldname === 'message') message = z.string().max(8000).parse(String(part.value));
+    }
+    sendMessage((req.params as { id: string }).id, user, message, files);
     return { ok: true };
   });
 

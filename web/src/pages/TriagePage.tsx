@@ -82,8 +82,8 @@ export function TriagePage() {
     setCreating(cardId);
     setError(null);
     try {
-      const r = await api<{ kind: 'tool' | 'workflow'; id: string }>(`/api/triage/${triage.id}/create`, { body: { cardId } });
-      navigate(r.kind === 'workflow' ? `/workflows/${r.id}` : `/demande/${r.id}`);
+      const r = await api<{ kind: 'tool' | 'workflow' | 'agent'; id: string }>(`/api/triage/${triage.id}/create`, { body: { cardId } });
+      navigate(r.kind === 'workflow' ? `/workflows/${r.id}` : r.kind === 'agent' ? `/studio/assistant/${r.id}` : `/demande/${r.id}`);
     } catch (e) {
       setError((e as Error).message);
       setCreating(null);

@@ -1,21 +1,35 @@
 /**
- * Studio d'agents (ADR-003) : liste des agents, éditeur à onglets et volet d'essai toujours visible.
+ * Studio d'agents (ADR-003) : page d'un agent disposée comme celle d'une application (essai au centre, volet à droite).
  * La fiche d'un agent est une donnée (jamais du code) : vérifiée et notée par la Forge à chaque modification.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../components.tsx';
 import { AgentConversation } from '../agentChat.tsx';
-import { IconPlus, IconSparkles } from '../icons.tsx';
+import { CardIcon, IconArrowLeft, IconBook, IconHistory, IconList, IconMessage, IconMore, IconRotate, IconSettings, IconSparkles, IconX } from '../icons.tsx';
+import { StructuredTrial } from './agentTrial.tsx';
+import { AgentAssistant } from './agentAssistant.tsx';
+import { AgentDocPanel } from './agentDocs.tsx';
 
 type Level = 'green' | 'orange' | 'red';
 
-interface AgentSummary {
+/** Usages d'un agent, cumulables : conversation avec une personne, résultat structuré pour une application. */
+export interface AgentUsages {
+  conversation: boolean;
+  structured: boolean;
+}
+
+/** « Conversation », « Résultat structuré » ou les deux (badges, listes). */
+export function usageLabel(u: AgentUsages): string {
+  return [u.conversation ? 'Conversation' : '', u.structured ? 'Résultat structuré' : ''].filter(Boolean).join(' + ');
+}
+
+export interface AgentSummary {
   id: string;
   name: string;
   description: string;
-  mode: 'conversation' | 'task';
+  usages: AgentUsages;
   version: number;
   visibility: 'private' | 'shared' | 'public';
   archived: boolean;
@@ -28,11 +42,12 @@ interface AgentSummary {
 
 type AgentTool = { kind: 'connector'; operation: string } | { kind: 'store'; tool: string; store: string; access: 'read' | 'read_write' };
 
-interface Spec {
+export interface AgentSpec {
   name: string;
   description: string;
-  mode: 'conversation' | 'task';
+  usages: AgentUsages;
   instructions: string;
+  notes: { conversation?: string; structured?: string };
   welcome?: string;
   starters: string[];
   tools: AgentTool[];
@@ -56,7 +71,7 @@ interface Issue {
 }
 
 interface AgentDetail extends AgentSummary {
-  spec: Spec;
+  spec: AgentSpec;
   issues: Issue[];
   trust: Trust;
   functions: { name: string; label: string; write: boolean }[];
@@ -75,10 +90,11 @@ interface Catalog {
 const LEVEL_LABEL: Record<Level, string> = { green: 'Confiance élevée', orange: 'Confiance moyenne', red: 'Confiance faible' };
 const VISIBILITY_LABEL = { private: 'Privé', shared: 'Partagé', public: 'Catalogue' } as const;
 
-const NEW_SPEC: Spec = {
+export const NEW_SPEC: AgentSpec = {
   name: 'Nouvel agent',
   description: '',
-  mode: 'conversation',
+  usages: { conversation: true, structured: false },
+  notes: {},
   instructions: "Tu aides l'utilisateur à …\nRéponds en français, de façon courte et précise. Si une information manque, pose une question.",
   starters: [],
   tools: [],
@@ -87,8 +103,8 @@ const NEW_SPEC: Spec = {
   confirmWrites: true,
 };
 
-/** Exemples prêts à essayer : une conversation sans accès aux données, une tâche appelée par une application. */
-const EXAMPLES: { label: string; spec: Spec }[] = [
+/** Exemples prêts à essayer : une conversation sans accès aux données, un résultat structuré interrogeable aussi en conversation. */
+export const AGENT_EXAMPLES: { label: string; spec: AgentSpec }[] = [
   {
     label: 'Assistant de rédaction (conversation)',
     spec: {
@@ -105,12 +121,12 @@ const EXAMPLES: { label: string; spec: Spec }[] = [
     },
   },
   {
-    label: 'Classement de demandes (tâche)',
+    label: 'Classement de demandes (résultat structuré et conversation)',
     spec: {
       ...NEW_SPEC,
       name: 'Classement de demandes',
       description: 'Reçoit le texte d’une demande et rend sa catégorie, son urgence et un résumé. À appeler depuis une application.',
-      mode: 'task',
+      usages: { conversation: true, structured: true },
       instructions:
         "Tu reçois le texte d'une demande d'un usager (paramètre « texte »).\n" +
         "Classe-la dans une catégorie parmi : facturation, technique, administratif, autre.\n" +
@@ -120,7 +136,7 @@ const EXAMPLES: { label: string; spec: Spec }[] = [
   },
 ];
 
-function TrustBadge({ trust }: { trust: { score: number; level: Level } }) {
+export function TrustBadge({ trust }: { trust: { score: number; level: Level } }) {
   const cls = trust.level === 'green' ? 'published' : trust.level === 'orange' ? 'warning' : 'blocking';
   return (
     <span className={`badge ${cls}`} title={LEVEL_LABEL[trust.level]}>
@@ -129,10 +145,8 @@ function TrustBadge({ trust }: { trust: { score: number; level: Level } }) {
   );
 }
 
-// ------------------------------------------------------------------ Liste
-
 export function StudioPage() {
-  const { id } = useParams();
+  const { id, draftId } = useParams();
   const [status, setStatus] = useState<boolean | null>(null);
   useEffect(() => {
     void api<{ enabled: boolean }>('/api/studio/status').then((s) => setStatus(s.enabled), () => setStatus(false));
@@ -145,113 +159,39 @@ export function StudioPage() {
         <div className="message attention">Le Studio d’agents n’est pas ouvert. L’administration l’ouvre dans Administration › Studio.</div>
       </div>
     );
-  return id ? <AgentEditor id={id} /> : <AgentList />;
-}
-
-function AgentList() {
-  const [agents, setAgents] = useState<AgentSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [archived, setArchived] = useState(false);
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    setAgents(null);
-    api<{ agents: AgentSummary[] }>(`/api/studio/agents${archived ? '?archived=1' : ''}`).then(
-      (r) => setAgents(r.agents),
-      (e) => setError((e as Error).message),
-    );
-  }, [archived]);
-
-  const create = async (spec: Spec = NEW_SPEC) => {
-    try {
-      const r = await api<{ id: string }>('/api/studio/agents', { body: { spec } });
-      navigate(`/studio/${r.id}`);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  return (
-    <div className="page">
-      <div className="titre-ligne">
-        <h1>Studio d’agents</h1>
-        <div className="studio-boutons">
-          <select
-            className="studio-exemples"
-            value=""
-            aria-label="Créer à partir d’un exemple"
-            onChange={(e) => {
-              const ex = EXAMPLES[Number(e.target.value)];
-              if (ex) void create(ex.spec);
-            }}
-          >
-            <option value="">À partir d’un exemple…</option>
-            {EXAMPLES.map((ex, i) => <option key={i} value={i}>{ex.label}</option>)}
-          </select>
-          <button className="btn" onClick={() => void create()}>
-            <IconPlus /> Nouvel agent
-          </button>
-        </div>
-      </div>
-      <p className="aide">
-        Un agent est un assistant IA que vous décrivez : ses consignes, les données qu’il peut consulter ou modifier (toujours avec votre
-        confirmation), ses limites. Vous l’essayez ici, puis vous l’intégrez à une application (« un assistant dans mon outil ») ou le partagez.
-      </p>
-      <label className="interrupteur">
-        <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Afficher les agents archivés
-      </label>
-      <ErrorMsg error={error} />
-      {!agents && !error && <Spinner text="Chargement…" />}
-      {agents && agents.length === 0 && (
-        <div className="carte">
-          <p>Aucun agent pour l’instant.</p>
-          <p className="aide">Commencez par « Nouvel agent » : un assistant simple, sans accès aux données, se crée en une minute.</p>
-        </div>
-      )}
-      {agents && agents.length > 0 && (
-        <div className="grille">
-          {agents.map((a) => (
-            <Link key={a.id} to={`/studio/${a.id}`} className="carte carte-choix agent-carte">
-              <div className="agent-carte-tete">
-                <IconSparkles />
-                <h3>{a.name}</h3>
-              </div>
-              <p className="aide">{a.description || (a.mode === 'task' ? 'Agent de tâche' : 'Agent de conversation')}</p>
-              <div className="agent-carte-pied">
-                <TrustBadge trust={a.trust} />
-                <span className="badge info">{VISIBILITY_LABEL[a.visibility]}</span>
-                {a.archived && <span className="badge archived">Archivé</span>}
-                {!a.mine && a.owner && <span className="aide">par {a.owner}</span>}
-              </div>
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  if (draftId) return <AgentDraftPage draftId={draftId} />;
+  return id ? <AgentEditor id={id} /> : <Navigate to="/?type=agents" replace />;
 }
 
 // ------------------------------------------------------------------ Éditeur
 
-type Tab = 'general' | 'consignes' | 'outils' | 'garde-fous' | 'partage';
-const TABS: [Tab, string][] = [
+/**
+ * Même disposition que la page d'une application : barre en haut (nom, version, score de confiance en pastille),
+ * l'agent à l'essai au centre, et un volet à droite pour le modifier (assistant, réglages), voir sa confiance, sa
+ * documentation, ses versions et son partage.
+ */
+type Panel = 'assistant' | 'reglages' | 'confiance' | 'documentation' | 'versions' | 'infos';
+type Section = 'general' | 'consignes' | 'outils' | 'garde-fous';
+const SECTIONS: [Section, string][] = [
   ['general', "Vue d'ensemble"],
   ['consignes', 'Consignes'],
   ['outils', 'Données et outils'],
   ['garde-fous', 'Garde-fous'],
-  ['partage', 'Partage et versions'],
 ];
 
 function AgentEditor({ id }: { id: string }) {
   const [agent, setAgent] = useState<AgentDetail | null>(null);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [spec, setSpec] = useState<Spec | null>(null);
+  const [spec, setSpec] = useState<AgentSpec | null>(null);
   const [check, setCheck] = useState<{ valid: boolean; issues: Issue[]; trust: Trust | null } | null>(null);
-  const [tab, setTab] = useState<Tab>('general');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [section, setSection] = useState<Section>('general');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [conversation, setConversation] = useState<string | null>(null);
+  const [height, setHeight] = useState(600);
+  const zone = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
   const load = useCallback(async () => {
@@ -260,12 +200,48 @@ function AgentEditor({ id }: { id: string }) {
       setAgent(a);
       setSpec(a.spec);
       setCheck({ valid: true, issues: a.issues, trust: a.trust });
+      setPanel((p) => p ?? (a.canEdit ? 'assistant' : 'documentation'));
       if (a.canEdit) setCatalog(await api<Catalog>('/api/studio/catalog'));
     } catch (e) {
       setError((e as Error).message);
     }
   }, [id]);
   useEffect(() => void load(), [load]);
+
+  // Essai : on reprend la dernière conversation d'essai de la version en cours, sinon on en ouvre une.
+  const version = agent?.version;
+  const canChat = agent?.spec.usages.conversation ?? false;
+  const canRun = agent?.spec.usages.structured ?? false;
+  // Essai : conversation, ou résultat structuré (ce que recevra une application) ; les deux si la fiche les ouvre.
+  const [trial, setTrial] = useState<'conversation' | 'structured'>('conversation');
+  const shownTrial = !canChat ? 'structured' : !canRun ? 'conversation' : trial;
+  useEffect(() => {
+    if (!version || !canChat) return;
+    let gone = false;
+    void (async () => {
+      try {
+        const r = await api<{ conversations: { id: string; channel: string; agent_version: number }[] }>(`/api/studio/agents/${id}/conversations`);
+        const same = r.conversations.find((c) => c.channel === 'studio' && c.agent_version === version);
+        const c = same ?? (await api<{ id: string }>(`/api/studio/agents/${id}/conversations`, { body: {} }));
+        if (!gone) setConversation(c.id);
+      } catch (e) {
+        if (!gone) setError((e as Error).message);
+      }
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [id, version, canChat]);
+
+  // L'espace occupe la hauteur de la fenêtre sous l'en-tête, comme celui d'une application.
+  useEffect(() => {
+    const resize = () => {
+      if (zone.current) setHeight(Math.max(420, window.innerHeight - zone.current.getBoundingClientRect().top - window.scrollY));
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, [agent, error]);
 
   // Vérification et score à chaque modification (sans enregistrer).
   const dirty = Boolean(agent && spec && JSON.stringify(spec) !== JSON.stringify(agent.spec));
@@ -279,9 +255,10 @@ function AgentEditor({ id }: { id: string }) {
     return () => clearTimeout(timer.current);
   }, [spec, dirty]);
 
-  if (!agent || !spec) return error ? <div className="page"><ErrorMsg error={error} /></div> : <Spinner text="Chargement…" />;
+  if (!agent || !spec) return <div className="page">{error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />}</div>;
   const editable = agent.canEdit;
-  const set = (patch: Partial<Spec>) => setSpec({ ...spec, ...patch });
+  const set = (patch: Partial<AgentSpec>) => setSpec({ ...spec, ...patch });
+  const toggle = (p: Panel) => setPanel(panel === p ? null : p);
 
   const save = async () => {
     setSaving(true);
@@ -289,8 +266,7 @@ function AgentEditor({ id }: { id: string }) {
     setInfo(null);
     try {
       const r = await api<{ version: number }>(`/api/studio/agents/${id}`, { method: 'PUT', body: { spec, baseVersion: agent.version } });
-      setInfo(`Version ${r.version} enregistrée. Le volet d’essai utilise désormais cette version (nouvelle conversation).`);
-      setConversation(null);
+      setInfo(`Version ${r.version} enregistrée : l’essai repart avec cette version.`);
       await load();
     } catch (e) {
       setError(e instanceof ApiError && e.status === 409 ? 'Quelqu’un a modifié cet agent entre-temps : rechargez la page.' : (e as Error).message);
@@ -299,7 +275,7 @@ function AgentEditor({ id }: { id: string }) {
     }
   };
 
-  const startConversation = async () => {
+  const restart = async () => {
     try {
       const c = await api<{ id: string }>(`/api/studio/agents/${id}/conversations`, { body: {} });
       setConversation(c.id);
@@ -310,92 +286,234 @@ function AgentEditor({ id }: { id: string }) {
 
   const errors = check?.issues.filter((i) => i.level === 'error') ?? [];
   const trust = check?.trust ?? agent.trust;
+  const tab = (p: Panel, label: string) => (
+    <button className={panel === p ? 'actif' : ''} onClick={() => setPanel(p)}>{label}</button>
+  );
+  const icon = (p: Panel, title: string, children: ReactNode) => (
+    <button className={`btn icone${panel === p ? ' actif' : ''}`} title={title} aria-label={title} onClick={() => toggle(p)}>{children}</button>
+  );
 
   return (
-    <div className="page pleine studio">
-      <div className="studio-editeur">
-        <div className="studio-fiche">
-          <div className="titre-ligne">
-            <div>
-              <Link to="/studio" className="aide">← Studio</Link>
-              <h1 style={{ margin: '4px 0' }}>{spec.name || 'Sans nom'}</h1>
-              <span className="aide">
-                Version {agent.version} · {VISIBILITY_LABEL[agent.visibility]}
-                {agent.archived && ' · archivé'}
-                {!editable && agent.owner && ` · par ${agent.owner} (lecture seule)`}
-              </span>
-            </div>
-            {editable && (
-              <div className="studio-boutons">
-                {dirty && <button className="btn secondaire" onClick={() => setSpec(agent.spec)}>Annuler les modifications</button>}
-                <button className="btn" disabled={!dirty || saving || !check?.valid || errors.length > 0} onClick={() => void save()}>
-                  {saving ? 'Enregistrement…' : 'Enregistrer'}
+    <div ref={zone} className="espace-outil espace-agent" style={{ height }}>
+      <div className="barre-outil">
+        <Link to="/?type=agents" title="Retour à mes outils"><IconArrowLeft /></Link>
+        <CardIcon id="agent" />
+        <strong className="nom">{spec.name || 'Sans nom'}</strong>
+        <span className="badge">v{agent.version}</span>
+        <span className="badge info">{VISIBILITY_LABEL[agent.visibility]}</span>
+        {agent.archived && <span className="badge archived">Archivé</span>}
+        {!editable && agent.owner && <span className="aide">par {agent.owner} · lecture seule</span>}
+        <span className="espace" />
+        {dirty && (
+          <>
+            <span className="badge warning">Modifications non enregistrées</span>
+            <button className="btn secondaire petit" onClick={() => setSpec(agent.spec)}>Annuler</button>
+            <button className="btn petit" disabled={saving || !check?.valid || errors.length > 0} onClick={() => void save()}>
+              {saving ? 'Enregistrement…' : 'Enregistrer'}
+            </button>
+          </>
+        )}
+        <button
+          className={`btn icone pastille-confiance${panel === 'confiance' ? ' actif' : ''}`}
+          title={`${LEVEL_LABEL[trust.level]} (${trust.score}/100) : voir le détail`}
+          onClick={() => toggle('confiance')}
+        >
+          <span className={`feu ${trust.level}`} /> {trust.score}
+        </button>
+        {editable && icon('assistant', 'Modifier en discutant avec l’assistant', <IconMessage />)}
+        {editable && icon('reglages', 'Réglages : consignes, données et outils, garde-fous', <IconSettings />)}
+        {icon('documentation', 'Documentation et fiche technico-fonctionnelle', <IconBook />)}
+        {icon('versions', 'Historique des versions', <IconHistory />)}
+        {icon('infos', 'Partage, intégration dans une application, archivage', <IconMore />)}
+      </div>
+
+      <div className="corps-outil">
+        <div className="zone-cadre zone-essai">
+          {error && <ErrorMsg error={error} />}
+          {info && <div className="message ok">{info}</div>}
+          <div className="essai-tete">
+            <strong>Essai</strong>
+            {canChat && canRun && (
+              <div className="bascule-affichage" role="group" aria-label="Usage essayé">
+                <button type="button" aria-pressed={shownTrial === 'conversation'} className={shownTrial === 'conversation' ? 'actif' : ''} onClick={() => setTrial('conversation')}>
+                  <IconMessage /> Conversation
+                </button>
+                <button type="button" aria-pressed={shownTrial === 'structured'} className={shownTrial === 'structured' ? 'actif' : ''} onClick={() => setTrial('structured')}>
+                  <IconList /> Résultat structuré
                 </button>
               </div>
             )}
+            <span className="aide">
+              {dirty
+                ? 'L’essai utilise la version enregistrée : enregistrez pour essayer vos modifications.'
+                : shownTrial === 'conversation'
+                  ? `Version ${agent.version}, comme la verra un utilisateur. Les modifications de données vous sont demandées avant d’être faites.`
+                  : `Version ${agent.version} : exactement ce que recevra une application qui lui confie cette demande.`}
+            </span>
+            <span className="espace" />
+            {shownTrial === 'conversation' && <button className="btn secondaire petit" onClick={() => void restart()}><IconRotate /> Nouvelle conversation</button>}
           </div>
-          <ErrorMsg error={error} />
-          {info && <div className="message ok">{info}</div>}
-          {(check?.issues.length ?? 0) > 0 && (
-            <ul className="studio-problemes">
-              {check!.issues.map((i, k) => (
-                <li key={k} className={i.level}>{i.message}</li>
-              ))}
-            </ul>
+          {shownTrial === 'structured' ? (
+            <StructuredTrial key={agent.version} agentId={id} output={agent.spec.output} documents={agent.spec.native.documents} />
+          ) : conversation ? (
+            <AgentConversation key={conversation} conversationId={conversation} showCost />
+          ) : (
+            <Spinner text="Ouverture de l’essai…" />
           )}
-          <nav className="onglets">
-            {TABS.map(([t, label]) => (
-              <button key={t} className={tab === t ? 'actif' : ''} onClick={() => setTab(t)}>{label}</button>
-            ))}
-          </nav>
-          <fieldset disabled={!editable} className="studio-champs">
-            {tab === 'general' && <GeneralTab spec={spec} set={set} />}
-            {tab === 'consignes' && <InstructionsTab spec={spec} set={set} />}
-            {tab === 'outils' && <ToolsTab spec={spec} set={set} catalog={catalog} functions={agent.functions} />}
-            {tab === 'garde-fous' && <GuardsTab spec={spec} set={set} catalog={catalog} />}
-          </fieldset>
-          {tab === 'partage' && <ShareTab agent={agent} trust={trust} reload={load} onDeleted={() => navigate('/studio')} setError={setError} />}
         </div>
 
-        <aside className="studio-volet">
-          <div className="carte studio-confiance">
-            <div className="titre-ligne">
-              <strong>Score de confiance</strong>
-              <TrustBadge trust={trust} />
+        {panel && (
+          <aside className="volet volet-agent" aria-label="Détails de l'agent">
+            <div className="onglets" style={{ marginBottom: 12 }}>
+              {editable && tab('assistant', 'Assistant')}
+              {editable && tab('reglages', 'Réglages')}
+              {tab('confiance', 'Confiance')}
+              {tab('documentation', 'Documentation')}
+              {tab('versions', 'Versions')}
+              {tab('infos', 'Infos')}
+              <span className="espace" />
+              <button title="Fermer" aria-label="Fermer" onClick={() => setPanel(null)}><IconX /></button>
             </div>
-            <p className="aide">Calculé par la Forge d’après ce que l’agent peut faire (sans IA). {dirty && 'Modifications non enregistrées.'}</p>
-            {'factors' in trust && (
-              <ul className="studio-facteurs">
-                {trust.factors.map((f, k) => (
-                  <li key={k} className={f.points < 0 ? 'moins' : 'plus'} title={f.advice}>
-                    <span>{f.points > 0 ? `+${f.points}` : f.points}</span> {f.label}
-                    {f.advice && <div className="aide">{f.advice}</div>}
-                  </li>
-                ))}
-              </ul>
+
+            {panel === 'assistant' && editable && (
+              <>
+                {dirty && <div className="message attention">Modifications non enregistrées : l’assistant part de la version enregistrée ; enregistrez ou annulez d’abord.</div>}
+                <EditorAssistant
+                  agentId={id}
+                  name={agent.spec.name}
+                  onCreated={async (_, v) => {
+                    setInfo(`Version ${v} enregistrée : l’essai repart avec cette version.`);
+                    await load();
+                  }}
+                />
+              </>
             )}
-          </div>
-          <div className="studio-essai">
-            <div className="titre-ligne">
-              <strong>Essai</strong>
-              <button className="btn secondaire petit" onClick={() => void startConversation()}>
-                {conversation ? 'Nouvelle conversation' : 'Commencer'}
-              </button>
-            </div>
-            {dirty && <p className="aide">L’essai utilise la version enregistrée : enregistrez pour essayer vos modifications.</p>}
-            {conversation ? (
-              <AgentConversation key={conversation} conversationId={conversation} showCost compact />
-            ) : (
-              <p className="aide">Discutez avec l’agent comme le fera un utilisateur. Les modifications de données vous seront demandées avant d’être faites.</p>
+            {panel === 'reglages' && editable && (
+              <>
+                <div className="puces" role="group" aria-label="Réglages">
+                  {SECTIONS.map(([k, label]) => (
+                    <button key={k} type="button" className={`puce${section === k ? ' choisie' : ''}`} aria-pressed={section === k} onClick={() => setSection(k)}>{label}</button>
+                  ))}
+                </div>
+                {(check?.issues.length ?? 0) > 0 && (
+                  <ul className="studio-problemes">
+                    {check!.issues.map((i, k) => <li key={k} className={i.level}>{i.message}</li>)}
+                  </ul>
+                )}
+                <fieldset className="studio-champs">
+                  {section === 'general' && <GeneralTab spec={spec} set={set} />}
+                  {section === 'consignes' && <InstructionsTab spec={spec} set={set} />}
+                  {section === 'outils' && <ToolsTab spec={spec} set={set} catalog={catalog} functions={agent.functions} />}
+                  {section === 'garde-fous' && <GuardsTab spec={spec} set={set} catalog={catalog} />}
+                </fieldset>
+                {dirty && <p className="aide">Enregistrez en haut de la page pour créer la version {agent.version + 1}.</p>}
+              </>
             )}
-          </div>
-        </aside>
+            {panel === 'confiance' && <TrustPanel trust={trust} issues={check?.issues ?? []} dirty={dirty} />}
+            {panel === 'documentation' && <AgentDocPanel key={agent.version} agentId={id} compact />}
+            {panel === 'versions' && <VersionsPanel agent={agent} />}
+            {panel === 'infos' && <ShareTab agent={agent} trust={trust} reload={load} onDeleted={() => navigate('/?type=agents')} setError={setError} />}
+          </aside>
+        )}
       </div>
     </div>
   );
 }
 
-type TabProps = { spec: Spec; set: (patch: Partial<Spec>) => void };
+/** Détail du score de confiance : calculé par la Forge (sans IA) d'après ce que l'agent peut faire. */
+export function TrustPanel({ trust, issues = [], dirty }: { trust: Trust | { score: number; level: Level }; issues?: Issue[]; dirty?: boolean }) {
+  return (
+    <div className="panneau-confiance">
+      <div className="titre-ligne">
+        <strong><span className={`feu ${trust.level}`} /> {LEVEL_LABEL[trust.level]}</strong>
+        <TrustBadge trust={trust} />
+      </div>
+      <p className="aide">
+        Calculé par la Forge d’après ce que l’agent peut faire (accès aux données, modifications, recherche web, modèle…), sans IA.
+        {dirty && ' Score des modifications non enregistrées.'}
+        {'publishable' in trust && !trust.publishable && ' Score insuffisant pour mettre l’agent au catalogue.'}
+      </p>
+      {'factors' in trust && (
+        <ul className="studio-facteurs">
+          {trust.factors.map((f, k) => (
+            <li key={k} className={f.points < 0 ? 'moins' : 'plus'}>
+              <span>{f.points > 0 ? `+${f.points}` : f.points}</span> {f.label}
+              {f.advice && <div className="aide">{f.advice}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {issues.length > 0 && (
+        <>
+          <div className="etiquette" style={{ marginTop: 12 }}>Points de vigilance</div>
+          <ul className="studio-problemes">
+            {issues.map((i, k) => <li key={k} className={i.level}>{i.message}</li>)}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function VersionsPanel({ agent }: { agent: AgentDetail }) {
+  return (
+    <ul className="studio-versions">
+      {agent.versions.map((v) => (
+        <li key={v.version}>
+          <strong>v{v.version}</strong> {v.version === agent.version && <span className="badge published">actuelle</span>} · {formatDate(v.created_at)} {v.author && `· ${v.author}`}
+          {v.comment && <div className="aide">{v.comment}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+type TabProps = { spec: AgentSpec; set: (patch: Partial<AgentSpec>) => void };
+
+/** « Modifier en discutant » : la conversation de conception de l'agent (celle de sa création, si c'est le cas). */
+function EditorAssistant({ agentId, name, onCreated }: { agentId: string; name: string; onCreated: (agentId: string, version: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<{ id: string }>(`/api/studio/agents/${agentId}/assistant`, { body: {} }).then((r) => setDraft(r.id), (e) => setError((e as Error).message));
+  }, [agentId]);
+  if (error) return <ErrorMsg error={error} />;
+  if (!draft) return <Spinner text="Chargement…" />;
+  return (
+    <AgentAssistant
+      draftId={draft}
+      intro={`Dites ce que vous voulez changer dans « ${name} » : son ton, ce qu’il doit faire ou éviter, les documents qu’il reçoit (joignez un exemple), les données qu’il consulte… Je vous propose la fiche modifiée ; une fois validée, la Forge la contrôle et l’enregistre comme nouvelle version, à essayer au centre.`}
+      placeholder="Ex. : réponds toujours en vouvoyant et propose trois variantes"
+      onCreated={onCreated}
+    />
+  );
+}
+
+/**
+ * Création d'un agent avec l'assistant, en pleine page comme la création d'une application : analyse, validation,
+ * création, puis l'étape de sécurité (contrôles et score de confiance détaillé) avant de passer à l'essai.
+ */
+function AgentDraftPage({ draftId }: { draftId: string }) {
+  const navigate = useNavigate();
+  return (
+    <div className="chat chat-agent">
+      <div className="chat-entete">
+        <CardIcon id="agent" />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h1>Nouvel agent</h1>
+          <div className="aide">Un assistant IA à votre service ou à celui de vos applications</div>
+        </div>
+      </div>
+      <AgentAssistant
+        draftId={draftId}
+        intro="Bonjour ! Que doit faire votre agent ? Dites pour qui il travaille, ce qu’il reçoit (une question, un document…) et ce qu’il doit rendre. Joignez si possible un exemple de document qu’il traitera (données fictives) : je verrai sa forme réelle. Je vous propose ensuite un agent à valider ; la Forge le contrôle et calcule son score de confiance, puis vous l’essayez."
+        placeholder="Ex. : un agent qui lit une facture PDF et rend le fournisseur, la date et les montants"
+        onCreated={() => undefined}
+        onOpen={(agentId) => navigate(`/studio/${agentId}`)}
+      />
+    </div>
+  );
+}
 
 function GeneralTab({ spec, set }: TabProps) {
   const output = Object.entries(spec.output ?? {});
@@ -410,18 +528,29 @@ function GeneralTab({ spec, set }: TabProps) {
         <textarea rows={2} maxLength={400} value={spec.description} onChange={(e) => set({ description: e.target.value })} />
       </label>
       <div className="champ">
-        Mode
+        Usages <span className="aide">(au moins un ; les deux se cumulent : c'est l'appel qui choisit le format)</span>
         <label className="interrupteur">
-          <input type="radio" checked={spec.mode === 'conversation'} onChange={() => set({ mode: 'conversation', output: undefined })} /> Conversation{' '}
-          <span className="aide">— l’utilisateur discute avec l’agent</span>
+          <input
+            type="checkbox"
+            checked={spec.usages.conversation}
+            disabled={spec.usages.conversation && !spec.usages.structured}
+            onChange={(e) => set({ usages: { ...spec.usages, conversation: e.target.checked } })}
+          />{' '}
+          Conversation <span className="aide">— une personne dialogue avec l’agent (essai, « Mes outils », fenêtre dans une application)</span>
         </label>
         <label className="interrupteur">
-          <input type="radio" checked={spec.mode === 'task'} onChange={() => set({ mode: 'task', output: spec.output ?? { resume: 'string' } })} /> Tâche{' '}
-          <span className="aide">— une application lui confie des paramètres et reçoit un résultat structuré</span>
+          <input
+            type="checkbox"
+            checked={spec.usages.structured}
+            disabled={spec.usages.structured && !spec.usages.conversation}
+            onChange={(e) => set({ usages: { ...spec.usages, structured: e.target.checked }, output: e.target.checked ? (spec.output ?? { resume: 'string' }) : spec.output })}
+          />{' '}
+          Résultat structuré <span className="aide">— une application lui confie une demande (paramètres, documents) et reçoit des champs précis</span>
         </label>
       </div>
-      {spec.mode === 'conversation' && (
+      {spec.usages.conversation && (
         <>
+          <h4 className="studio-usage">En conversation</h4>
           <label className="champ">
             Message d’accueil
             <textarea rows={2} maxLength={400} value={spec.welcome ?? ''} onChange={(e) => set({ welcome: e.target.value || undefined })} />
@@ -437,16 +566,21 @@ function GeneralTab({ spec, set }: TabProps) {
                 onChange={(e) => {
                   const next = [...spec.starters];
                   next[i] = e.target.value;
-                  set({ starters: next.map((s) => s.trim()).filter(Boolean) });
+                  set({ starters: next.map((x) => x.trim()).filter(Boolean) });
                 }}
                 style={{ marginTop: 4 }}
               />
             ))}
           </div>
+          <label className="champ">
+            Complément des consignes en conversation <span className="aide">(facultatif, ex. « cite toujours la facture concernée »)</span>
+            <textarea rows={2} maxLength={2000} value={spec.notes.conversation ?? ''} onChange={(e) => set({ notes: { ...spec.notes, conversation: e.target.value || undefined } })} />
+          </label>
         </>
       )}
-      {spec.mode === 'task' && (
+      {spec.usages.structured && (
         <div className="champ">
+          <h4 className="studio-usage">En résultat structuré</h4>
           Forme du résultat <span className="aide">(champs rendus à l’application)</span>
           {output.map(([name, type], k) => (
             <div key={k} className="studio-ligne">
@@ -459,7 +593,7 @@ function GeneralTab({ spec, set }: TabProps) {
               />
               <select
                 value={type}
-                onChange={(e) => set({ output: Object.fromEntries(output.map(([n, t], j) => [n, j === k ? e.target.value : t])) as Spec['output'] })}
+                onChange={(e) => set({ output: Object.fromEntries(output.map(([n, t], j) => [n, j === k ? e.target.value : t])) as AgentSpec['output'] })}
               >
                 <option value="string">texte</option>
                 <option value="number">nombre</option>
@@ -472,6 +606,10 @@ function GeneralTab({ spec, set }: TabProps) {
           <button type="button" className="btn secondaire petit" onClick={() => set({ output: { ...spec.output, [`champ${output.length + 1}`]: 'string' } })}>
             Ajouter un champ
           </button>
+          <label className="champ" style={{ marginTop: 10 }}>
+            Complément des consignes en résultat structuré <span className="aide">(facultatif, ex. « laisse vide un champ introuvable »)</span>
+            <textarea rows={2} maxLength={2000} value={spec.notes.structured ?? ''} onChange={(e) => set({ notes: { ...spec.notes, structured: e.target.value || undefined } })} />
+          </label>
         </div>
       )}
     </div>
@@ -576,7 +714,7 @@ function ToolsTab({ spec, set, catalog, functions }: TabProps & { catalog: Catal
 }
 
 function GuardsTab({ spec, set, catalog }: TabProps & { catalog: Catalog | null }) {
-  const limit = (key: keyof Spec['limits'], label: string, max?: number) => (
+  const limit = (key: keyof AgentSpec['limits'], label: string, max?: number) => (
     <label className="champ">
       {label} <span className="aide">{max !== undefined && `(plafond de la plateforme : ${max})`}</span>
       <input
@@ -649,16 +787,6 @@ function ShareTab({ agent, trust, reload, onDeleted, setError }: { agent: AgentD
           Lors de la création d’une application, demandez « un assistant » ou « une conversation avec l’agent {agent.spec.name} » : la Forge lui
           réserve un emplacement et affiche elle-même la conversation. Identifiant : <code>{agent.id}</code>
         </p>
-      </div>
-      <div className="carte">
-        <h3 style={{ marginTop: 0 }}>Versions</h3>
-        <ul className="studio-versions">
-          {agent.versions.map((v) => (
-            <li key={v.version}>
-              <strong>v{v.version}</strong> · {formatDate(v.created_at)} {v.author && `· ${v.author}`} {v.comment && `— ${v.comment}`}
-            </li>
-          ))}
-        </ul>
       </div>
       {agent.canEdit && (
         <div className="actions">

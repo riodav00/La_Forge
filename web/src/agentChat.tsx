@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api.ts';
-import { Composer } from './chat.tsx';
+import { Composer, useFileDrop } from './chat.tsx';
 import { Markdown } from './documentation.tsx';
 
 export type AgentMessage =
@@ -18,7 +18,7 @@ export type AgentMessage =
 
 export interface ConversationView {
   id: string;
-  agent: { id: string; name: string; welcome: string | null; starters: string[]; mode: 'conversation' | 'task'; documents: boolean; version: number };
+  agent: { id: string; name: string; welcome: string | null; starters: string[]; usages: { conversation: boolean; structured: boolean }; documents: boolean; version: number };
   status: 'idle' | 'running' | 'awaiting_confirmation' | 'error';
   turns: number;
   maxTurns: number;
@@ -27,7 +27,7 @@ export interface ConversationView {
   pending: { id: string; label: string; summary: string } | null;
 }
 
-const DOCUMENT_ACCEPT = '.pdf,.docx,.xlsx,.xls,.csv,.txt,.md,.json,.pptx,.png,.jpg,.jpeg';
+export const DOCUMENT_ACCEPT = '.pdf,.docx,.xlsx,.xls,.csv,.txt,.md,.json,.pptx,.png,.jpg,.jpeg';
 
 /** Résumé lisible d'une valeur à envoyer à l'application. */
 function sendable(m: Extract<AgentMessage, { role: 'assistant' }>) {
@@ -127,10 +127,13 @@ export function AgentConversation({
   const agentName = view?.agent.name ?? 'Agent';
   const closed = view ? view.turns >= view.maxTurns : false;
   const pending = view?.pending ?? null;
+  // Documents glissés sur la conversation (si l'agent les lit) : même geste que la création d'une application.
+  const drop = useFileDrop(view?.agent.documents && !closed && !pending ? (list) => setFiles((prev) => [...prev, ...Array.from(list)].slice(0, 5)) : undefined);
   const visible = view?.messages ?? [];
 
   return (
-    <div className={`agent-conv${compact ? ' compacte' : ''}`}>
+    <div className={`agent-conv${compact ? ' compacte' : ''}${drop.hover ? ' survol-depot' : ''}`} {...drop.props}>
+      {drop.hover && <div className="voile-depot">Déposez les documents à confier à {agentName}</div>}
       <div className="agent-conv-tete">
         <span className="agent-conv-titre">{title || agentName}</span>
         <span className="agent-conv-marque" title="Conversation affichée par la Forge : l'application ne la voit pas.">Forge · agent</span>

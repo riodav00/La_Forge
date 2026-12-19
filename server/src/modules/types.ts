@@ -78,7 +78,7 @@ export interface GenerationContext {
   /** Opérations du catalogue des connecteurs permises à ce skill (« connecteur.operation »). */
   allowedOperations?: string[];
   /** Agents du Studio que l'outil peut intégrer (les siens et ceux du catalogue), si la capacité « agent » est ouverte. */
-  allowedAgents?: { id: string; name: string; description: string; mode: 'conversation' | 'task'; output?: Record<string, string> }[];
+  allowedAgents?: { id: string; name: string; description: string; usages: { conversation: boolean; structured: boolean }; output?: Record<string, string> }[];
   /**
    * Diagnostic technique relevé par la Forge (core/toolErrors.ts), déjà délimité comme DONNÉES : erreurs de la version
    * à modifier avec la ligne en cause, appels aux services en échec, échanges précédents de la conversation.

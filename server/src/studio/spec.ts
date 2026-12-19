@@ -29,14 +29,40 @@ export const AgentToolSchema = z.discriminatedUnion('kind', [
 ]);
 export type AgentTool = z.infer<typeof AgentToolSchema>;
 
-export const AgentSpecSchema = z
+/** Usages d'un agent, cumulables : conversation avec une personne, résultat structuré pour une application. */
+export interface AgentUsages {
+  conversation: boolean;
+  structured: boolean;
+}
+
+/**
+ * Usages d'une fiche enregistrée, y compris d'avant leur introduction (champ « mode » : « task » = résultat structuré
+ * seul, sinon conversation seule).
+ */
+export function usagesOf(raw: { usages?: Partial<AgentUsages>; mode?: unknown }): AgentUsages {
+  if (raw.usages && typeof raw.usages === 'object') return { conversation: raw.usages.conversation === true, structured: raw.usages.structured === true };
+  return raw.mode === 'task' ? { conversation: false, structured: true } : { conversation: true, structured: false };
+}
+
+const UsagesSchema = z.object({ conversation: z.boolean(), structured: z.boolean() }).strict();
+
+const AgentSpecObject = z
   .object({
     name: z.string().trim().min(1).max(80),
     description: z.string().trim().max(400).default(''),
-    /** « conversation » : dialogue ; « task » : reçoit des paramètres et rend un résultat JSON (appel par une application). */
-    mode: z.enum(['conversation', 'task']).default('conversation'),
+    /**
+     * Usages, cumulables : « conversation » (une personne dialogue avec l'agent : essai, fenêtre dans une application)
+     * et « structured » (une application lui confie des paramètres et des documents, et reçoit un résultat JSON de la
+     * forme « output »). C'est l'appel qui choisit le format, dans la limite des usages ouverts.
+     */
+    usages: UsagesSchema.default({ conversation: true, structured: false }),
     /** Consignes du concepteur : une section bornée de la consigne système, jamais à la place de celle de la plateforme. */
     instructions: z.string().trim().min(1).max(8000),
+    /** Compléments propres à un usage (ex. « en conversation, cite le fichier concerné »), ajoutés aux consignes. */
+    notes: z
+      .object({ conversation: z.string().trim().max(2000).optional(), structured: z.string().trim().max(2000).optional() })
+      .strict()
+      .default({}),
     /** Message d'accueil affiché à l'ouverture de la conversation. */
     welcome: z.string().trim().max(400).optional(),
     /** Questions proposées en un clic à l'ouverture (au plus 4). */
@@ -45,7 +71,7 @@ export const AgentSpecSchema = z
     tools: z.array(AgentToolSchema).max(12).default([]),
     /** Outils natifs du modèle (exécutés chez le fournisseur, dans la limite de ce que permet l'administration). */
     native: z.object({ documents: z.boolean().default(true), codeInterpreter: z.boolean().default(false), webSearch: z.boolean().default(false) }).default({}),
-    /** Mode « task » : forme du résultat (objet JSON, champs simples). */
+    /** Résultat structuré : forme du résultat (objet JSON, champs simples). */
     output: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/), z.enum(['string', 'number', 'boolean', 'string[]'])).optional(),
     /** Modèle imposé (sinon celui de l'utilisateur). */
     model: z.string().trim().max(120).optional(),
@@ -59,8 +85,16 @@ export const AgentSpecSchema = z
     /** Écritures sans confirmation de l'utilisateur : jamais par défaut ; baisse fortement le score de confiance. */
     confirmWrites: z.boolean().default(true),
   })
-  .strict();
-export type AgentSpec = z.infer<typeof AgentSpecSchema>;
+  .strict()
+  .refine((s) => s.usages.conversation || s.usages.structured, { message: 'Choisissez au moins un usage : conversation ou résultat structuré.', path: ['usages'] });
+
+/** Fiche d'un agent ; une fiche d'avant les usages (champ « mode ») est convertie à la lecture. */
+export const AgentSpecSchema = z.preprocess((raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('mode' in raw)) return raw;
+  const { mode, ...rest } = raw as Record<string, unknown>;
+  return 'usages' in rest ? rest : { ...rest, usages: usagesOf({ mode }) };
+}, AgentSpecObject);
+export type AgentSpec = z.infer<typeof AgentSpecObject>;
 
 export interface SpecIssue {
   level: 'error' | 'warning';
@@ -123,7 +157,9 @@ export function verifySpec(spec: AgentSpec, owner: User): SpecIssue[] {
         err(`Espace « ${s.label} » : seul le concepteur de « ${found.tool.name} » peut le modifier`);
     }
   }
-  if (spec.mode === 'task' && !spec.output) warn('Mode « tâche » sans forme de résultat : la réponse sera rendue en texte.');
+  if (spec.usages.structured && !spec.output) warn('Résultat structuré sans forme de résultat : la réponse sera rendue dans un champ « reponse ».');
+  if (!spec.usages.conversation && (spec.welcome || spec.starters.length || spec.notes.conversation))
+    warn("L'accueil, les questions proposées et le complément de conversation ne servent qu'à l'usage « conversation ».");
   const asked = spec.native;
   const allowed = studioSettings().native;
   if (asked.codeInterpreter && !allowed.codeInterpreter) warn("L'interpréteur de code n'est pas ouvert par l'administration : il ne sera pas proposé au modèle.");

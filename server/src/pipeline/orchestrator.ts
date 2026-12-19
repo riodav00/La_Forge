@@ -786,26 +786,30 @@ async function answerQuestion(id: string, s: SessionRow, pending: PendingMessage
  * Réponses à une série de questions, éventuellement avec des fichiers d'exemple (quand l'IA en demande un) : ils
  * rejoignent ceux de la demande. Les réponses s'ajoutent à celles des séries précédentes.
  */
+/** Fichiers d'exemple joints en cours de conversation : contrôlés, profilés et ajoutés à ceux de la demande. */
+function attachSamples(s: SessionRow, files: SampleFile[]): { name: string; path: string }[] {
+  if (!files.length) return [];
+  const { module } = findCard(s.card_id);
+  const already = json.parse<{ name: string; path: string }[]>(s.sample_files, []);
+  const max = getAppConfig().uploads.maxFiles;
+  if (already.length + files.length > max) throw new UserError(`Vous pouvez joindre au maximum ${max} fichiers à une demande.`);
+  checkSampleFiles(module.manifest.inputs.acceptedFiles, files);
+  const profiles = profileSamples(files);
+  const added = storeSamples(s.id, files, already.length);
+  run('UPDATE gen_sessions SET sample_files = ?, profiles = ? WHERE id = ?', [
+    JSON.stringify([...already, ...added]),
+    JSON.stringify([...json.parse<FileProfile[]>(s.profiles, []), ...profiles]),
+    s.id,
+  ]);
+  return added;
+}
+
 export function answerQuestions(id: string, user: User, answers: Record<string, string>, files: SampleFile[] = []): void {
   const s = ownSession(id, user);
   if (s.status !== 'questions') throw new UserError('Aucune question en attente.');
   const questions = json.parse<{ id: string; question: string }[]>(s.questions, []);
   const qa: QA[] = questions.map((q) => ({ question: q.question, answer: String(answers[q.id] ?? '').slice(0, 500) || '(pas de préférence)' }));
-  let added: { name: string; path: string }[] = [];
-  if (files.length) {
-    const { module } = findCard(s.card_id);
-    const already = json.parse<{ name: string; path: string }[]>(s.sample_files, []);
-    const max = getAppConfig().uploads.maxFiles;
-    if (already.length + files.length > max) throw new UserError(`Vous pouvez joindre au maximum ${max} fichiers à une demande.`);
-    checkSampleFiles(module.manifest.inputs.acceptedFiles, files);
-    const profiles = profileSamples(files);
-    added = storeSamples(id, files, already.length);
-    run('UPDATE gen_sessions SET sample_files = ?, profiles = ? WHERE id = ?', [
-      JSON.stringify([...already, ...added]),
-      JSON.stringify([...json.parse<FileProfile[]>(s.profiles, []), ...profiles]),
-      id,
-    ]);
-  }
+  const added = attachSamples(s, files);
   const all = [...json.parse<QA[]>(s.answers, []), ...qa];
   addMessage(id, 'user', 'answers', qa.map((a) => `${a.question} → ${a.answer}`).join('\n'), { answers: qa, ...(added.length ? { files: added.map((f) => f.name) } : {}) });
   setStatus(id, 'analyzing', { answers: JSON.stringify(all), progress: 'Prise en compte de vos réponses…' });
@@ -843,8 +847,11 @@ const WRITABLE = ['plan', 'questions', 'refused', 'failed', 'error', 'ready', 'n
  * d'une modification : il complète alors la demande au lieu de la remplacer, et si un outil est en cours d'essai, la
  * modification porte sur son code (et non sur une page blanche). D'ici là, le message reste en attente.
  */
-export function sendMessage(id: string, user: User, message: string): void {
+export function sendMessage(id: string, user: User, message: string, files: SampleFile[] = []): void {
   let s = ownSession(id, user);
+  // Un fichier joint sans texte : le message le dit, pour que l'analyse en tienne compte.
+  if (!message.trim() && files.length)
+    message = `${files.length > 1 ? 'Voici des fichiers' : 'Voici un fichier'} d'exemple : ${files.map((f) => f.name).join(', ')}.`;
   // Écrire pendant la pause « outils similaires » vaut « créer quand même » : la demande reprend, ce message la complète.
   if (s.status === 'similar' && message.trim().length >= 2) {
     similarChoice(id, user, 'dismiss');
@@ -855,6 +862,7 @@ export function sendMessage(id: string, user: User, message: string): void {
   const text = message.trim();
   if (text.length < 2) throw new UserError('Votre message est vide.');
   if (text.length > 4000) throw new UserError('Votre message est trop long (4 000 caractères maximum).');
+  if (files.length && s.mode === 'import') throw new UserError('Pour un outil importé, joignez les fichiers dans une nouvelle version.');
 
   // Analyse fonctionnelle d'un outil importé en attente de validation : le message la corrige (sans renvoyer le code).
   const analysis = json.parse<AnalysisState | null>(s.import_analysis, null);
@@ -900,7 +908,9 @@ export function sendMessage(id: string, user: User, message: string): void {
   if (description.length > MAX_CONTEXT)
     throw new UserError('La conversation est devenue trop longue : publiez cette version, puis demandez la suite dans une nouvelle version.');
 
-  addMessage(id, 'user', 'message', text);
+  const added = attachSamples(s, files);
+  addMessage(id, 'user', 'message', text, added.length ? { files: added.map((f) => f.name) } : undefined);
+  if (added.length) audit(user.id, 'session.files', 'session', id, { files: added.map((f) => f.name) });
   const pending: PendingMessage = { text: previous ? `${previous.text}\n${text}` : text, description, baseAttempt, prevStatus: status };
   setStatus(id, 'analyzing', { pending_message: JSON.stringify(pending), progress: 'Prise en compte de votre message…' });
   audit(user.id, 'session.message', 'session', id, { iterate: baseAttempt !== s.base_attempt_id });

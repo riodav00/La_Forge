@@ -32,7 +32,18 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     headers['content-type'] = 'application/json';
     body = JSON.stringify(opts.body);
   }
-  const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' });
+  let res: Response;
+  try {
+    res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' });
+  } catch {
+    // Échec réseau (« Failed to fetch ») : la demande n'a pas atteint la Forge.
+    throw new ApiError(
+      opts.form
+        ? "La demande n'a pas pu être envoyée à la Forge : un fichier joint est peut-être illisible sur votre poste (fichier en ligne non téléchargé, déplacé ou modifié), ou la connexion a été coupée. Réessayez."
+        : "La Forge ne répond pas (connexion coupée ou serveur en cours de redémarrage). Réessayez dans un instant.",
+      0,
+    );
+  }
   noteBuild(res.headers.get('x-forge-build'));
   const text = await res.text();
   const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
@@ -50,7 +61,7 @@ export interface User {
 export interface Card {
   id: string;
   /** « tool » : un outil HTML fabriqué par un module ; « workflow » : un workflow exécuté par la Forge. */
-  kind?: 'tool' | 'workflow';
+  kind?: 'tool' | 'workflow' | 'agent';
   title: string;
   description: string;
   icon: string;

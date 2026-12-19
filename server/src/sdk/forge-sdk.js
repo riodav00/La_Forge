@@ -9,7 +9,9 @@
  * en une seule demande et d'un seul bloc : si un élément est refusé, rien n'est modifié.
  * Version 6 : agents du Studio (forge.agent) : tâche (run) et conversation (chat) DESSINÉE PAR LA FORGE au-dessus de
  * l'emplacement que l'outil réserve : l'outil ne voit ni ne reçoit la conversation, seulement les résultats que
- * l'utilisateur choisit de lui envoyer. */
+ * l'utilisateur choisit de lui envoyer.
+ * Version 7 : documents confiés à un agent (forge.agent(id).run(paramètres, { files })) : PDF, images, Office, texte,
+ * transmis tels quels par la Forge au modèle (5 fichiers, 10 Mo chacun au plus). */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -27,6 +29,8 @@
   var chatSeq = 0;
   var MAX_RECORD = 4 * 1024 * 1024;
   var MAX_INPUT = 16 * 1024;
+  var MAX_AGENT_FILES = 5;
+  var MAX_AGENT_FILE = 10 * 1024 * 1024;
   var MAX_SETTINGS = 64 * 1024;
   var MAX_MESSAGE = 2000;
   var hosted = window.parent !== window;
@@ -92,7 +96,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 6 }, 4000).then(
+        ? send('hello', { sdk: 7 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -411,6 +415,19 @@
     });
   }
 
+  function extractFiles(v, out, depth) {
+    if (v instanceof Blob) {
+      out.push(v);
+      return { document: v.name || 'document' };
+    }
+    if (depth > 4 || v === null || typeof v !== 'object') return v;
+    if (typeof FileList !== 'undefined' && v instanceof FileList) v = Array.prototype.slice.call(v);
+    if (Array.isArray(v)) return v.map(function (x) { return extractFiles(x, out, depth + 1); });
+    var copy = {};
+    for (var k in v) if (Object.prototype.hasOwnProperty.call(v, k)) copy[k] = extractFiles(v[k], out, depth + 1);
+    return copy;
+  }
+
   /** Position de l'emplacement réservé, dans la fenêtre de l'outil (la Forge y dessine la conversation). */
   function rectOf(el) {
     var r = el.getBoundingClientRect();
@@ -436,8 +453,17 @@
     if (agents.indexOf(id) < 0) throw new Error('Agent « ' + id + ' » non déclaré.');
     return Object.freeze({
       id: id,
-      run: function (input) {
+      run: function (input, options) {
         var text;
+        var files = options && options.files ? Array.prototype.slice.call(options.files) : [];
+        // Fichiers glissés dans les paramètres (ex. { documents: [fichier] }) : JSON les viderait ; ils sont confiés à
+        // l'agent comme documents et remplacés, dans les paramètres, par leur nom.
+        input = extractFiles(input, files, 0);
+        if (files.length > MAX_AGENT_FILES) return fail('Trop de documents : ' + MAX_AGENT_FILES + ' au plus par demande.');
+        for (var i = 0; i < files.length; i++) {
+          if (!(files[i] instanceof Blob)) return fail('Documents invalides : des fichiers (File) sont attendus dans files.');
+          if (files[i].size > MAX_AGENT_FILE) return fail('Document « ' + (files[i].name || 'sans nom') + ' » trop volumineux (10 Mo au plus).');
+        }
         try {
           text = JSON.stringify(input === undefined ? {} : input);
         } catch (e) {
@@ -446,7 +472,10 @@
         if (text.length > MAX_INPUT) return fail('Paramètres trop volumineux.');
         return ready().then(function (mode) {
           if (!mode.hosted) return fail('Cet agent répond dans la Forge : ouvrez l\'outil dans la Forge pour l\'utiliser.');
-          return send('agent.run', { agent: id, input: JSON.parse(text) }, 600000);
+          var payload = { agent: id, input: JSON.parse(text) };
+          // Les fichiers passent tels quels (clonage structuré) : jamais dans les paramètres, où ils deviendraient vides.
+          if (files.length) payload.files = files.map(function (f) { return { name: f.name || 'document', type: f.type || '', blob: f }; });
+          return send('agent.run', payload, 600000);
         });
       },
       chat: function (element, options) {
@@ -510,7 +539,7 @@
   }
 
   var forge = Object.freeze({
-    version: 6,
+    version: 7,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);

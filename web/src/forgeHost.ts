@@ -63,7 +63,7 @@ export interface AgentInfo {
   id: string;
   name: string;
   description: string;
-  mode: 'conversation' | 'task';
+  usages: { conversation: boolean; structured: boolean };
   available: boolean;
 }
 
@@ -248,7 +248,7 @@ function logTarget(type: string, payload: unknown): string {
   const p = (payload ?? {}) as Record<string, unknown>;
   const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 80) : '');
   if (type === 'call') return s(p.operation);
-  if (type.startsWith('agent.')) return s(p.agent);
+  if (type.startsWith('agent.')) return [s(p.agent), Array.isArray(p.files) && p.files.length ? `${p.files.length} document(s)` : ''].filter(Boolean).join(' / ');
   if (type === 'data.putMany' || type === 'data.replaceAll') return `${s(p.store)} / ${Array.isArray(p.records) ? p.records.length : 0} éléments`;
   if (type.startsWith('data.')) return [s(p.store), s(p.id)].filter(Boolean).join(' / ');
   if (type.startsWith('store.')) return [s(p.store), s(p.name)].filter(Boolean).join(' / ');
@@ -322,8 +322,34 @@ export class ForgeHost {
 
   /** Tâche confiée à un agent : la réponse (texte, données) revient à l'outil. */
   private async agentRun(payload: unknown): Promise<unknown> {
-    const p = (payload ?? {}) as { agent?: unknown; input?: unknown };
-    const r = await api<{ result: unknown }>(`${this.agentBase(p.agent)}/run`, { body: { input: p.input ?? {}, ...this.versionBody() } });
+    const p = (payload ?? {}) as { agent?: unknown; input?: unknown; files?: unknown };
+    const url = `${this.agentBase(p.agent)}/run`;
+    const raw = Array.isArray(p.files) ? p.files : [];
+    if (!raw.length) {
+      const r = await api<{ result: unknown }>(url, { body: { input: p.input ?? {}, ...this.versionBody() } });
+      return typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null };
+    }
+    // Documents confiés à l'agent : envoyés tels quels (multipart), contrôlés à nouveau par le serveur.
+    if (raw.length > 5) throw new HostError('Trop de documents : 5 au plus par demande.');
+    const form = new FormData();
+    form.append('input', JSON.stringify(p.input ?? {}));
+    const version = this.versionBody().version;
+    if (version !== undefined) form.append('version', String(version));
+    for (const f of raw as { name?: unknown; type?: unknown; blob?: unknown }[]) {
+      if (!(f?.blob instanceof Blob)) throw new HostError('Document invalide.');
+      if (f.blob.size > 10 * 1024 * 1024) throw new HostError('Document trop volumineux (10 Mo au plus).');
+      const name = String(f.name ?? 'document').slice(0, 120);
+      // Lu en mémoire avant l'envoi : un fichier illisible (fichier OneDrive non téléchargé, déplacé ou modifié depuis
+      // son choix) est signalé clairement, au lieu de l'échec réseau « Failed to fetch » du navigateur.
+      let copy: Blob;
+      try {
+        copy = new Blob([await f.blob.arrayBuffer()], { type: f.blob.type });
+      } catch {
+        throw new HostError(`Le document « ${name} » n'a pas pu être lu sur votre poste (fichier en ligne non téléchargé, déplacé ou modifié depuis son choix). Ouvrez-le ou téléchargez-le, puis choisissez-le à nouveau.`);
+      }
+      form.append('file', copy, name);
+    }
+    const r = await api<{ result: unknown }>(url, { form });
     return typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null };
   }
 

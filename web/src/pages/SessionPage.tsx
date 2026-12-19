@@ -5,7 +5,7 @@ import { useApp } from '../App.tsx';
 import { DataTable, DetailedReport, ErrorMsg, Feu, SimpleReport, Spinner, ToolFrame } from '../components.tsx';
 import { addError, TrialErrors, type ReportedError } from '../toolErrors.tsx';
 import { JournalCount, JournalStore, SessionJournal } from '../journal.tsx';
-import { Composer, History, Message, ProgressPanel, QuestionsForm, useScrollToBottom } from '../chat.tsx';
+import { acceptFiles, Composer, History, Message, ProgressPanel, QuestionsForm, useFileDrop, useScrollToBottom } from '../chat.tsx';
 import { BackgroundNotice } from '../activity.tsx';
 import { PdfLink, SecurityReportCard, type SecurityReport } from '../securityReport.tsx';
 import { EvaluationCard, RetroCard, RetroOffer, type AiEstimate, type Evaluation, type Feature, type FunctionalAnalysis } from '../importAssess.tsx';
@@ -57,6 +57,7 @@ export function SessionPage() {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
   const [offset, setOffset] = useState(0);
 
   const load = useCallback(() => {
@@ -128,9 +129,30 @@ export function SessionPage() {
     if (confirm("Arrêter le traitement en cours ? Vous pourrez le relancer ou préciser votre demande.")) act('stop');
   };
 
+  // Fichiers d'exemple joints à un message, à tout moment de la conversation (comme au premier message).
+  const accepted = s?.mode === 'new' || s?.mode === 'version' || s?.mode === 'duplicate' ? (s.card.acceptedFiles ?? []) : [];
+  const addFiles = accepted.length ? (list: FileList | null) => setFiles((prev) => [...prev, ...acceptFiles(list, accepted, setError)].slice(0, 5)) : undefined;
+  const drop = useFileDrop(addFiles);
+
   const send = async () => {
     setSending(true);
-    if (await act('message', { message: draft })) setDraft('');
+    if (!files.length) {
+      if (await act('message', { message: draft })) setDraft('');
+    } else {
+      setError(null);
+      try {
+        const form = new FormData();
+        form.append('message', draft);
+        for (const f of files) form.append('files', f, f.name);
+        await api(`/api/sessions/${id}/message`, { form });
+        setDraft('');
+        setFiles([]);
+        load();
+        refreshDrafts();
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    }
     setSending(false);
   };
 
@@ -157,7 +179,7 @@ export function SessionPage() {
   const documenting = s.mode === 'doc' || lastUser?.intent === 'doc';
 
   return (
-    <div className="chat">
+    <div className={`chat${drop.hover ? ' survol-depot' : ''}`} {...drop.props}>
       <div className="chat-entete">
         <CardIcon id={s.card.id} icon={s.card.icon} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -385,8 +407,14 @@ export function SessionPage() {
         disabled={!(s.canWrite ?? CAN_WRITE.includes(s.status))}
         placeholder={placeholderFor(s)}
         onStop={busy ? stop : undefined}
-        hint={s.status === 'ready' ? 'Une question reçoit une réponse sans rien changer ; une modification est appliquée à la version d\'essai, puis contrôlée à nouveau.' : s.status === 'answered' ? 'Une question reçoit une réponse sans rien changer ; une modification lance la fabrication d\'une nouvelle version.' : undefined}
+        files={addFiles ? files : undefined}
+        onFiles={addFiles}
+        onRemoveFile={(i) => setFiles(files.filter((_, j) => j !== i))}
+        accept={accepted.join(',')}
+        ready={files.length > 0 || undefined}
+        hint={files.length ? 'Les fichiers rejoignent ceux de la demande · Entrée pour envoyer' : s.status === 'ready' ? 'Une question reçoit une réponse sans rien changer ; une modification est appliquée à la version d\'essai, puis contrôlée à nouveau.' : s.status === 'answered' ? 'Une question reçoit une réponse sans rien changer ; une modification lance la fabrication d\'une nouvelle version.' : undefined}
       />
+      {drop.hover && <div className="voile-depot">Déposez vos fichiers d'exemple</div>}
     </div>
   );
 }

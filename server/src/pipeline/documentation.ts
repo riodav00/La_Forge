@@ -48,7 +48,7 @@ export function describeForDoc(c: Capabilities): string[] {
     ...(c.dialogs ? [text('acces_messages')] : []),
     ...(c.agents ?? []).map((id) => {
       const a = agentBrief(id);
-      return text('acces_agent', { agent_nom: a ? a.name.replace(/[\r\n]+/g, ' ').slice(0, 80) : id, agent_tache: a?.mode === 'task' });
+      return text('acces_agent', { agent_nom: a ? a.name.replace(/[\r\n]+/g, ' ').slice(0, 80) : id, agent_conversation: a ? a.usages.conversation : true, agent_structure: a ? a.usages.structured : false });
     }),
     ...(c.stores ?? []).map((s) =>
       text('acces_espace', {

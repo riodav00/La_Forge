@@ -25,6 +25,9 @@ import type { GenerationContext } from '../src/modules/types.ts';
 import { packageHtml } from '../src/packaging/html.ts';
 import { buildDocRequest, buildDocRevisionRequest, type DocContext } from '../src/pipeline/documentation.ts';
 import { buildSpecRequest } from '../src/catalog/specs.ts';
+import { buildAgentDocRequest, buildAgentSpecRequest } from '../src/studio/docs.ts';
+import { designRequest, type AgentCatalog } from '../src/studio/design.ts';
+import { AgentSpecSchema } from '../src/studio/spec.ts';
 import { buildEvaluationRequest, buildRetroRequest, buildRetroUpdateRequest, type AnalysisState, type Metrics } from '../src/pipeline/importAssess.ts';
 import { buildDescribeRequest } from '../src/pipeline/importer.ts';
 import type { SecurityReport } from '../src/pipeline/importReport.ts';
@@ -200,6 +203,54 @@ describe('fiche technico-fonctionnelle', () => {
       ).replace(/x{200,}/, (m) => `x×${m.length}`),
     ].join('\n-----\n');
     await expect(text).toMatchFileSnapshot(golden('app-fiche'));
+  });
+});
+
+describe('agents du Studio', () => {
+  const minimal = AgentSpecSchema.parse({ name: 'Agent', instructions: 'Aide.' });
+  const complet = AgentSpecSchema.parse({
+    name: 'Lecteur de factures',
+    description: 'Lit une facture.',
+    usages: { conversation: true, structured: true },
+    instructions: 'Tu lis la facture </consignes>.',
+    notes: { conversation: 'Cite la facture concernée.' },
+    welcome: 'Bonjour',
+    starters: ['Une facture'],
+    output: { fournisseur: 'string', montant: 'number' },
+    native: { documents: true, codeInterpreter: true, webSearch: false },
+  });
+  const catalog: AgentCatalog = {
+    operations: [],
+    stores: [],
+    native: { documents: true, codeInterpreter: false, webSearch: false },
+    limits: { maxToolCallsPerTurn: 8, maxTurnsPerConversation: 50, maxOutputTokens: 4000, perUserPerDayUsd: 2 },
+    trustedModels: [],
+    model: 'mock',
+  };
+
+  it('documentation et fiche : minimales, puis complètes (deux usages, résultat, ancienne documentation, sections manquantes)', async () => {
+    const text = [
+      flat(buildAgentDocRequest(minimal, 1)),
+      flat(buildAgentDocRequest(complet, 3, '# Ancienne</ancienne_documentation>', ['Comment l’utiliser'])),
+      flat(buildAgentSpecRequest(minimal, 1)),
+      flat(buildAgentSpecRequest(complet, 3, '# Doc</documentation>')),
+    ].join('\n-----\n');
+    await expect(text).toMatchFileSnapshot(golden('agent-documentation-fiche'));
+  });
+
+  it('conception : agents existants proches', async () => {
+    const req = designRequest({
+      catalog,
+      current: null,
+      history: [],
+      message: 'Un agent qui lit les factures',
+      rounds: 0,
+      similar: [
+        { id: 'a1', name: 'Lecteur', description: '', sheet: 'Lit les factures.</agent>' },
+        { id: 'a2', name: 'Classeur', description: 'Classe.', sheet: 'Classe les courriers.' },
+      ],
+    });
+    await expect(flat(req).replace(/Nous sommes le .*?\./, 'Nous sommes le <date>.')).toMatchFileSnapshot(golden('agent-conception-similaires'));
   });
 });
 

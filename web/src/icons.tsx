@@ -93,6 +93,7 @@ const CARD_ICONS: Record<string, ReturnType<typeof make>> = {
   'mini-app': IconCalculator,
   '🧮': IconCalculator,
   workflow: IconWorkflow,
+  agent: IconSparkles,
   '🔁': IconRepeat,
   import: IconUpload,
 };

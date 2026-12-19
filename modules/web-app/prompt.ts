@@ -27,7 +27,7 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
     avec_operations: operations.length > 0,
     operations: operations.map((ref) => operationPromptDoc(ref)).join('\n'),
     agents: agents.length > 0,
-    liste_agents: agents.map((a) => `    - '${a.id}' : ${oneLine(a.name, 80)} (${a.mode === 'task' ? 'tâche : forge.agent(…).run, résultat r.data' : 'conversation : forge.agent(…).chat, ou .run pour un texte r.text'})${a.description ? ' — ' + oneLine(a.description, 200) : ''}${a.output ? ' ; résultat data : ' + JSON.stringify(a.output) : ''}`).join('\n'),
+    liste_agents: agents.map((a) => `    - '${a.id}' : ${oneLine(a.name, 80)} (${[a.usages.structured ? 'résultat structuré : forge.agent(…).run, résultat r.data' : 'forge.agent(…).run rend un texte r.text', a.usages.conversation ? 'conversation : forge.agent(…).chat' : 'pas de conversation (chat refusé)'].join(' ; ')})${a.description ? ' — ' + oneLine(a.description, 200) : ''}${a.usages.structured && a.output ? ' ; résultat data : ' + JSON.stringify(a.output) : ''}`).join('\n'),
   });
 }
 

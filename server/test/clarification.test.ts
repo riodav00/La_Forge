@@ -195,4 +195,38 @@ describe('applications : plusieurs séries de questions, fichier joint en répon
       llm.restore();
     }
   });
+
+  it("un fichier d'exemple peut aussi accompagner un message libre, après le premier échange", async () => {
+    const llm = spyLlm((req) =>
+      req.purpose === 'analyze' && !req.messages[0].content.includes('Montant')
+        ? JSON.stringify({ status: 'questions', questions: [{ id: 'q1', question: 'Quel format ?', choices: ['CSV'] }] })
+        : undefined,
+    );
+    try {
+      const id = createSession({ user: alice, cardId: 'app', description: 'Traiter mon fichier de ventes chaque semaine', files: [] });
+      await pendingJob(id);
+      answerQuestions(id, alice, { q1: 'CSV' });
+      await pendingJob(id);
+      expect(sessionView(id, alice, false, preview).status).toBe('questions');
+
+      const { app, cookies } = await login('alice');
+      const b = `----forge${Date.now()}`;
+      const body = [
+        `--${b}\r\nContent-Disposition: form-data; name="message"\r\n\r\nVoici mon fichier\r\n`,
+        `--${b}\r\nContent-Disposition: form-data; name="files"; filename="ventes.csv"\r\nContent-Type: text/csv\r\n\r\n${CSV}\r\n`,
+        `--${b}--\r\n`,
+      ].join('');
+      const r = await app.inject({ method: 'POST', url: `/api/sessions/${id}/message`, cookies, payload: Buffer.from(body), headers: { 'content-type': `multipart/form-data; boundary=${b}` } });
+      expect(r.statusCode).toBe(200);
+      await pendingJob(id);
+
+      const v = sessionView(id, alice, false, preview);
+      expect(v.messages.filter((m) => m.role === 'user').at(-1)!.data).toMatchObject({ files: ['ventes.csv'] });
+      const row = one<{ sample_files: string }>('SELECT sample_files FROM gen_sessions WHERE id = ?', [id])!;
+      expect(json.parse<{ name: string }[]>(row.sample_files, []).map((f) => f.name)).toEqual(['ventes.csv']);
+      expect(llm.seen.filter((q) => q.purpose === 'analyze').at(-1)!.messages[0].content).toContain('Montant');
+    } finally {
+      llm.restore();
+    }
+  });
 });

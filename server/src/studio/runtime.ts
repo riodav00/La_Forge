@@ -44,7 +44,7 @@ export interface TurnInput {
 /** Ce que le tour a produit, pour l'interface (les messages sont aussi relus par GET). */
 export interface TurnResult {
   status: ConversationRow['status'];
-  /** Résultat structuré (mode tâche), validé contre la forme de la fiche. */
+  /** Résultat structuré (appel d'une application), validé contre la forme de la fiche. */
   result?: unknown;
   pending?: { id: string; label: string; summary: string } | null;
 }
@@ -77,15 +77,23 @@ const running = new Map<string, AbortController>();
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-export function agentInstructions(spec: AgentSpec, canary: string, opts: { context: boolean; writes: boolean; tools: boolean }): string {
+/**
+ * Format de la réponse : résultat structuré pour une demande unique (run) si la fiche ouvre cet usage ; sinon du texte
+ * (une demande unique à un agent de conversation rend un texte rédigé, comme avant les usages).
+ */
+export const isStructured = (c: Pick<ConversationRow, 'channel'>, spec: AgentSpec) => c.channel === 'task' && spec.usages.structured;
+
+export function agentInstructions(spec: AgentSpec, canary: string, opts: { context: boolean; writes: boolean; tools: boolean; structured: boolean }): string {
+  const note = opts.structured ? spec.notes.structured : spec.notes.conversation;
   return renderPrompt('agent.execution', 'system', {
     nom: spec.name,
     consignes: spec.instructions,
+    complement: note ?? '',
     temoin: canary,
     avec_outils: opts.tools,
     avec_ecritures: opts.writes,
-    tache: spec.mode === 'task',
-    forme: spec.mode === 'task' ? JSON.stringify(spec.output ?? { reponse: 'string' }) : '',
+    tache: opts.structured,
+    forme: opts.structured ? JSON.stringify(spec.output ?? { reponse: 'string' }) : '',
     contexte_application: opts.context,
     date: today(),
   });
@@ -186,6 +194,12 @@ function precheck(c: ConversationRow, user: User, spec: AgentSpec) {
     throw new UserError(`Plafond du jour atteint pour les agents (${spent.toFixed(2)} $ sur ${limits.perUserPerDayUsd} $). Réessayez demain.`, 429, 'budget');
 }
 
+/** Une conversation n'est possible que si la fiche ouvre cet usage (une demande unique l'est toujours). */
+export function checkUsage(spec: AgentSpec, c: Pick<ConversationRow, 'channel'>): void {
+  if (c.channel !== 'task' && !spec.usages.conversation)
+    throw new UserError("Cet agent ne s'utilise pas en conversation : il rend un résultat structuré à une application.", 409, 'usage');
+}
+
 /** Envoie un message et fait répondre l'agent (jusqu'à une réponse finale ou une confirmation à demander). */
 export async function sendTurn(c: ConversationRow, user: User, input: TurnInput): Promise<TurnResult> {
   return loop(c, user, beginTurn(c, user, input));
@@ -200,6 +214,7 @@ export function beginTurn(c: ConversationRow, user: User, input: TurnInput): Age
   if (getPending(c.id)) throw new UserError("Une modification attend votre confirmation : acceptez-la ou refusez-la d'abord.", 409);
   const spec = agentSpec(c.agent_id, c.agent_version);
   precheck(c, user, spec);
+  checkUsage(spec, c);
   const text = input.text.trim().slice(0, 8000);
   const files = (input.files ?? []).slice(0, MAX_FILES);
   if (!text && !files.length) throw new UserError('Message vide.');
@@ -267,7 +282,8 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
   const limits = effectiveLimits(spec);
   const native = effectiveNative(spec);
   const functions = forgeFunctions(spec.tools);
-  const instructions = agentInstructions(spec, c.canary, { context: c.context !== null, writes: functions.some((f) => f.write), tools: functions.length > 0 });
+  const structured = isStructured(c, spec);
+  const instructions = agentInstructions(spec, c.canary, { context: c.context !== null, writes: functions.some((f) => f.write), tools: functions.length > 0, structured });
   let provider: AgentProvider;
   try {
     provider = agentProviderFor(user.id, spec.model);
@@ -291,7 +307,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
           input,
           tools: calls < limits.maxToolCallsPerTurn ? functions : [],
           native: { codeInterpreter: native.codeInterpreter, webSearch: native.webSearch },
-          json: spec.mode === 'task',
+          json: structured,
           maxOutputTokens: limits.maxOutputTokens,
           signal: controller.signal,
         });
@@ -352,7 +368,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
         audit(user.id, 'agent.guard.output', 'agent', c.agent_id, { conversation: c.id, event: ev });
       }
       let result: unknown;
-      if (spec.mode === 'task') {
+      if (structured) {
         const r = taskResult(guarded.text, spec.output);
         if (!r.ok) {
           addMessage(c.id, { role: 'event', kind: 'error', text: r.error });
@@ -363,7 +379,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
       }
       addMessage(c.id, {
         role: 'assistant',
-        text: spec.mode === 'task' ? '' : guarded.text,
+        text: structured ? '' : guarded.text,
         ...(result !== undefined ? { json: result } : {}),
         tokens: { input: res.usage.input, output: res.usage.output },
         costUsd: res.costUsd,

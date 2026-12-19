@@ -32,6 +32,9 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 | `workflow.construction.yaml` | Workflow : écriture du plan à partir du scénario validé | `workflows/assistant.ts` |
 | `workflow.commun.yaml` | Textes partagés par les deux étapes des workflows : référence du plan, contexte, savoir-faire, connecteurs | `workflows/assistant.ts` |
 | `agent.execution.yaml` | Studio : consigne système d'un agent pendant une conversation ou une tâche (règles de la plateforme, puis consignes du concepteur) | `studio/runtime.ts` |
+| `agent.conception.yaml` | Studio : conception assistée d'un agent (questions, puis fiche proposée ou modifiée, vérifiée par la Forge ; agents existants similaires signalés) | `studio/design.ts` |
+| `agent.documentation.yaml` | Studio : documentation fonctionnelle d'un agent, rédigée à chaque version | `studio/docs.ts` |
+| `agent.fiche.yaml` | Studio : fiche technico-fonctionnelle d'un agent (même format que celle des applications) : base de la recherche des agents similaires | `studio/docs.ts` |
 | `connecteur.assistant.yaml` | Console : référencement d'une API (inventaire des fonctions, puis définition du connecteur) | `connectors/assistant.ts` |
 
 Chaque fichier précise aussi, dans `description` et `usedBy`, ce qu'il pilote et la fonction qui l'utilise.

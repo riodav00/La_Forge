@@ -5,6 +5,7 @@ import { useApp } from '../App.tsx';
 import { ErrorMsg, formatDate, formatTokens, formatUsd, Spinner, STATUS_LABEL, VISIBILITY_LABEL } from '../components.tsx';
 import { CardIcon, IconApp, IconCheck, IconChevronDown, IconGrid, IconList, IconStore, IconLeaf, IconPlus, IconUpload, IconWorkflow } from '../icons.tsx';
 import { DraftList } from '../activity.tsx';
+import { TrustBadge, usageLabel, type AgentSummary } from './StudioPage.tsx';
 import { RunBadge } from './workflows/RunPanel.tsx';
 import { useWorkflowImport, WorkflowActions } from './workflows/WorkflowActions.tsx';
 import type { RunStatus } from './workflows/model.ts';
@@ -23,7 +24,7 @@ interface WorkflowItem {
 
 /** Filtres de « Mes outils » : provenance et type, cumulables (tout coché par défaut). */
 type Origin = 'mine' | 'shared' | 'subscriptions' | 'others';
-type Kind = 'tools' | 'workflows';
+type Kind = 'tools' | 'workflows' | 'agents';
 const ORIGINS: [Origin, string][] = [
   ['mine', 'Mes conceptions'],
   ['shared', 'Partagés avec moi'],
@@ -32,12 +33,16 @@ const ORIGINS: [Origin, string][] = [
 const KINDS: [Kind, string][] = [
   ['tools', 'Applications'],
   ['workflows', 'Workflows'],
+  ['agents', 'Agents IA'],
 ];
 const DEFAULT_ORIGINS: Origin[] = ['mine', 'shared', 'subscriptions'];
-const DEFAULT_KINDS: Kind[] = ['tools', 'workflows'];
+const DEFAULT_KINDS: Kind[] = ['tools', 'workflows', 'agents'];
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 type ListedTool = ToolSummary & { origin: Origin };
+/** Agent du Studio, rangé comme les applications : les miens, ceux qu'on m'a partagés ou mis au catalogue, les autres (admin). */
+type ListedAgent = AgentSummary & { origin: Origin };
+const agentOrigin = (a: AgentSummary, isAdmin: boolean): Origin => (a.mine ? 'mine' : isAdmin && a.visibility === 'private' ? 'others' : 'shared');
 /** Affichage : vignettes sur deux colonnes, ou liste compacte (une ligne par outil). */
 type View = 'cards' | 'list';
 
@@ -104,6 +109,8 @@ export function CatalogPage() {
   const location = useLocation();
   const [tools, setTools] = useState<ListedTool[] | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowItem[] | null>(null);
+  const [agents, setAgents] = useState<ListedAgent[] | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>((location.state as { info?: string } | null)?.info ?? null);
   const [query, setQuery] = useState('');
@@ -116,7 +123,7 @@ export function CatalogPage() {
   };
   const allowedOrigins: Origin[] = user.role === 'admin' ? [...DEFAULT_ORIGINS, 'others'] : DEFAULT_ORIGINS;
   const origins = list<Origin>('origine', allowedOrigins, DEFAULT_ORIGINS);
-  const kinds = list<Kind>('type', ['tools', 'workflows'], DEFAULT_KINDS);
+  const kinds = list<Kind>('type', ['tools', 'workflows', 'agents'], DEFAULT_KINDS);
   const archived = params.get('archives') === '1';
   const view: View = params.get('affichage') === 'list' ? 'list' : 'cards';
   const current: Layout = { origins, kinds, archived, view };
@@ -187,6 +194,12 @@ export function CatalogPage() {
       (e) => setError(e.message),
     );
     api<{ workflows: WorkflowItem[] }>('/api/workflows?archived=all').then((r) => setWorkflows(r.workflows), (e) => setError(e.message));
+    api<{ enabled: boolean }>('/api/studio/status').then((r) => setStudioOpen(r.enabled), () => setStudioOpen(false));
+    // Agents : seulement si le Studio est ouvert par l'administration (sinon la liste reste vide).
+    api<{ agents: AgentSummary[] }>('/api/studio/agents?archived=1').then(
+      (r) => setAgents(r.agents.map((a) => ({ ...a, origin: agentOrigin(a, isAdmin) }))),
+      () => setAgents([]),
+    );
   }, [isAdmin]);
 
   const q = fold(query.trim());
@@ -194,14 +207,19 @@ export function CatalogPage() {
   const toolsShown = kinds.includes('tools') ? (tools ?? []).filter((t) => origins.includes(t.origin) && matches(t.name, t.description ?? '')) : [];
   // Les workflows sont personnels (pas de partage pour l'instant) : ils relèvent de « Mes conceptions ».
   const flowsShown = kinds.includes('workflows') && origins.includes('mine') ? (workflows ?? []).filter((w) => matches(w.name, w.description)) : [];
+  const agentsShown = kinds.includes('agents') ? (agents ?? []).filter((a) => origins.includes(a.origin) && matches(a.name, a.description)) : [];
+  const shownAgents = agentsShown.filter((a) => archived || !a.archived);
   const shownTools = toolsShown.filter((t) => archived || t.status !== 'archived');
   const shownFlows = flowsShown.filter((w) => archived || !w.archived);
-  const hiddenArchived = archived ? 0 : toolsShown.length - shownTools.length + flowsShown.length - shownFlows.length;
+  const hiddenArchived = archived ? 0 : toolsShown.length - shownTools.length + flowsShown.length - shownFlows.length + agentsShown.length - shownAgents.length;
   const rows = [
-    ...shownTools.map((t) => ({ at: t.updated_at, tool: t, flow: null })),
-    ...shownFlows.map((w) => ({ at: w.updatedAt, tool: null, flow: w })),
+    ...shownTools.map((t) => ({ at: t.updated_at, tool: t, flow: null, agent: null })),
+    ...shownFlows.map((w) => ({ at: w.updatedAt, tool: null, flow: w, agent: null })),
+    ...shownAgents.map((a) => ({ at: a.updatedAt, tool: null, flow: null, agent: a })),
   ].sort((a, b) => b.at.localeCompare(a.at));
-  const loading = !tools || !workflows;
+  const loading = !tools || !workflows || !agents;
+  // Le filtre « Agents IA » n'apparaît que si le Studio est ouvert (ou si l'on a déjà des agents).
+  const kindsOffered = KINDS.filter(([k]) => k !== 'agents' || (agents?.length ?? 0) > 0 || studioOpen);
   const showDrafts = origins.includes('mine') && kinds.includes('tools') && !q && !!drafts?.length;
   const onlyMine = origins.length === 1 && origins[0] === 'mine';
   const dropFlow = (w: WorkflowItem, message: string, patch?: Partial<WorkflowItem>) => {
@@ -222,7 +240,7 @@ export function CatalogPage() {
         <div>
           <h1>Mes outils</h1>
           <p className="sous-titre" style={{ margin: 0 }}>
-            Les applications publiées fonctionnent sans connexion et sans intelligence artificielle ; les workflows s’exécutent dans la Forge, sans IA non plus.
+            Les applications publiées fonctionnent sans connexion et sans intelligence artificielle ; les workflows s’exécutent dans la Forge, sans IA non plus ; les agents IA sont des assistants que vous décrivez, contrôlés par la Forge.
           </p>
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
@@ -265,7 +283,7 @@ export function CatalogPage() {
         </div>
         <span className="etiquette-filtre">Type</span>
         <div className="puces" role="group" aria-label="Type">
-          {KINDS.map(([k, label]) => (
+          {kindsOffered.map(([k, label]) => (
             <button key={k} type="button" aria-pressed={kinds.includes(k)} className={`puce${kinds.includes(k) ? ' choisie' : ''}`} onClick={() => toggle('type', kinds, k, DEFAULT_KINDS)}>
               {label}
             </button>
@@ -280,13 +298,18 @@ export function CatalogPage() {
       <ErrorMsg error={error} />
       {info && <div className="message ok">{info}</div>}
       {showDrafts && <DraftList drafts={drafts!} onChange={refreshDrafts} />}
-      {showDrafts && rows.length > 0 && <h2>Applications publiées et workflows</h2>}
+      {showDrafts && rows.length > 0 && <h2>Applications publiées, workflows et agents</h2>}
       {loading ? (
         <Spinner text="Chargement…" />
       ) : rows.length === 0 ? (
         <div className="carte">
           {q ? (
             <p>Aucun outil ne correspond à « {query.trim()} » avec ces filtres.</p>
+          ) : onlyMine && kinds.length === 1 && kinds[0] === 'agents' ? (
+            <p>
+              {hiddenArchived ? 'Aucun agent en cours. ' : 'Vous n’avez pas encore d’agent IA. '}
+              <Link to="/nouveau?carte=agent">Créez le premier</Link> : décrivez-le, l’assistant vous propose un agent à essayer.
+            </p>
           ) : onlyMine && kinds.length === 1 && kinds[0] === 'workflows' ? (
             <p>
               {hiddenArchived ? 'Aucun workflow en cours. ' : 'Vous n’avez pas encore de workflow. '}
@@ -308,7 +331,26 @@ export function CatalogPage() {
         </div>
       ) : (
         <div className={`liste-outils ${view === 'list' ? 'affichage-liste' : 'affichage-vignettes'}`}>
-          {rows.map(({ tool, flow: w }) => {
+          {rows.map(({ tool, flow: w, agent: a }) => {
+            if (a)
+              return (
+                <Link key={`a-${a.id}`} to={`/studio/${a.id}`} className="carte ligne-outil ligne-agent">
+                  <CardIcon id="agent" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="titre">
+                      <strong>{a.name}</strong> <span className="badge type-agent">Agent IA</span> <span className="badge">{usageLabel(a.usages)}</span>{' '}
+                      <TrustBadge trust={a.trust} />{' '}
+                      <span className="badge">{a.origin === 'shared' ? (a.visibility === 'public' ? 'Catalogue' : 'Partagé avec moi') : VISIBILITY_LABEL[a.visibility]}</span>
+                      {a.archived && <span className="badge archived">archivé</span>}
+                    </div>
+                    <div className="desc">{a.description || usageLabel(a.usages)}</div>
+                    <div className="meta">
+                      Version {a.version}{a.owner ? ` · ${a.owner}` : ''} · mis à jour le {formatDate(a.updatedAt)}
+                    </div>
+                  </div>
+                  <Chevron />
+                </Link>
+              );
             if (w)
               return (
                 <div
