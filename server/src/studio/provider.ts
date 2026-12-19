@@ -259,11 +259,22 @@ class UnsupportedApi extends Error {}
 // ------------------------------------------------------------------ Journal (table llm_calls)
 
 /** Chaque appel est compté dans la consommation de l'utilisateur (usage « agent »), rattaché à l'agent. */
-export function logAgentCall(args: { userId: number; agentId: string; provider: AgentProvider; ms: number; ok: boolean; response?: AgentResponse; error?: string; promptChars: number }): void {
+export function logAgentCall(args: {
+  userId: number;
+  agentId: string;
+  provider: AgentProvider;
+  ms: number;
+  ok: boolean;
+  response?: AgentResponse;
+  error?: string;
+  promptChars: number;
+  /** Demande confiée par l'exécution d'un workflow (coût de l'exécution). */
+  workflowRunId?: number;
+}): void {
   const r = args.response;
   run(
-    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd, agent_id)
-     VALUES (NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd, agent_id, workflow_run_id)
+     VALUES (NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       args.userId,
       args.provider.id,
@@ -278,6 +289,7 @@ export function logAgentCall(args: { userId: number; agentId: string; provider: 
       r?.usage.estimated ? 1 : 0,
       r?.costUsd ?? null,
       args.agentId,
+      args.workflowRunId ?? null,
     ],
   );
 }
@@ -331,15 +343,20 @@ export class MockAgentProvider implements AgentProvider {
 
   private shape(req: AgentRequest, hint: string): Record<string, unknown> {
     const forme = req.instructions.match(/forme :\n(\{[\s\S]*\})\s*$/)?.[1];
-    let fields: Record<string, string> = { reponse: 'string' };
+    let fields: Record<string, unknown> = { reponse: 'string' };
     try {
-      if (forme) fields = JSON.parse(forme) as Record<string, string>;
+      if (forme) fields = JSON.parse(forme) as Record<string, unknown>;
     } catch {
       /* forme illisible : réponse générique */
     }
-    return Object.fromEntries(
-      Object.entries(fields).map(([k, t]) => [k, t === 'number' ? 42 : t === 'boolean' ? true : t === 'string[]' ? [hint] : hint]),
-    );
+    const fill = (shape: Record<string, unknown>): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(shape).map(([k, t]) => [
+          k,
+          Array.isArray(t) ? [fill(t[0] as Record<string, unknown>)] : t && typeof t === 'object' ? fill(t as Record<string, unknown>) : t === 'number' ? 42 : t === 'boolean' ? true : t === 'string[]' ? [hint] : hint,
+        ]),
+      );
+    return fill(fields);
   }
 }
 

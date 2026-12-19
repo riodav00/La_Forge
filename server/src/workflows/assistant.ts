@@ -36,6 +36,7 @@ import { effectiveLimits, workflowSettings } from './settings.ts';
 import { createWorkflow, ownWorkflow, saveWorkflow, WorkflowConflict, workflowPlan } from './store.ts';
 import { safetyChecks, verifyRaw, type Issue, type SafetyCheck } from './verify.ts';
 import { toolStoresFor } from './toolStores.ts';
+import { workflowAgents } from './agentStep.ts';
 import { platformCapabilities } from '../core/capabilities.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 
@@ -375,7 +376,7 @@ export function workflowCard() {
     kind: 'workflow' as const,
     title: 'Automatiser un traitement',
     description:
-      'Un workflow enchaîne des étapes sur vos dossiers et les connecteurs de la Forge (lire, compléter, calculer, déposer, archiver), sans IA à l’exécution. Vous le testez en simulation avant toute exécution réelle.',
+      'Un workflow enchaîne des étapes sur vos dossiers et les connecteurs de la Forge (lire, compléter, calculer, déposer, archiver), sans IA à l’exécution sauf si vous confiez une tâche à un agent IA. Vous le testez en simulation avant toute exécution réelle.',
     icon: 'workflow',
     skill: '',
     examples: workflowSkills().flatMap((s) => s.skill.examples.map((e) => e.request).filter((r): r is string => Boolean(r))),
@@ -807,18 +808,30 @@ export function workflowContext(plan: Plan | null, version: number, runs: string
         ),
       )
     : [];
+  const agents = workflowAgents(user).map((a) =>
+    text('agent_ia', {
+      identifiant: a.id,
+      nom: a.name,
+      description: a.description,
+      forme: a.output ? a.shape : '',
+      chemins: a.paths.join(', '),
+      documents: a.documents,
+    }),
+  );
   const current = plan && plan.steps.length ? plan : null;
   const issues = current ? verifyRaw(current).verification.issues : [];
   return text('contexte', {
     duree_max: durationText(s.limits.timeoutMs),
     appels_max: s.limits.maxConnectorCalls,
     elements_max: s.limits.maxIterations,
+    agents_max: s.limits.maxAgentCalls,
     limites_propres: Boolean(plan?.limits && Object.keys(plan.limits).length),
     duree: durationText(own.timeoutMs),
     appels: own.maxConnectorCalls,
     elements: own.maxIterations,
     quotas: quotas.join('\n'),
     espaces: spaces.join('\n'),
+    agents: agents.join('\n'),
     plan: current ? JSON.stringify(current) : '',
     version,
     verification: issues

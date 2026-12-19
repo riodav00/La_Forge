@@ -37,6 +37,8 @@ export interface EngineLimits {
   maxStepExecutions: number;
   /** Appels de connecteurs au plus pendant une exécution. */
   maxConnectorCalls: number;
+  /** Demandes à des agents du Studio au plus pendant une exécution (chacune coûte des appels d'IA). */
+  maxAgentCalls: number;
   /** Taille maximale d'une valeur retenue ou affichée (Ko, en JSON). */
   maxValueKb: number;
   /** Lignes au plus dans une liste traitée (étape « Traiter »). */
@@ -88,8 +90,19 @@ export interface StoreHost {
   write(tool: string, store: string, name: string, base64: string): Promise<{ name: string; size: number; simulated: boolean }>;
 }
 
+/** Document confié à un agent : fichier d'un emplacement, lu par l'hôte (jamais par l'exécuteur). */
+export interface AgentDocumentRef {
+  location: string;
+  path: string;
+}
+
 export interface Host {
   call(operation: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; retries?: number }): Promise<unknown>;
+  /**
+   * Demande unique à un agent du Studio (résultat structuré), avec les droits du propriétaire du workflow.
+   * Absent : hôte sans Studio (l'étape échoue).
+   */
+  agent?(agentId: string, input: Record<string, unknown>, documents: AgentDocumentRef[]): Promise<unknown>;
   files: FileHost;
   /** Absent : hôte sans espaces d'outils (les étapes correspondantes échouent). */
   stores?: StoreHost;
@@ -122,6 +135,8 @@ export interface RunResult {
   failedStep: string | null;
   stepExecutions: number;
   connectorCalls: number;
+  /** Demandes faites à des agents du Studio. */
+  agentCalls: number;
   /** Échecs d'étapes contournés (« En cas d'erreur »). */
   recovered: number;
   /**
@@ -221,6 +236,7 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
   const outputs: RunOutput[] = [];
   let stepExecutions = 0;
   let connectorCalls = 0;
+  let agentCalls = 0;
   let dataInChars = 0;
   let dataOutChars = 0;
   const callsByConnector = new Map<string, number>();
@@ -285,6 +301,32 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
             throw new StepFailure((e as Error).message, step.id, kind, kind === 'daily_quota');
           }
           dataInChars += textSize(output);
+          results[step.id] = output;
+          break;
+        }
+        case 'agent': {
+          const values: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(step.input)) {
+            const r = resolveValue(v, scope);
+            if (r !== null && r !== undefined && r !== '') values[k] = r;
+          }
+          const documents = step.documents.map((d) => ({ location: d.location, path: asText(resolveValue(d.path, scope)) }));
+          input = { agent: step.agent, parametres: values, documents: documents.map((d) => `${d.location} : ${d.path}`) };
+          if (!Object.keys(values).length && !documents.length) throw new StepFailure("Rien à confier à l'agent : paramètres et documents vides", step.id, 'invalid_input');
+          const empty = documents.find((d) => !d.path);
+          if (empty) throw new StepFailure(`Document sans chemin (emplacement « ${empty.location} »)`, step.id, 'invalid_input');
+          if (++agentCalls > limits.maxAgentCalls)
+            throw new StepFailure(`Limite atteinte : ${limits.maxAgentCalls} demandes à des agents au plus par exécution`, step.id, 'error', true);
+          const agentHost = host.agent?.bind(host);
+          if (!agentHost) throw new StepFailure('Agents du Studio indisponibles pour cette exécution', step.id, 'unavailable');
+          try {
+            output = await agentHost(step.agent, values, documents);
+          } catch (e) {
+            // Plafond du jour atteint : les demandes suivantes seraient toutes refusées, l'exécution s'arrête.
+            const kind = kindOf(e, 'error');
+            throw new StepFailure((e as Error).message, step.id, kind, kind === 'daily_quota');
+          }
+          checkSize(step, output, "Résultat de l'agent");
           results[step.id] = output;
           break;
         }
@@ -488,7 +530,7 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
 
   try {
     for (const s of plan.steps) await runStep(s, root, []);
-    return { status: 'success', message: recoveredText(recovered), outputs, failedStep: null, stepExecutions, connectorCalls, recovered, dataInChars, dataOutChars };
+    return { status: 'success', message: recoveredText(recovered), outputs, failedStep: null, stepExecutions, connectorCalls, agentCalls, recovered, dataInChars, dataOutChars };
   } catch (e) {
     if (e instanceof Stop)
       return {
@@ -498,12 +540,13 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
         failedStep: e.outcome === 'failure' ? e.stepId : null,
         stepExecutions,
         connectorCalls,
+        agentCalls,
         recovered,
         dataInChars,
         dataOutChars,
       };
     const f = e as StepFailure;
-    return { status: 'failure', message: f.message, outputs, failedStep: f.stepId ?? null, stepExecutions, connectorCalls, recovered, dataInChars, dataOutChars };
+    return { status: 'failure', message: f.message, outputs, failedStep: f.stepId ?? null, stepExecutions, connectorCalls, agentCalls, recovered, dataInChars, dataOutChars };
   }
 }
 

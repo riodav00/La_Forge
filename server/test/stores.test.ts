@@ -290,7 +290,7 @@ describe('contrôle : espaces déclarés et bien utilisés', () => {
 });
 
 describe('espaces des outils dans les workflows', () => {
-  const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 20, maxValueKb: 64, maxRows: 1000 };
+  const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 20, maxAgentCalls: 10, maxValueKb: 64, maxRows: 1000 };
   const user = (name: string) => one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', [name])!;
   const host = (u: User, mode: 'real' | 'simulation'): Host => ({
     call: async () => {

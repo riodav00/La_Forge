@@ -3,7 +3,7 @@
  * le pipeline (pas d'import circulaire), et sans effet si le Studio n'a jamais été ouvert (tables absentes).
  */
 import { all, one } from '../core/db.ts';
-import { usagesOf, type AgentUsages } from './spec.ts';
+import { usagesOf, type AgentUsages, type OutputShape } from './spec.ts';
 
 function tablesReady(): boolean {
   return Boolean(one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents'"));
@@ -14,13 +14,13 @@ export interface AgentBrief {
   name: string;
   description: string;
   usages: AgentUsages;
-  output?: Record<string, string>;
+  output?: OutputShape;
   ownerId: number;
   archived: boolean;
 }
 
 function brief(r: { id: string; owner_id: number; archived: number; spec: string }): AgentBrief {
-  const s = JSON.parse(r.spec) as { name: string; description?: string; mode?: unknown; usages?: Partial<AgentUsages>; output?: Record<string, string> };
+  const s = JSON.parse(r.spec) as { name: string; description?: string; mode?: unknown; usages?: Partial<AgentUsages>; output?: OutputShape };
   return { id: r.id, name: s.name, description: s.description ?? '', usages: usagesOf(s), ...(s.output ? { output: s.output } : {}), ownerId: r.owner_id, archived: Boolean(r.archived) };
 }
 

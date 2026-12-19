@@ -12,9 +12,9 @@ import { loadModules } from '../src/modules/registry.ts';
 import { packageHtml } from '../src/packaging/html.ts';
 import { migrateStudio } from '../src/studio/store.ts';
 import { saveStudioSettings, STUDIO_DEFAULTS } from '../src/studio/settings.ts';
-import { AgentSpecSchema } from '../src/studio/spec.ts';
+import { AgentSpecSchema, shapePaths, shapeText, type OutputShape } from '../src/studio/spec.ts';
 import { trustScore } from '../src/studio/trust.ts';
-import { agentInstructions, guardOutput } from '../src/studio/runtime.ts';
+import { agentInstructions, guardOutput, taskResult } from '../src/studio/runtime.ts';
 import { agentDocsSettled } from '../src/studio/docs.ts';
 import { WEB_APP_MANDATORY } from './helpers.ts';
 
@@ -89,6 +89,33 @@ describe('fiche et score de confiance (sans IA)', () => {
     expect(risky.level).not.toBe('green');
     expect(risky.factors.some((f) => f.points <= -30)).toBe(true);
     expect(risky.factors.every((f) => f.label.length > 0)).toBe(true);
+  });
+});
+
+describe('forme du résultat : objets et listes d’objets', () => {
+  const output: OutputShape = { fournisseur: 'string', adresse: { ville: 'string' }, tva: [{ taux: 'number', montant: 'number' }] };
+
+  it('la fiche accepte un niveau d’imbrication, pas deux ; noms contrôlés', () => {
+    expect(AgentSpecSchema.safeParse({ name: 'a', instructions: 'b', usages: { conversation: false, structured: true }, output }).success).toBe(true);
+    expect(AgentSpecSchema.safeParse({ name: 'a', instructions: 'b', output: { x: { y: { z: 'string' } } } }).success).toBe(false);
+    expect(AgentSpecSchema.safeParse({ name: 'a', instructions: 'b', output: { x: [{ y: [{ z: 'string' }] }] } }).success).toBe(false);
+    expect(AgentSpecSchema.safeParse({ name: 'a', instructions: 'b', output: { x: {} } }).success).toBe(false);
+    expect(AgentSpecSchema.safeParse({ name: 'a', instructions: 'b', output: { 'nom invalide': 'string' } }).success).toBe(false);
+    expect(shapeText(output)).toBe('fournisseur (texte), adresse (objet { ville (texte) }), tva (liste de { taux (nombre), montant (nombre) })');
+    expect(shapePaths(output)).toEqual(['fournisseur', 'adresse', 'adresse.ville', 'tva', 'tva.0.taux', 'tva.0.montant']);
+  });
+
+  it('la réponse est réduite à la forme et contrôlée jusque dans les objets', () => {
+    const ok = taskResult(JSON.stringify({ fournisseur: 'DCS', adresse: { ville: 'Lyon', pirate: 1 }, tva: [{ taux: 20, montant: 1295.4, autre: 'x' }], hors_forme: true }), output);
+    expect(ok).toEqual({ ok: true, value: { fournisseur: 'DCS', adresse: { ville: 'Lyon' }, tva: [{ taux: 20, montant: 1295.4 }] } });
+    expect(taskResult(JSON.stringify({ fournisseur: 'DCS', adresse: { ville: 'Lyon' }, tva: [] }), output).ok).toBe(true);
+    const bad = taskResult(JSON.stringify({ fournisseur: 'DCS', adresse: { ville: 'Lyon' }, tva: [{ taux: '20 %', montant: 1 }] }), output);
+    expect(bad).toEqual({ ok: false, error: 'Réponse non conforme : le champ « tva.0.taux » doit être de type nombre.' });
+    expect(taskResult(JSON.stringify({ fournisseur: 'DCS', adresse: 'Lyon', tva: [] }), output)).toMatchObject({ ok: false });
+    // Valeur introuvable : null accepté ; champ absent : refusé.
+    expect(taskResult(JSON.stringify({ fournisseur: null, adresse: null, tva: [{ taux: 20, montant: null }] }), output)).toEqual({ ok: true, value: { fournisseur: null, adresse: null, tva: [{ taux: 20, montant: null }] } });
+    expect(taskResult(JSON.stringify({ fournisseur: 'DCS', tva: [] }), output)).toEqual({ ok: false, error: 'Réponse non conforme : le champ « adresse » manque (null si la valeur est introuvable).' });
+    expect(taskResult(JSON.stringify({ fournisseur: 'DCS', adresse: { ville: 'Lyon' }, tva: 'aucune' }), output)).toMatchObject({ ok: false });
   });
 });
 

@@ -19,7 +19,7 @@ import { callLlm, providerForUser } from '../llm/gateway.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import { parseJsonObject } from '../pipeline/orchestrator.ts';
 import { toolStores } from '../workflows/toolStores.ts';
-import { effectiveNative, type AgentSpec } from './spec.ts';
+import { effectiveNative, type AgentSpec, shapeText } from './spec.ts';
 import { agentSpec, canUseAgent, getAgent, migrateStudio, type AgentRow } from './store.ts';
 
 /** Plan imposé de la documentation d'un agent (titres de niveau 2), vérifié dans la réponse. */
@@ -83,7 +83,7 @@ function contextText(spec: AgentSpec, version: number, previousDoc?: string): st
     description: oneLine(spec.description, 400),
     conversation: spec.usages.conversation,
     structure: spec.usages.structured,
-    resultat: spec.output ? Object.entries(spec.output).map(([k, v]) => `${k} (${v})`).join(', ') : '',
+    resultat: spec.output ? shapeText(spec.output) : '',
     accueil: oneLine(spec.welcome ?? '', 400),
     amorces: spec.starters.map((s) => oneLine(s, 120)).join(' ; '),
     acces: accessLines(spec).join('\n'),

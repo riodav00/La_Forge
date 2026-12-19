@@ -607,7 +607,11 @@ function migrate(d: DatabaseSync): void {
   if (!columns('workflow_runs').includes('data_in_chars'))
     d.exec(`ALTER TABLE workflow_runs ADD COLUMN data_in_chars INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE workflow_runs ADD COLUMN data_out_chars INTEGER NOT NULL DEFAULT 0;`);
+  // Agents du Studio sollicités par une exécution : nombre de demandes, et appels d'IA rattachés à l'exécution.
+  if (!columns('workflow_runs').includes('agent_calls')) d.exec('ALTER TABLE workflow_runs ADD COLUMN agent_calls INTEGER NOT NULL DEFAULT 0');
+  if (!columns('llm_calls').includes('workflow_run_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN workflow_run_id INTEGER');
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
+          CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_workflow ON llm_calls(workflow_id);
           CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(action, target_id);`);

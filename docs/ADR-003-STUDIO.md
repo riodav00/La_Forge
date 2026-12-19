@@ -68,6 +68,6 @@ Référentiel : OWASP Top 10 for LLM Applications 2025 (LLM01, LLM02, LLM06, LLM
 | 3 | Conception assistée par l'IA (même déroulé que les applications et les workflows) | à faire |
 | 4 | Contrôles avant publication : jeux d'essais, corpus d'attaques, documentation, rescan | à faire |
 | 5 | Outils natifs étendus : rapatriement des fichiers produits par l'interpréteur, recherche web encadrée | à faire |
-| 6 | Intégrations : composant de conversation et `run` pour les applications (**fait**), carte « agent » des workflows (à faire) | partiel |
+| 6 | Intégrations : composant de conversation et `run` pour les applications (**fait**), carte « Confier à un agent IA » des workflows (**fait**) | fait |
 | 7 | Écriture par les connecteurs, `usableBy`, MCP OAuth 2.1, On-Behalf-Of | à faire |
 | 8 | Canal `/v1/responses` pour les plateformes tierces | à faire |

@@ -122,6 +122,23 @@ const text = (s: string) => {
   return s;
 };
 
+/**
+ * Texte JSON → valeur (objet, liste, nombre…), lisible ensuite par ses champs (vars.facture.fournisseur). Une valeur
+ * qui n'est pas un texte est rendue telle quelle (déjà lue) ; un texte vide donne « vide ». Données seulement : le
+ * texte n'est jamais exécuté.
+ */
+function parseJson(v: unknown): unknown {
+  if (typeof v !== 'string') return v ?? null;
+  const s = v.trim();
+  if (!s) return null;
+  if (s.length > MAX_TEXT) throw new CalcError(`Lire du JSON : texte trop long (plus de ${MAX_TEXT} caractères)`);
+  try {
+    return JSON.parse(s) as unknown;
+  } catch {
+    throw new CalcError(`Lire du JSON : « ${s.slice(0, 40)} » n'est pas du JSON`);
+  }
+}
+
 interface CalcDef {
   /** Nom affiché dans l'éditeur et le résumé. */
   label: string;
@@ -267,6 +284,7 @@ export const CALC = {
   field: { label: 'Valeur de la colonne', group: 'autre', min: 2, max: 2, args: ['ligne', 'nom de colonne'], run: (a) => field(a[0], a[1]) },
   if_empty: { label: 'Première valeur non vide', group: 'autre', min: 2, max: 10, args: ['valeur', 'sinon…'], run: (a) => a.find((x) => !isEmpty(x)) ?? null },
   text: { label: 'En texte', group: 'autre', min: 1, max: 1, args: ['valeur'], run: (a) => asText(a[0]) },
+  parse_json: { label: 'Lire du JSON', group: 'autre', min: 1, max: 1, args: ['texte JSON'], run: (a) => parseJson(a[0]) },
 } satisfies Record<string, CalcDef>;
 
 export type CalcName = keyof typeof CALC;

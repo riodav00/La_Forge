@@ -213,7 +213,12 @@ export interface WorkflowUsage {
   perRun: Measure | null;
   /** Ce que les exécutions auraient coûté avec l'IA. */
   avoided: Measure;
-  /** Économie nette (avoided − creation) ; null tant qu'aucune exécution n'est comptée. */
+  /**
+   * IA réellement consommée par les étapes « agent » (agents du Studio), simulations comprises : l'agent y répond
+   * vraiment. Déduite de l'économie nette ; null si le workflow n'a jamais sollicité d'agent.
+   */
+  agents: (Measure & { calls: number }) | null;
+  /** Économie nette (avoided − creation − agents) ; null tant qu'aucune exécution n'est comptée. */
   saved: Measure | null;
   breakEvenRuns: number | null;
   lastRunAt: string | null;
@@ -266,6 +271,11 @@ export function workflowsUsage(ids: string[]): Map<string, WorkflowUsage> {
     ids,
   );
   const prices = workflowPrices(ids);
+  const agentCalls = all<CallRow & { workflow_id: string }>(
+    `SELECT r.workflow_id, r.workflow_id AS tool_id, c.id, c.purpose, c.ok, c.input_tokens, c.output_tokens, c.tokens_estimated, ${COST} AS cost_usd
+       FROM llm_calls c ${PRICES} JOIN workflow_runs r ON r.id = c.workflow_run_id WHERE r.workflow_id IN (${ph}) AND c.ok = 1`,
+    ids,
+  );
 
   for (const id of ids) {
     const own = calls.filter((c) => c.workflow_id === id);
@@ -290,6 +300,20 @@ export function workflowsUsage(ids: string[]): Map<string, WorkflowUsage> {
     });
     const avoided = sum(each);
     const perRun = each.length ? scale(avoided, 1 / each.length) : null;
+    const mineAgents = agentCalls.filter((c) => c.workflow_id === id);
+    const pricedAgents = mineAgents.filter((c) => c.cost_usd !== null);
+    const agents = mineAgents.length
+      ? {
+          ...measure(
+            mineAgents.reduce((n, c) => n + (c.input_tokens ?? 0), 0),
+            mineAgents.reduce((n, c) => n + (c.output_tokens ?? 0), 0),
+            pricedAgents.length ? pricedAgents.reduce((n, c) => n + (c.cost_usd ?? 0), 0) : null,
+            s,
+          ),
+          calls: mineAgents.length,
+        }
+      : null;
+    const spent = agents ? sum([creation, agents]) : creation;
     out.set(id, {
       workflowId: id,
       creation,
@@ -298,7 +322,8 @@ export function workflowsUsage(ids: string[]): Map<string, WorkflowUsage> {
       simulations: sims.find((x) => x.workflow_id === id)?.n ?? 0,
       perRun,
       avoided,
-      saved: each.length ? minus(avoided, creation) : null,
+      agents,
+      saved: each.length ? minus(avoided, spent) : null,
       breakEvenRuns: perRun && perRun.tokens > 0 ? Math.max(1, Math.ceil(creation.tokens / perRun.tokens)) : null,
       lastRunAt: mine.map((r) => r.at).sort().at(-1) ?? null,
     });

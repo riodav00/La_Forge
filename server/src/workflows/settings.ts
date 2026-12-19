@@ -31,6 +31,8 @@ export const WorkflowSettingsSchema = z
         maxStepExecutions: int(10, 10_000_000),
         /** Appels de connecteurs au plus pendant une exécution. */
         maxConnectorCalls: int(1, 1_000_000),
+        /** Demandes à des agents du Studio au plus pendant une exécution (coût d'IA). */
+        maxAgentCalls: int(0, 100_000).default(100),
         /** Taille maximale d'une valeur retenue ou affichée (Ko, en JSON). */
         maxValueKb: int(16, 65_536),
         /** Lignes au plus dans une liste traitée ou récupérée. */
@@ -55,7 +57,7 @@ export const DEFAULTS: WorkflowSettings = {
   enabled: true,
   maxSteps: 100,
   maxDepth: 4,
-  limits: { maxIterations: 1000, maxStepExecutions: 20_000, maxConnectorCalls: 1000, maxValueKb: 512, maxRows: 100_000, timeoutMs: 15 * 60_000, memoryMb: 256 },
+  limits: { maxIterations: 1000, maxStepExecutions: 20_000, maxConnectorCalls: 1000, maxAgentCalls: 100, maxValueKb: 512, maxRows: 100_000, timeoutMs: 15 * 60_000, memoryMb: 256 },
   files: { maxReadMb: 20, maxWriteMb: 20, maxListEntries: 1000 },
   concurrentPerUser: 2,
   concurrentTotal: 6,
@@ -102,6 +104,8 @@ export interface PlanLimits {
   timeout_min?: number;
   /** Appels de connecteurs au plus, tous connecteurs confondus. */
   connector_calls?: number;
+  /** Demandes à des agents du Studio au plus. */
+  agent_calls?: number;
   /** Éléments au plus par boucle. */
   iterations?: number;
 }
@@ -119,6 +123,7 @@ export function effectiveLimits(plan: Pick<Plan, 'limits'>, settings: WorkflowSe
     ...settings.limits,
     timeoutMs: min(l.timeout_min === undefined ? undefined : l.timeout_min * 60_000, settings.limits.timeoutMs),
     maxConnectorCalls: min(l.connector_calls, settings.limits.maxConnectorCalls),
+    maxAgentCalls: min(l.agent_calls, settings.limits.maxAgentCalls),
     maxIterations: min(l.iterations, settings.limits.maxIterations),
   };
 }

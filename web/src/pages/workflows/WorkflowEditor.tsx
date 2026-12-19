@@ -12,7 +12,7 @@ import {
   IconFilter,
   IconFlag,
   IconFolder,
-  IconMove, IconDatabase,
+  IconMove, IconDatabase, IconSparkles,
   IconPin,
   IconPlug,
   IconPlay,
@@ -38,6 +38,7 @@ import {
   locate,
   loopEndOptions,
   loopFile,
+  loopFileSource,
   moveStep,
   newStep,
   ref,
@@ -88,6 +89,7 @@ const TYPE_ICON: Record<StepType, typeof IconPlug> = {
   move_file: IconMove,
   read_store: IconDatabase,
   write_store: IconDatabase,
+  agent: IconSparkles,
   for_each: IconRepeat,
   if: IconBranch,
   stop: IconFlag,
@@ -314,6 +316,11 @@ function WorkflowEditorPage() {
       ctx.store = (catalog?.stores ?? []).find((st) => type === 'read_store' || st.canWrite);
       if (!ctx.store) return;
     }
+    if (type === 'agent') {
+      // Premier agent utilisable : l'agent en choisit un autre sur la carte.
+      ctx.agent = catalog?.agents?.[0];
+      if (!ctx.agent) return;
+    }
     if (type === 'write_file') {
       const w = ensureLocation(p, 'write', { id: 'sortie', label: 'Sortie' });
       p = w.plan;
@@ -329,6 +336,9 @@ function WorkflowEditorPage() {
     if (s.type === 'for_each' && list) s = { ...s, items: ref(list), as: findStep(p, list.split('.')[1] ?? '')?.type === 'list_files' ? 'fichier' : 'element' };
     if (s.type === 'if' && list) s = { ...s, condition: { match: 'all', rules: [{ left: ref(list), op: 'not_empty' }] } };
     if ((s.type === 'read_file' || s.type === 'move_file') && file) s = { ...s, path: ref(file) };
+    // Agent qui lit les documents, dans une boucle sur des fichiers listés : le fichier en cours lui est confié.
+    const source = loopFileSource(p, sid);
+    if (s.type === 'agent' && ctx.agent?.documents && source) s = { ...s, input: {}, documents: [{ location: source.location, path: ref(source.path) }] };
     if (s.type === 'write_file' && list) s = { ...s, content: ref(list) };
     if (s.type === 'output' && list) s = { ...s, value: ref(list) };
     p = updateStep(p, sid, () => s);
@@ -555,6 +565,21 @@ function WorkflowEditorPage() {
                         {paletteOps && availableOps.length > 0 && <ConnectorPalette operations={availableOps} onPick={(ref) => add('connector', ref)} />}
                       </div>
                     );
+                  if (b.type === 'agent') {
+                    const usable = catalog?.agents ?? [];
+                    return (
+                      <button
+                        key={b.type}
+                        type="button"
+                        className="brique"
+                        disabled={!usable.length}
+                        title={usable.length ? b.help : 'Aucun agent IA du Studio ne rend de résultat structuré : créez-en un, ou ouvrez cet usage dans sa fiche.'}
+                        onClick={() => add(b.type)}
+                      >
+                        <Icon /> {b.label}
+                      </button>
+                    );
+                  }
                   if (b.type === 'read_store' || b.type === 'write_store') {
                     const usable = (catalog?.stores ?? []).filter((st) => b.type === 'read_store' || st.canWrite);
                     return (

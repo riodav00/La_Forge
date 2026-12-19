@@ -47,7 +47,7 @@ export interface OnError {
   value?: Value;
 }
 /** Cartes dont l'échec peut être contourné. */
-export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'read_store', 'write_store'];
+export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'read_store', 'write_store', 'agent'];
 
 export type Step = Base &
   (
@@ -105,7 +105,22 @@ export type Step = Base &
         orientation?: 'portrait' | 'landscape';
         on_error?: OnError;
       }
+    | { type: 'agent'; agent: string; input: Record<string, Value>; documents: { location: string; path: Value }[]; on_error?: OnError }
   );
+
+/** Agent IA du Studio qu'un workflow peut solliciter (usage « résultat structuré »). */
+export interface CatalogAgent {
+  id: string;
+  name: string;
+  description: string;
+  /** Forme du résultat (champ → type, objets et listes d'objets compris) ; null : la réponse arrive dans « reponse ». */
+  output: Record<string, unknown> | null;
+  /** La forme en mots, et les chemins lisibles du résultat (« tva », « tva.0.taux »…). */
+  shape: string;
+  paths: string[];
+  /** L'agent lit les documents joints. */
+  documents: boolean;
+}
 
 /** Espace de stockage d'un outil, que l'agent peut lire (et écrire si canWrite) depuis un workflow. */
 export interface CatalogStore {
@@ -148,6 +163,7 @@ export interface Plan {
 export interface PlanLimits {
   timeout_min?: number;
   connector_calls?: number;
+  agent_calls?: number;
   iterations?: number;
 }
 
@@ -197,6 +213,9 @@ export interface Catalog {
   aggregates: Aggregate[];
   formats: { format: FileFormat; read: string[] | null; write: string[] }[];
   stores?: CatalogStore[];
+  agents?: CatalogAgent[];
+  /** Extensions des documents lus par les agents. */
+  agentDocuments?: string[];
 }
 
 export interface ConnectorQuota {
@@ -276,6 +295,8 @@ export interface RunSummary {
   failedStep: string | null;
   stepCount: number;
   connectorCalls: number;
+  /** Demandes faites à des agents IA. */
+  agentCalls?: number;
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;
@@ -295,6 +316,8 @@ export interface RunStep {
 export interface RunDetail extends RunSummary {
   /** Exécution réussie : ce qu'elle aurait demandé à une IA (comptée dans le bilan si elle est réelle). */
   aiEquivalent?: { counted: boolean; measure: { tokens: number; costUsd: number | null; co2g: number } } | null;
+  /** IA consommée par les agents sollicités (dollars connus) ; null si aucun agent n'a été sollicité. */
+  agentCostUsd?: number | null;
   inputs: Record<string, unknown>;
   outputs: { stepId: string; label: string; value: unknown }[];
   steps: RunStep[];
@@ -314,7 +337,7 @@ export const RUN_STATUS: Record<RunStatus, { label: string; tone: 'ok' | 'ko' | 
 export interface Brick {
   type: StepType;
   label: string;
-  group: 'Données' | 'Fichiers' | 'Espaces des outils' | 'Logique' | 'Résultat';
+  group: 'Données' | 'IA' | 'Fichiers' | 'Espaces des outils' | 'Logique' | 'Résultat';
   help: string;
   /** Préfixe des identifiants d'étape. */
   prefix: string;
@@ -324,6 +347,7 @@ export const BRICKS: Brick[] = [
   { type: 'connector', label: 'Interroger un connecteur', group: 'Données', help: 'Appelle une opération d’un connecteur de la Forge.', prefix: 'appel' },
   { type: 'transform', label: 'Traiter une liste', group: 'Données', help: 'Filtrer, calculer, regrouper, trier les lignes d’une liste.', prefix: 'traitement' },
   { type: 'set', label: 'Retenir des valeurs', group: 'Données', help: 'Garde des valeurs pour la suite (vars.nom).', prefix: 'retenir' },
+  { type: 'agent', label: 'Confier à un agent IA', group: 'IA', help: 'Un agent du Studio extrait, classe ou résume (documents, texte) et rend des champs réutilisables.', prefix: 'agent' },
   { type: 'list_files', label: 'Lister des fichiers', group: 'Fichiers', help: 'Les fichiers d’un emplacement, avec un motif (*.csv).', prefix: 'liste' },
   { type: 'read_file', label: 'Lire un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF.', prefix: 'lecture' },
   { type: 'write_file', label: 'Déposer un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF ; jamais d’écrasement.', prefix: 'depot' },
@@ -341,8 +365,14 @@ export const lit = (value: string | number | boolean | null): Value => ({ kind: 
 export const ref = (path: string): Value => ({ kind: 'ref', path });
 
 /** Nouvelle étape, de forme valide (les emplacements manquants sont ajoutés au plan par l'appelant). */
-export function newStep(type: StepType, id: string, ctx: { operation?: string; readLocation?: string; writeLocation?: string; moveFrom?: string; store?: CatalogStore }): Step {
+export function newStep(
+  type: StepType,
+  id: string,
+  ctx: { operation?: string; readLocation?: string; writeLocation?: string; moveFrom?: string; store?: CatalogStore; agent?: CatalogAgent },
+): Step {
   switch (type) {
+    case 'agent':
+      return { id, type, agent: ctx.agent!.id, input: { demande: lit('') }, documents: [] };
     case 'connector':
       return { id, type, operation: ctx.operation!, input: {} };
     case 'transform':
@@ -550,13 +580,17 @@ function ownFields(s: Step, catalog: Catalog | null): string[] {
       return ['branch'];
     case 'set':
       return Object.keys(s.values);
+    case 'agent': {
+      const a = catalog?.agents?.find((x) => x.id === s.agent);
+      return a?.paths ?? [];
+    }
     default:
       return [];
   }
 }
 
 /** Champs d'un élément de la liste parcourue, d'après la liste (fichiers listés) ou une exécution passée. */
-function itemFields(items: Value, plan: Plan, sample: Map<string, unknown>): string[] {
+function itemFields(items: Value, plan: Plan, sample: Map<string, unknown>, catalog: Catalog | null = null): string[] {
   if (items.kind !== 'ref') return [];
   const [root, id, ...rest] = items.path.split('.');
   if (root !== 'steps' || !id) return [];
@@ -564,7 +598,13 @@ function itemFields(items: Value, plan: Plan, sample: Map<string, unknown>): str
   if (s?.type === 'list_files' && !rest.length) return FILE_FIELDS;
   // Lignes récupérées par une boucle : colonnes de l'élément (si gardé) et colonnes ajoutées.
   if (s?.type === 'for_each' && s.collect && rest.join('.') === 'rows')
-    return [...new Set([...(s.collect.item ? itemFields(s.items, plan, sample) : []), ...Object.keys(s.collect.columns)])];
+    return [...new Set([...(s.collect.item ? itemFields(s.items, plan, sample, catalog) : []), ...Object.keys(s.collect.columns)])];
+  // Liste d'objets rendue par un agent (forme de sa fiche) : les champs de chaque élément.
+  if (s?.type === 'agent' && rest.length === 1) {
+    const prefix = `${rest[0]}.0.`;
+    const fields = catalog?.agents?.find((a) => a.id === s.agent)?.paths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length)) ?? [];
+    if (fields.length) return fields;
+  }
   let v = sample.get(id);
   for (const k of rest) v = v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined;
   const first = Array.isArray(v) ? v.find((x) => x && typeof x === 'object' && !Array.isArray(x)) : undefined;
@@ -618,12 +658,17 @@ export function likelyList(plan: Plan, stepId: string): string | null {
 
 /** Fichier en cours si l'étape est dans une boucle sur des fichiers listés (element.path). */
 export function loopFile(plan: Plan, stepId: string): string | null {
+  return loopFileSource(plan, stepId)?.path ?? null;
+}
+
+/** Fichier en cours d'une boucle sur des fichiers listés, avec l'emplacement où ils ont été listés. */
+export function loopFileSource(plan: Plan, stepId: string): { path: string; location: string } | null {
   const { loops } = scopeOf(plan, stepId);
   for (let i = loops.length - 1; i >= 0; i--) {
     const l = loops[i];
     if (l.items.kind === 'ref') {
-      const id = l.items.path.split('.')[1];
-      if (findStep(plan, id)?.type === 'list_files') return `${l.as}.path`;
+      const listed = findStep(plan, l.items.path.split('.')[1]);
+      if (listed?.type === 'list_files') return { path: `${l.as}.path`, location: listed.location };
     }
   }
   return null;
@@ -637,21 +682,21 @@ export function loopFile(plan: Plan, stepId: string): string | null {
 export function refOptions(plan: Plan, stepId: string | null, catalog: Catalog | null, sample: Map<string, unknown>, rowOf?: StepOf<'transform'>): RefOption[] {
   const out: RefOption[] = plan.trigger.inputs.map((i) => ({ path: `inputs.${i.name}`, label: i.label, group: 'Valeurs demandées au lancement' }));
   const { before, loops } = scopeOf(plan, stepId);
-  for (const l of loops) out.push(...loopOptions(l, plan, sample));
+  for (const l of loops) out.push(...loopOptions(l, plan, sample, catalog));
   if (rowOf) {
     out.push({ path: rowOf.as, label: 'Ligne en cours', group: 'Ligne traitée' });
     out.push({ path: `${rowOf.as}_position`, label: 'Position de la ligne', group: 'Ligne traitée' });
-    for (const f of itemFields(rowOf.items, plan, sample)) out.push({ path: `${rowOf.as}.${f}`, label: f, group: 'Ligne traitée' });
+    for (const f of itemFields(rowOf.items, plan, sample, catalog)) out.push({ path: `${rowOf.as}.${f}`, label: f, group: 'Ligne traitée' });
   }
   for (const s of before) out.push(...stepOptions(s, catalog, 'Étapes précédentes'));
   return out;
 }
 
-function loopOptions(l: StepOf<'for_each'>, plan: Plan, sample: Map<string, unknown>): RefOption[] {
+function loopOptions(l: StepOf<'for_each'>, plan: Plan, sample: Map<string, unknown>, catalog: Catalog | null): RefOption[] {
   return [
     { path: l.as, label: `Élément en cours (${brick('for_each').label.toLowerCase()} « ${l.title || l.id} »)`, group: 'Boucle' },
     { path: `${l.as}_position`, label: 'Position de l’élément (1, 2…)', group: 'Boucle' },
-    ...itemFields(l.items, plan, sample).map((f) => ({ path: `${l.as}.${f}`, label: f, group: 'Boucle' })),
+    ...itemFields(l.items, plan, sample, catalog).map((f) => ({ path: `${l.as}.${f}`, label: f, group: 'Boucle' })),
   ];
 }
 
@@ -672,7 +717,7 @@ function stepOptions(s: Step, catalog: Catalog | null, group: string): RefOption
 export function loopEndOptions(plan: Plan, loop: StepOf<'for_each'>, catalog: Catalog | null, sample: Map<string, unknown>): RefOption[] {
   const inner: Step[] = [];
   walk(loop.steps, (s) => inner.push(s));
-  return [...loopOptions(loop, plan, sample), ...inner.flatMap((s) => stepOptions(s, catalog, 'Étapes du passage')), ...refOptions(plan, loop.id, catalog, sample)];
+  return [...loopOptions(loop, plan, sample, catalog), ...inner.flatMap((s) => stepOptions(s, catalog, 'Étapes du passage')), ...refOptions(plan, loop.id, catalog, sample)];
 }
 
 // ------------------------------------------------------------------ Libellés
@@ -762,6 +807,11 @@ export function stepSubtitle(s: Step, plan: Plan, catalog: Catalog | null): stri
     case 'write_store': {
       const st = storeLabel(s.tool, s.store, catalog);
       return s.write === 'record' ? `élément dans ${st}` : `${valueText(s.name, c)} dans ${st} · ${FORMAT_LABEL[s.as]}`;
+    }
+    case 'agent': {
+      const a = catalog?.agents?.find((x) => x.id === s.agent);
+      const docs = s.documents.length ? ` · ${s.documents.length > 1 ? `${s.documents.length} documents` : `document ${valueText(s.documents[0].path, c)}`}` : '';
+      return `${a?.name ?? s.agent}${docs}${a?.output ? ` → ${Object.keys(a.output).join(', ')}` : ''}`;
     }
     case 'transform':
       return `${valueText(s.items, c)} · ${s.operations.map((o) => OPERATION_LABEL[o.op].toLowerCase()).join(', ')}`;

@@ -76,7 +76,10 @@ texts:
       "structured": vrai si une application lui confiera une demande (souvent un document) et attend des champs précis
       en retour}. Les deux peuvent être vrais : un agent qui extrait des factures pour une application peut aussi
       répondre aux questions d'une personne sur ces factures. Propose les deux quand c'est utile, au moins un.
-    - Résultat structuré : "output" décrit le résultat (noms de champs simples → "string" | "number" | "boolean" | "string[]").
+    - Résultat structuré : "output" décrit le résultat. Chaque champ (nom sans espace ni accent) a un type :
+      "string" | "number" | "boolean" | "string[]", un objet de champs simples ({"ville": "string", "code_postal": "string"}),
+      ou une liste d'objets ([{"taux": "number", "montant": "number"}]) — un seul niveau d'imbrication. Préfère des objets
+      et des listes d'objets à des textes JSON : une application ou un workflow lit directement leurs champs.
       "welcome" et "starters" ne servent qu'en conversation.
     - "notes" (facultatif) : complément propre à un usage, ajouté aux consignes : {"conversation": "...", "structured": "..."}
       (ex. en conversation, citer le document concerné ; en résultat structuré, laisser vide un champ introuvable).

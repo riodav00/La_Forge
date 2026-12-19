@@ -8,8 +8,9 @@ import { DOCUMENT_ACCEPT } from '../agentChat.tsx';
 import { useFileDrop } from '../chat.tsx';
 import { ErrorMsg } from '../components.tsx';
 import { IconFile, IconPaperclip, IconPlay, IconX } from '../icons.tsx';
+import { ResultValue, shapeText, type OutputShape } from './agentShape.tsx';
 
-export function StructuredTrial({ agentId, output, documents }: { agentId: string; output?: Record<string, string>; documents: boolean }) {
+export function StructuredTrial({ agentId, output, documents }: { agentId: string; output?: OutputShape; documents: boolean }) {
   const [input, setInput] = useState('{\n  "consigne": ""\n}');
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -96,7 +97,7 @@ export function StructuredTrial({ agentId, output, documents }: { agentId: strin
               </>
             )}
           </button>
-          {fields.length > 0 && <span className="aide">Résultat attendu : {fields.map(([k, t]) => `${k} (${t})`).join(', ')}</span>}
+          {output && fields.length > 0 && <span className="aide">Résultat attendu : {shapeText(output)}</span>}
         </div>
       </div>
       <ErrorMsg error={error} />
@@ -112,7 +113,9 @@ export function StructuredTrial({ agentId, output, documents }: { agentId: strin
                 {fields.map(([k]) => (
                   <tr key={k}>
                     <th>{k}</th>
-                    <td>{Array.isArray(value[k]) ? (value[k] as unknown[]).join(', ') : String(value[k] ?? '')}</td>
+                    <td>
+                      <ResultValue value={value[k]} />
+                    </td>
                   </tr>
                 ))}
               </tbody>

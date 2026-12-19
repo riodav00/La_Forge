@@ -17,7 +17,8 @@ import { CALL_RETRIES_MAX, CALL_TIMEOUT_MS, callOperation, connectorQuota, daily
 import { currentConnectors } from '../core/connectors.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { EngineError, prepareInputs, type EngineLimits, type RunMode, type RunResult, type StepEvent } from './engine.ts';
-import type { Plan } from './plan.ts';
+import { MAX_AGENT_DOCUMENTS, planAgents, type Plan } from './plan.ts';
+import { askAgent, agentErrorKind } from './agentStep.ts';
 import { ServerFileHost } from './files.ts';
 import { ServerStoreHost } from './toolStores.ts';
 import type { FromRunner, ToRunner } from './runnerProcess.ts';
@@ -43,6 +44,11 @@ const HostArgs = {
   storeFile: z.tuple([text, text, text]),
   storeList: z.tuple([text, text]),
   storeWrite: z.tuple([text, text, text, z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, 'contenu en base 64 attendu')]),
+  agent: z.tuple([
+    z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    z.record(z.string().max(41), z.unknown()),
+    z.array(z.object({ location: text, path: text }).strict()).max(MAX_AGENT_DOCUMENTS),
+  ]),
 };
 
 const RUNNER = fileURLToPath(new URL('./runnerProcess.ts', import.meta.url));
@@ -143,6 +149,7 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
   if (active.size >= settings.concurrentTotal) throw new UserError('La Forge exécute déjà le maximum de workflows simultanés : réessayez dans un instant.', 429);
   purgeRuns();
   const limits = runLimits(plan, verification.operations, user);
+  const agents = planAgents(plan);
 
   const runId = Number(
     run(`INSERT INTO workflow_runs (workflow_id, version, user_id, mode, status, inputs) VALUES (?, ?, ?, ?, 'running', ?)`, [
@@ -176,7 +183,7 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
     clearTimeout(timer);
     active.delete(runId);
     run(
-      `UPDATE workflow_runs SET status = ?, message = ?, failed_step = ?, outputs = ?, step_count = ?, connector_calls = ?,
+      `UPDATE workflow_runs SET status = ?, message = ?, failed_step = ?, outputs = ?, step_count = ?, connector_calls = ?, agent_calls = ?,
               data_in_chars = ?, data_out_chars = ?, ended_at = datetime('now'), duration_ms = ? WHERE id = ?`,
       [
         status,
@@ -185,6 +192,7 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         JSON.stringify((data.outputs ?? []).map((o) => ({ ...o, value: preview(o.value, settings.limits.maxValueKb) }))),
         data.stepExecutions ?? 0,
         data.connectorCalls ?? 0,
+        data.agentCalls ?? 0,
         Math.max(0, Math.trunc(data.dataInChars ?? 0)),
         Math.max(0, Math.trunc(data.dataOutChars ?? 0)),
         Date.now() - started,
@@ -226,6 +234,12 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         return stores.read(...HostArgs.storeFile.parse(args));
       case 'stores.write':
         return stores.write(...HostArgs.storeWrite.parse(args));
+      case 'agent': {
+        // Seuls les agents du plan vérifié sont permis ; les documents sont lus ici, avec les droits des emplacements.
+        const [agentId, input, documents] = HostArgs.agent.parse(args);
+        if (!agents.includes(agentId)) throw new Error(`Agent « ${agentId} » absent du workflow vérifié`);
+        return askAgent(agentId, user, input, documents, files, runId);
+      }
       default:
         throw new Error(`Demande inconnue : ${method}`);
     }
@@ -241,7 +255,9 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
       case 'host': {
         hostCall(m.method, m.args)
           .then((value) => reply({ type: 'reply', id: m.id, ok: true, value }))
-          .catch((e: Error) => reply({ type: 'reply', id: m.id, ok: false, error: e.message, kind: m.method === 'call' ? errorKind(e) : 'file' }));
+          .catch((e: Error) =>
+            reply({ type: 'reply', id: m.id, ok: false, error: e.message, kind: m.method === 'call' ? errorKind(e) : m.method === 'agent' ? agentErrorKind(e) : 'file' }),
+          );
         break;
       }
       case 'step':
@@ -325,6 +341,7 @@ export interface RunRow {
   failed_step: string | null;
   step_count: number;
   connector_calls: number;
+  agent_calls: number;
   data_in_chars: number;
   data_out_chars: number;
   started_at: string;
@@ -343,6 +360,7 @@ export function runSummary(r: RunRow) {
     failedStep: r.failed_step,
     stepCount: r.step_count,
     connectorCalls: r.connector_calls,
+    agentCalls: r.agent_calls ?? 0,
     startedAt: r.started_at,
     endedAt: r.ended_at,
     durationMs: r.duration_ms,
@@ -361,6 +379,16 @@ export function listRuns(workflowId: string, limit = 50) {
   return all<RunRow>('SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY id DESC LIMIT ?', [workflowId, limit]).map(runSummary);
 }
 
+/** Coût d'IA des agents sollicités par une exécution (dollars connus ; null : aucune demande). */
+export function runAgentCost(runId: number): number | null {
+  const r = one<{ n: number; usd: number | null }>(
+    `SELECT COUNT(*) AS n, SUM(COALESCE(c.cost_usd, c.input_tokens * mp.input_per_token + c.output_tokens * mp.output_per_token)) AS usd
+       FROM llm_calls c LEFT JOIN model_prices mp ON mp.model = c.model WHERE c.workflow_run_id = ?`,
+    [runId],
+  );
+  return r && r.n ? (r.usd ?? 0) : null;
+}
+
 export function runDetail(r: RunRow) {
   const steps = all<{
     step_id: string;
@@ -375,6 +403,7 @@ export function runDetail(r: RunRow) {
   }>('SELECT * FROM workflow_run_steps WHERE run_id = ? ORDER BY id', [r.id]);
   return {
     ...runSummary(r),
+    agentCostUsd: runAgentCost(r.id),
     inputs: json.parse(r.inputs, {}),
     outputs: json.parse(r.outputs, []),
     steps: steps.map((s) => ({

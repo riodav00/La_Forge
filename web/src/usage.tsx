@@ -256,7 +256,9 @@ export function WorkflowUsagePanel({ workflowId, refresh }: { workflowId: string
     <div className="bilan-ia">
       <h3 style={{ marginTop: 0 }}><IconLeaf /> Bilan IA du workflow</h3>
       <p className="aide" style={{ marginTop: 0 }}>
-        L'IA n'a servi qu'à concevoir le workflow. Chaque exécution se fait ensuite sur le serveur de la Forge, sans IA.
+        {u.agents
+          ? "L'IA a servi à concevoir le workflow, et ses étapes « Confier à un agent IA » la sollicitent à chaque passage. Le reste s'exécute sur le serveur de la Forge, sans IA."
+          : "L'IA n'a servi qu'à concevoir le workflow. Chaque exécution se fait ensuite sur le serveur de la Forge, sans IA."}
       </p>
       <dl className="chiffres">
         <dt>Conception (une fois)</dt>
@@ -274,6 +276,17 @@ export function WorkflowUsagePanel({ workflowId, refresh }: { workflowId: string
           {u.simulations > 0 && <span className="aide"> · {u.simulations} simulation{u.simulations > 1 ? 's' : ''} (non comptées)</span>}
           {u.lastRunAt && <div className="aide">Dernière le {formatDate(u.lastRunAt)}</div>}
         </dd>
+        {u.agents && (
+          <>
+            <dt>Agents IA sollicités</dt>
+            <dd>
+              <strong>{formatTokens(u.agents.tokens)} Tokens</strong> · <strong>{formatUsd(u.agents.costUsd)}</strong>
+              <div className="aide">
+                {u.agents.calls} appel{u.agents.calls > 1 ? 's' : ''} à l'IA, simulations comprises · {formatCo2(u.agents.co2g)} CO2e · déduits de l'économie
+              </div>
+            </dd>
+          </>
+        )}
         {u.perRun && (
           <>
             <dt>Avec l'IA à chaque fois</dt>

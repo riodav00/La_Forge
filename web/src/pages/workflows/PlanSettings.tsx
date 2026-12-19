@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api.ts';
 import { IconPlus, IconX } from '../../icons.tsx';
-import { ACCESS_LABEL, minutesText, runBudget, type Access, type Catalog, type Location, type Plan, type PlanLimits, type TriggerInput } from './model.ts';
+import { ACCESS_LABEL, minutesText, runBudget, walk, type Access, type Catalog, type Location, type Plan, type PlanLimits, type TriggerInput } from './model.ts';
 
 export interface Binding {
   location: Location;
@@ -298,6 +298,14 @@ export { slug };
  * Limites de ce workflow : plus basses que les plafonds de l'administration si le traitement est petit (une boucle qui
  * s'emballe s'arrête vite). Les quotas des connecteurs appelés bornent aussi les appels : on dit pourquoi.
  */
+function hasAgentStep(plan: Plan): boolean {
+  let found = false;
+  walk(plan.steps, (s) => {
+    if (s.type === 'agent') found = true;
+  });
+  return found;
+}
+
 function LimitsSettings({ plan, onChange, catalog }: { plan: Plan; onChange: (p: Plan) => void; catalog: Catalog | null }) {
   const budget = runBudget(plan, catalog);
   if (!catalog || !budget) return null;
@@ -329,6 +337,20 @@ function LimitsSettings({ plan, onChange, catalog }: { plan: Plan; onChange: (p:
           <input type="number" min={1} max={c.maxConnectorCalls} value={l.connector_calls ?? ''} placeholder={String(c.maxConnectorCalls)} onChange={(e) => set({ connector_calls: num(e.target.value, 1_000_000) })} />
           <span className="aide">Plafond de l’administration : {c.maxConnectorCalls} par exécution.</span>
         </label>
+        {hasAgentStep(plan) && (
+          <label className="champ">
+            <span>Demandes à des agents IA</span>
+            <input
+              type="number"
+              min={0}
+              max={c.maxAgentCalls}
+              value={l.agent_calls ?? ''}
+              placeholder={String(c.maxAgentCalls ?? '')}
+              onChange={(e) => set({ agent_calls: e.target.value.trim() === '' ? undefined : Math.max(0, Math.min(100_000, Math.round(Number(e.target.value)) || 0)) })}
+            />
+            <span className="aide">Chaque demande coûte de l’IA. Plafond de l’administration : {c.maxAgentCalls} par exécution.</span>
+          </label>
+        )}
         <label className="champ">
           <span>Éléments par boucle</span>
           <input type="number" min={1} max={c.maxIterations} value={l.iterations ?? ''} placeholder={String(c.maxIterations)} onChange={(e) => set({ iterations: num(e.target.value, 1_000_000) })} />

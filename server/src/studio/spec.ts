@@ -29,6 +29,47 @@ export const AgentToolSchema = z.discriminatedUnion('kind', [
 ]);
 export type AgentTool = z.infer<typeof AgentToolSchema>;
 
+// ------------------------------------------------------------------ Forme du résultat structuré
+
+/** Types simples d'un champ du résultat. */
+export const SCALAR_TYPES = ['string', 'number', 'boolean', 'string[]'] as const;
+export type ScalarType = (typeof SCALAR_TYPES)[number];
+/** Sous-champs d'un objet : types simples seulement (un seul niveau d'imbrication). */
+export type ObjectShape = Record<string, ScalarType>;
+/**
+ * Type d'un champ : simple, objet ({ ville: "string" }) ou liste d'objets ([{ taux: "number", montant: "number" }]).
+ * Un seul niveau d'imbrication : de quoi rendre une facture et ses lignes de TVA, lisibles ensuite par leurs champs
+ * (steps.extraction.tva.0.montant) comme la réponse d'un connecteur.
+ */
+export type FieldType = ScalarType | ObjectShape | [ObjectShape];
+export type OutputShape = Record<string, FieldType>;
+
+const FIELD_NAME = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/, 'nom de champ : lettres, chiffres et _, sans espace');
+const ObjectShapeSchema = z
+  .record(FIELD_NAME, z.enum(SCALAR_TYPES))
+  .refine((o) => Object.keys(o).length > 0, 'un objet a au moins un champ')
+  .refine((o) => Object.keys(o).length <= 30, '30 champs au plus par objet');
+const FieldTypeSchema: z.ZodType<FieldType> = z.union([z.enum(SCALAR_TYPES), ObjectShapeSchema, z.tuple([ObjectShapeSchema])]);
+export const OutputShapeSchema = z
+  .record(FIELD_NAME, FieldTypeSchema)
+  .refine((o) => Object.keys(o).length <= 40, '40 champs au plus');
+
+/** « date (texte), tva (liste de { taux (nombre), montant (nombre) }) » : la forme en mots, pour les écrans et les consignes. */
+export function shapeText(shape: OutputShape): string {
+  const scalar: Record<ScalarType, string> = { string: 'texte', number: 'nombre', boolean: 'oui/non', 'string[]': 'liste de textes' };
+  const obj = (o: ObjectShape) => `{ ${Object.entries(o).map(([k, t]) => `${k} (${scalar[t]})`).join(', ')} }`;
+  return Object.entries(shape)
+    .map(([k, t]) => `${k} (${typeof t === 'string' ? scalar[t] : Array.isArray(t) ? `liste de ${obj(t[0])}` : `objet ${obj(t)}`})`)
+    .join(', ');
+}
+
+/** Chemins lisibles d'un résultat : « date », « tva », « tva.0.taux »… (références d'un workflow). */
+export function shapePaths(shape: OutputShape): string[] {
+  return Object.entries(shape).flatMap(([k, t]) =>
+    typeof t === 'string' ? [k] : Array.isArray(t) ? [k, ...Object.keys(t[0]).map((x) => `${k}.0.${x}`)] : [k, ...Object.keys(t).map((x) => `${k}.${x}`)],
+  );
+}
+
 /** Usages d'un agent, cumulables : conversation avec une personne, résultat structuré pour une application. */
 export interface AgentUsages {
   conversation: boolean;
@@ -72,7 +113,7 @@ const AgentSpecObject = z
     /** Outils natifs du modèle (exécutés chez le fournisseur, dans la limite de ce que permet l'administration). */
     native: z.object({ documents: z.boolean().default(true), codeInterpreter: z.boolean().default(false), webSearch: z.boolean().default(false) }).default({}),
     /** Résultat structuré : forme du résultat (objet JSON, champs simples). */
-    output: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/), z.enum(['string', 'number', 'boolean', 'string[]'])).optional(),
+    output: OutputShapeSchema.optional(),
     /** Modèle imposé (sinon celui de l'utilisateur). */
     model: z.string().trim().max(120).optional(),
     limits: z

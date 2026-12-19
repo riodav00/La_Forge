@@ -11,6 +11,7 @@ import { CardIcon, IconArrowLeft, IconBook, IconHistory, IconList, IconMessage, 
 import { StructuredTrial } from './agentTrial.tsx';
 import { AgentAssistant } from './agentAssistant.tsx';
 import { AgentDocPanel } from './agentDocs.tsx';
+import { ShapeEditor, type OutputShape } from './agentShape.tsx';
 
 type Level = 'green' | 'orange' | 'red';
 
@@ -52,7 +53,7 @@ export interface AgentSpec {
   starters: string[];
   tools: AgentTool[];
   native: { documents: boolean; codeInterpreter: boolean; webSearch: boolean };
-  output?: Record<string, 'string' | 'number' | 'boolean' | 'string[]'>;
+  output?: OutputShape;
   model?: string;
   limits: { maxToolCallsPerTurn?: number; maxTurnsPerConversation?: number; maxOutputTokens?: number };
   confirmWrites: boolean;
@@ -516,7 +517,6 @@ function AgentDraftPage({ draftId }: { draftId: string }) {
 }
 
 function GeneralTab({ spec, set }: TabProps) {
-  const output = Object.entries(spec.output ?? {});
   return (
     <div className="carte">
       <label className="champ">
@@ -581,31 +581,8 @@ function GeneralTab({ spec, set }: TabProps) {
       {spec.usages.structured && (
         <div className="champ">
           <h4 className="studio-usage">En résultat structuré</h4>
-          Forme du résultat <span className="aide">(champs rendus à l’application)</span>
-          {output.map(([name, type], k) => (
-            <div key={k} className="studio-ligne">
-              <input
-                value={name}
-                onChange={(e) => {
-                  const next = output.map(([n, t], j) => (j === k ? [e.target.value.replace(/[^A-Za-z0-9_]/g, ''), t] : [n, t]));
-                  set({ output: Object.fromEntries(next) });
-                }}
-              />
-              <select
-                value={type}
-                onChange={(e) => set({ output: Object.fromEntries(output.map(([n, t], j) => [n, j === k ? e.target.value : t])) as AgentSpec['output'] })}
-              >
-                <option value="string">texte</option>
-                <option value="number">nombre</option>
-                <option value="boolean">oui / non</option>
-                <option value="string[]">liste de textes</option>
-              </select>
-              <button type="button" className="btn secondaire petit" onClick={() => set({ output: Object.fromEntries(output.filter((_, j) => j !== k)) })}>Retirer</button>
-            </div>
-          ))}
-          <button type="button" className="btn secondaire petit" onClick={() => set({ output: { ...spec.output, [`champ${output.length + 1}`]: 'string' } })}>
-            Ajouter un champ
-          </button>
+          Forme du résultat <span className="aide">(champs rendus à l’application ou au workflow ; un objet ou une liste d’objets regroupe des sous-champs, ex. les lignes de TVA)</span>
+          <ShapeEditor shape={spec.output ?? {}} onChange={(output) => set({ output })} />
           <label className="champ" style={{ marginTop: 10 }}>
             Complément des consignes en résultat structuré <span className="aide">(facultatif, ex. « laisse vide un champ introuvable »)</span>
             <textarea rows={2} maxLength={2000} value={spec.notes.structured ?? ''} onChange={(e) => set({ notes: { ...spec.notes, structured: e.target.value || undefined } })} />

@@ -280,6 +280,9 @@ export function StepForm(p: FormProps<Step>) {
     case 'write_store':
       body = <WriteStoreForm {...(p as FormProps<StepOf<'write_store'>>)} />;
       break;
+    case 'agent':
+      body = <AgentForm {...(p as FormProps<StepOf<'agent'>>)} />;
+      break;
   }
   return (
     <div className="formulaire-etape">
@@ -493,6 +496,79 @@ function StoreSelect({ step, catalog, write, onPick }: { step: { tool: string; s
   );
 }
 
+/** Étape « Confier à un agent IA » : l'agent, ses paramètres et les documents à lui confier. */
+function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'agent'>>) {
+  const agents = catalog.agents ?? [];
+  const agent = agents.find((a) => a.id === step.agent);
+  const readable = plan.locations.filter((l) => l.access !== 'write');
+  const docs = step.documents;
+  const setDoc = (i: number, d: StepOf<'agent'>['documents'][number]) => onChange({ ...step, documents: docs.map((x, j) => (j === i ? d : x)) });
+  return (
+    <>
+      <Field label="Agent IA" hint="Agents du Studio qui rendent un résultat structuré, utilisés avec vos droits.">
+        <select value={step.agent} onChange={(e) => onChange({ ...step, agent: e.target.value })}>
+          {!agent && <option value={step.agent}>{step.agent} (introuvable ou sans résultat structuré)</option>}
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+        {agent?.description && <span className="aide">{agent.description}</span>}
+      </Field>
+      {agent && (
+        <div className="aide">
+          Résultat : {agent.shape} — à réutiliser ensuite avec steps.{step.id}.{agent.paths.find((p) => p.includes('.0.')) ?? agent.paths[0]}.
+          {agent.paths.some((p) => p.includes('.0.')) && ' Une liste d’objets se parcourt avec « Pour chaque élément » ou se traite avec « Traiter une liste ».'}
+        </div>
+      )}
+      <Field label="Paramètres transmis" hint="Ce que l'agent doit savoir pour cette demande (valeurs du workflow).">
+        <PairsInput values={step.input} onChange={(input) => onChange({ ...step, input })} ctx={ctx} allowEmpty addLabel="paramètre" />
+      </Field>
+      <Field
+        label="Documents confiés"
+        hint={
+          agent && !agent.documents
+            ? 'Cet agent ne lit pas de documents.'
+            : `5 au plus : ${(catalog.agentDocuments ?? []).join(' ')}. Ils sont lus dans un emplacement du workflow au moment de l'étape.`
+        }
+      >
+        {docs.map((d, i) => (
+          <div className="paire paire-valeur" key={i}>
+            <select value={d.location} onChange={(e) => setDoc(i, { ...d, location: e.target.value })} aria-label="Emplacement">
+              {!readable.some((l) => l.id === d.location) && <option value={d.location}>{d.location} (non lisible)</option>}
+              {readable.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+            <ValueInput value={d.path} onChange={(path) => setDoc(i, { ...d, path })} ctx={ctx} />
+            <button type="button" className="btn lien" title="Retirer" onClick={() => onChange({ ...step, documents: docs.filter((_, j) => j !== i) })}>
+              <IconX />
+            </button>
+          </div>
+        ))}
+        {docs.length < 5 && agent?.documents !== false && (
+          <button
+            type="button"
+            className="btn lien"
+            disabled={!readable.length}
+            title={readable.length ? undefined : 'Ajoutez d’abord un emplacement lisible (Réglages).'}
+            onClick={() => onChange({ ...step, documents: [...docs, { location: readable[0].id, path: lit('') }] })}
+          >
+            <IconPlus /> document
+          </button>
+        )}
+      </Field>
+      <p className="aide">
+        Chaque passage sur cette carte est une demande à l’IA (coût compté dans le bilan, simulations comprises). L’agent ne modifie aucune donnée : déposez ou
+        enregistrez son résultat avec les cartes suivantes.
+      </p>
+    </>
+  );
+}
+
 const DELIMITER_OPTIONS = (
   <>
     <option value=";">Point-virgule</option>
@@ -634,7 +710,22 @@ function WriteStoreForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'writ
  * Paires nom → valeur. columns : noms de colonnes en texte libre (« Adresse complète »), liste vide permise ;
  * sinon noms techniques (valeurs retenues : minuscules, chiffres, _).
  */
-function PairsInput({ values, onChange, ctx, columns = false }: { values: Record<string, Value>; onChange: (v: Record<string, Value>) => void; ctx: ValueCtx; columns?: boolean }) {
+function PairsInput({
+  values,
+  onChange,
+  ctx,
+  columns = false,
+  allowEmpty = false,
+  addLabel,
+}: {
+  values: Record<string, Value>;
+  onChange: (v: Record<string, Value>) => void;
+  ctx: ValueCtx;
+  columns?: boolean;
+  /** La dernière valeur peut être retirée. */
+  allowEmpty?: boolean;
+  addLabel?: string;
+}) {
   const entries = Object.entries(values);
   const RESERVED = ['__proto__', 'constructor', 'prototype'];
   const rename = (from: string, to: string) => {
@@ -648,7 +739,7 @@ function PairsInput({ values, onChange, ctx, columns = false }: { values: Record
         <div className="paire paire-valeur" key={k}>
           <input type="text" className="mono" defaultValue={k} onBlur={(e) => rename(k, e.target.value)} aria-label="Nom" />
           <ValueInput value={v} onChange={(x) => onChange({ ...values, [k]: x })} ctx={ctx} />
-          {(columns || entries.length > 1) && (
+          {(columns || allowEmpty || entries.length > 1) && (
             <button type="button" className="btn lien" title="Retirer" onClick={() => onChange(Object.fromEntries(entries.filter(([x]) => x !== k)))}>
               <IconX />
             </button>
@@ -665,7 +756,7 @@ function PairsInput({ values, onChange, ctx, columns = false }: { values: Record
           onChange({ ...values, [`${base}${i}`]: lit('') });
         }}
       >
-        <IconPlus /> {columns ? 'colonne' : 'valeur'}
+        <IconPlus /> {addLabel ?? (columns ? 'colonne' : 'valeur')}
       </button>
     </div>
   );

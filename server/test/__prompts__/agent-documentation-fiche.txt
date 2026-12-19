@@ -89,7 +89,7 @@ Contenu attendu des sections :
 Nom : Lecteur de factures
 Version : 3
 Description : Lit une facture.
-Usages : conversation avec l'utilisateur ; résultat structuré rendu à une application (champs : fournisseur (string), montant (number))
+Usages : conversation avec l'utilisateur ; résultat structuré rendu à une application (champs : fournisseur (texte), montant (nombre))
 Message d'accueil : Bonjour
 Questions proposées : Une facture
 
@@ -183,7 +183,7 @@ Au plus 10 fonctions et 15 mots-clés.
 Nom : Lecteur de factures
 Version : 3
 Description : Lit une facture.
-Usages : conversation avec l'utilisateur ; résultat structuré rendu à une application (champs : fournisseur (string), montant (number))
+Usages : conversation avec l'utilisateur ; résultat structuré rendu à une application (champs : fournisseur (texte), montant (nombre))
 Message d'accueil : Bonjour
 Questions proposées : Une facture
 

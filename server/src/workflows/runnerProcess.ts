@@ -21,7 +21,7 @@ export type FromRunner =
   | { type: 'crash'; message: string };
 
 /** Effets que l'exécuteur peut demander au serveur (un par méthode de l'hôte). */
-export const HOST_METHODS = ['call', 'files.list', 'files.read', 'files.write', 'files.move', 'stores.records', 'stores.put', 'stores.list', 'stores.read', 'stores.write'] as const;
+export const HOST_METHODS = ['call', 'files.list', 'files.read', 'files.write', 'files.move', 'stores.records', 'stores.put', 'stores.list', 'stores.read', 'stores.write', 'agent'] as const;
 export type HostMethod = (typeof HOST_METHODS)[number];
 
 const send = (m: FromRunner) => process.send?.(m);
@@ -55,6 +55,7 @@ function ask<T>(method: HostMethod, ...args: unknown[]): Promise<T> {
 function remoteHost(): Host {
   return {
     call: (operation, input, opts) => ask('call', operation, input, opts ?? {}),
+    agent: (agentId, input, documents) => ask('agent', agentId, input, documents),
     files: {
       list: (location, opts) => ask('files.list', location, opts),
       read: (location, path) => ask('files.read', location, path),

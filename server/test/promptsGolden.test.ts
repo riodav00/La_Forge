@@ -28,6 +28,8 @@ import { buildSpecRequest } from '../src/catalog/specs.ts';
 import { buildAgentDocRequest, buildAgentSpecRequest } from '../src/studio/docs.ts';
 import { designRequest, type AgentCatalog } from '../src/studio/design.ts';
 import { AgentSpecSchema } from '../src/studio/spec.ts';
+import { saveStudioSettings, STUDIO_DEFAULTS } from '../src/studio/settings.ts';
+import { createAgent } from '../src/studio/store.ts';
 import { buildEvaluationRequest, buildRetroRequest, buildRetroUpdateRequest, type AnalysisState, type Metrics } from '../src/pipeline/importAssess.ts';
 import { buildDescribeRequest } from '../src/pipeline/importer.ts';
 import type { SecurityReport } from '../src/pipeline/importReport.ts';
@@ -585,6 +587,13 @@ describe('cas limites', () => {
     saveConnector(MINI, alice.id, { create: true });
     setConnectorStatus('mini', 'active');
     const bob = one<User>('SELECT id, username, display_name, role, active FROM users WHERE username = ?', ['bob'])!;
+    // Agents IA utilisables par bob : un avec forme de résultat et documents, un sans forme ni documents ; un de
+    // conversation seule (absent de la liste).
+    saveStudioSettings({ ...STUDIO_DEFAULTS, enabled: true });
+    const agent = (spec: unknown) => createAgent(bob, AgentSpecSchema.parse(spec));
+    agent({ name: 'Lecteur de factures', description: 'Lit une facture.', instructions: 'Lis.', usages: { conversation: false, structured: true }, output: { fournisseur: 'string', ttc: 'number', adresse: { ville: 'string' }, tva: [{ taux: 'number', montant: 'number' }] } });
+    agent({ name: 'Résumeur', instructions: 'Résume.', usages: { conversation: true, structured: true }, native: { documents: false } });
+    agent({ name: 'Bavard', instructions: 'Discute.' });
     const plan = {
       format: 1,
       name: 'Avec limites',
@@ -599,7 +608,11 @@ describe('cas limites', () => {
       workflowContext(plan, 2, 'n°1 : échec', bob, null),
       flat(buildWorkflowRequest([], scenario, plan, 2, null, sansExemple, alice, buildDataBlock([csv]))),
     ].join('\n-----\n');
-    await expect(`${text}\n`.replace(/\b[0-9a-f]{16}\b/g, '<id>')).toMatchFileSnapshot(golden('cas-limites-workflow'));
+    try {
+      await expect(`${text}\n`.replace(/\b[0-9a-f]{16}\b/g, '<id>').replace(/agent "[A-Za-z0-9_-]+"/g, 'agent "<id>"')).toMatchFileSnapshot(golden('cas-limites-workflow'));
+    } finally {
+      saveStudioSettings({ ...STUDIO_DEFAULTS, enabled: false });
+    }
   });
 
   it('workflow : aucun connecteur disponible', async () => {

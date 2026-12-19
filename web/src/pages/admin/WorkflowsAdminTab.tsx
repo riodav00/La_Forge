@@ -13,6 +13,7 @@ interface Settings {
     maxIterations: number;
     maxStepExecutions: number;
     maxConnectorCalls: number;
+    maxAgentCalls: number;
     maxValueKb: number;
     maxRows: number;
   };
@@ -142,6 +143,13 @@ export function WorkflowsAdminTab() {
             value={s.limits.maxConnectorCalls}
             onChange={(n) => lim({ maxConnectorCalls: n })}
             hint="Et jamais plus que ce qui reste du quota journalier de chaque connecteur appelé."
+          />
+          <Num
+            label="Demandes à des agents IA"
+            unit="par exécution"
+            value={s.limits.maxAgentCalls ?? 100}
+            onChange={(n) => lim({ maxAgentCalls: n })}
+            hint="Étapes « Confier à un agent IA » : chacune coûte de l'IA. Et jamais au-delà du plafond du jour des agents (Studio)."
           />
           <Num label="Éléments par boucle" value={s.limits.maxIterations} onChange={(n) => lim({ maxIterations: n })} />
           <Num label="Étapes exécutées" unit="par exécution, boucles comprises" value={s.limits.maxStepExecutions} onChange={(n) => lim({ maxStepExecutions: n })} />

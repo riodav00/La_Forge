@@ -107,7 +107,10 @@ Une fiche ouvre un ou deux **usages** (`usages: { conversation, structured }`, a
 - **Conversation** : une personne dialogue avec l'agent (essai du Studio, fenêtre `chat` dans une application).
   Réglages propres : message d'accueil, questions proposées.
 - **Résultat structuré** : une application lui confie une demande (`run` : paramètres et documents) et reçoit un objet
-  JSON de la forme `output`, vérifié par la Forge (champs et types).
+  JSON de la forme `output`, vérifié par la Forge (champs et types). Un champ est simple (`string`, `number`, `boolean`,
+  `string[]`), un objet de champs simples (`{ "ville": "string" }`) ou une liste d'objets
+  (`[{ "taux": "number", "montant": "number" }]`), sur un seul niveau d'imbrication. La réponse est réduite à la forme
+  jusque dans les objets ; un type faux (« tva.0.taux doit être de type nombre ») la rend non conforme.
 
 C'est **l'appel qui choisit le format**, avec les mêmes consignes de base : un extracteur de factures rend ses champs
 à l'application qui l'appelle, et répond en texte à la personne qui l'interroge sur les mêmes factures. Un complément
@@ -117,6 +120,11 @@ structuré rend un texte rédigé (`r.text`). Les fiches d'avant les usages (`mo
 converties à la lecture. Dans la page de l'agent, l'essai bascule entre « Conversation » et « Résultat structuré »
 (paramètres JSON et documents, résultat champ par champ : exactement ce que recevra l'application) ; route
 `POST /api/studio/agents/:id/run`.
+
+**Dans un workflow.** Un agent à résultat structuré peut aussi être sollicité par l'étape « Confier à un agent IA »
+d'un workflow (voir [WORKFLOWS.md](WORKFLOWS.md#agents-ia)) : paramètres et documents des emplacements du workflow,
+avec les droits de son propriétaire, **sans ses outils d'écriture**, plafond du jour des agents compris. Les appels au
+modèle sont rattachés à l'exécution (`llm_calls.workflow_run_id`).
 
 ## Sécurité propre aux LLM
 
@@ -140,4 +148,4 @@ Avec `FORGE_LLM_PROVIDER=mock`, l'agent simulé répond à des commandes dans le
 ## Reste à faire
 
 Voir le tableau des lots de l'ADR-003 : partage par groupes dans l'interface, exposition des agents en API Responses aux
-plateformes tierces, connecteurs MCP, agents dans les workflows.
+plateformes tierces, connecteurs MCP.

@@ -166,7 +166,7 @@ export interface OnError {
 export const ERROR_KINDS = ['timeout', 'network', 'quota', 'daily_quota', 'not_found', 'refused', 'unavailable', 'invalid_response', 'invalid_input', 'file', 'error'] as const;
 
 /** Étapes dont l'échec peut être contourné (« En cas d'erreur »). */
-export const RECOVERABLE_STEPS = ['connector', 'list_files', 'read_file', 'write_file', 'move_file'] as const;
+export const RECOVERABLE_STEPS = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'agent'] as const;
 
 export type Step =
   | { id: string; title?: string; type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; on_error?: OnError }
@@ -228,7 +228,20 @@ export type Step =
       heading?: Value;
       orientation?: 'portrait' | 'landscape';
       on_error?: OnError;
-    };
+    }
+  | { id: string; title?: string; type: 'agent'; agent: string; input: Record<string, Value>; documents: AgentDocument[]; on_error?: OnError };
+
+/**
+ * Document confié à un agent : un fichier d'un emplacement (chemin relatif), lu avec les droits du propriétaire du
+ * workflow et transmis tel quel (PDF, image, texte…) ; l'agent en extrait ce que demande sa fiche.
+ */
+export interface AgentDocument {
+  location: string;
+  path: Value;
+}
+
+/** Documents confiés à un agent par étape, au plus (comme une application). */
+export const MAX_AGENT_DOCUMENTS = 5;
 
 /**
  * Espaces de stockage d'un outil (données ou fichiers), lus ou écrits par un workflow avec les droits de son
@@ -241,6 +254,7 @@ export type StoreRead = (typeof STORE_READS)[number];
 export const STORE_WRITES = ['record', 'file'] as const;
 export type StoreWrite = (typeof STORE_WRITES)[number];
 const TOOL_ID = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/, "identifiant d'outil invalide");
+const AGENT_ID = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/, "identifiant d'agent invalide");
 const STORE_ID = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/, "identifiant d'espace invalide");
 
 /**
@@ -471,6 +485,22 @@ export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
         ...recoverable,
       })
       .strict(),
+    z
+      .object({
+        ...base,
+        type: z.literal('agent'),
+        /** Agent du Studio (usage « résultat structuré »), utilisé avec les droits du propriétaire du workflow. */
+        agent: AGENT_ID,
+        /** Paramètres transmis à l'agent (son « contexte ») : valeurs du workflow. */
+        input: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/), ValueSchema).default({}),
+        /** Documents joints : fichiers d'emplacements, lus au moment de l'étape. */
+        documents: z
+          .array(z.object({ location: name('Emplacement'), path: ValueSchema }).strict())
+          .max(MAX_AGENT_DOCUMENTS, `${MAX_AGENT_DOCUMENTS} documents au plus par étape`)
+          .default([]),
+        ...recoverable,
+      })
+      .strict(),
   ]),
 );
 
@@ -500,12 +530,13 @@ export const PlanSchema = z
     steps: z.array(StepSchema).max(50),
     /**
      * Limites propres au workflow (facultatives), sous les plafonds de l'administration : durée (minutes),
-     * appels de connecteurs, éléments par boucle. Absentes : les plafonds s'appliquent.
+     * appels de connecteurs, demandes à des agents, éléments par boucle. Absentes : les plafonds s'appliquent.
      */
     limits: z
       .object({
         timeout_min: z.number().int().min(1).max(240).optional(),
         connector_calls: z.number().int().min(1).max(1_000_000).optional(),
+        agent_calls: z.number().int().min(0).max(100_000).optional(),
         iterations: z.number().int().min(1).max(1_000_000).optional(),
       })
       .strict()
@@ -540,6 +571,15 @@ export function planOperations(plan: Pick<Plan, 'steps'>): string[] {
   return [...ops].sort();
 }
 
+/** Agents du Studio sollicités par le plan. */
+export function planAgents(plan: Pick<Plan, 'steps'>): string[] {
+  const ids = new Set<string>();
+  walk(plan.steps, (s) => {
+    if (s.type === 'agent') ids.add(s.agent);
+  });
+  return [...ids].sort();
+}
+
 /**
  * Valeurs d'une étape (hors sous-étapes), avec leur emplacement pour les messages ; row : évaluée pour chaque ligne
  * d'un traitement ; afterLoop : évaluée à la fin de chaque passage d'une boucle (elle voit l'élément et les étapes du passage).
@@ -551,6 +591,11 @@ export function stepValues(step: Step): { where: string; value: Value; row?: boo
 
 function ownValues(step: Step): { where: string; value: Value; row?: boolean; afterLoop?: boolean }[] {
   switch (step.type) {
+    case 'agent':
+      return [
+        ...Object.entries(step.input).map(([k, value]) => ({ where: `paramètre « ${k} »`, value })),
+        ...step.documents.map((d, i) => ({ where: `document ${i + 1}`, value: d.path })),
+      ];
     case 'transform':
       return [
         { where: 'liste traitée', value: step.items },
@@ -633,6 +678,8 @@ export function stepLocations(step: Step): { location: string; need: 'read' | 'w
       return [{ location: step.location, need: 'read' }];
     case 'write_file':
       return [{ location: step.location, need: 'write' }];
+    case 'agent':
+      return [...new Set(step.documents.map((d) => d.location))].map((location) => ({ location, need: 'read' as const }));
     case 'move_file':
       // Déplacer retire le fichier de son emplacement de départ : il faut pouvoir y lire ET y écrire.
       return [

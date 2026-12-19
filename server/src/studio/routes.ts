@@ -46,7 +46,7 @@ import {
   type AgentRow,
   type ConversationRow,
 } from './store.ts';
-import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversationFiles, MAX_FILE_BYTES, MAX_FILES, respond, stopTurn, type TurnInput } from './runtime.ts';
+import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversationFiles, MAX_FILE_BYTES, MAX_FILES, respond, runStructured, stopTurn, type TurnInput } from './runtime.ts';
 import { trustScore } from './trust.ts';
 import { agentCatalog } from './design.ts';
 import { forgeFunctions } from './tools.ts';
@@ -150,30 +150,6 @@ async function designInput(req: FastifyRequest): Promise<{ message: string; file
  * Résultat structuré : une demande unique (paramètres et documents), un objet JSON de la forme de la fiche en retour.
  * Appelé par une application (forge.agent(id).run) ou par l'essai du Studio.
  */
-async function runStructured(a: AgentRow, user: User, body: { input: unknown; files: NonNullable<TurnInput['files']> }, ctx: { toolId: string | null; sessionId: string | null }): Promise<unknown> {
-  const text = JSON.stringify(body.input ?? {});
-  if (text.length > 16_000) throw new UserError('Paramètres trop volumineux (16 Ko au plus).', 413);
-  const c = createConversation({ agent: a, user, channel: 'task', toolId: ctx.toolId, sessionId: ctx.sessionId, context: body.input ?? {} });
-  const spec = beginTurn(c, user, {
-    text: body.files.length
-      ? `Traite la demande décrite par les paramètres transmis, à partir des documents joints (${body.files.map((f) => f.name).join(', ')}).`
-      : 'Traite la demande décrite par les paramètres transmis.',
-    files: body.files,
-  });
-  // Conversation d'une seule demande : les documents ne restent pas en mémoire après la réponse.
-  const r = await respond(c, user, spec).finally(() => forgetConversationFiles(c.id));
-  if (r.status === 'awaiting_confirmation') {
-    // Un résultat structuré ne s'arrête pas pour confirmer : la modification est refusée, l'appelant en est informé.
-    clearPending(c.id);
-    throw new UserError("L'agent a demandé une modification de données : utilisez une conversation pour la confirmer.", 409, 'confirmation_required');
-  }
-  if (r.status !== 'idle') {
-    const last = listMessages(c.id).filter((m) => m.role === 'event').at(-1);
-    throw new UserError(last && 'text' in last ? last.text : "L'agent n'a pas pu traiter la demande.", 502, 'agent_error');
-  }
-  return r.result ?? listMessages(c.id).filter((m) => m.role === 'assistant').at(-1)?.text ?? null;
-}
-
 /** Vue d'une conversation : messages lisibles (les résultats d'outils restent résumés), confirmation en attente. */
 export function conversationView(c: ConversationRow, user: User) {
   const a = usableAgent(c.agent_id, user);

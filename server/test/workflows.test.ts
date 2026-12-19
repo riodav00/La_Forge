@@ -24,7 +24,7 @@ const noFiles = {
   write: async () => Promise.reject(new Error('aucun fichier')),
   move: async () => Promise.reject(new Error('aucun fichier')),
 };
-const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 20, maxValueKb: 64, maxRows: 1000 };
+const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 20, maxAgentCalls: 10, maxValueKb: 64, maxRows: 1000 };
 
 /** Recherche d'entreprises, puis, pour chaque résultat, un affichage conditionnel : le cas type de l'éditeur. */
 const SEARCH_PLAN = {

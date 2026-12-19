@@ -341,6 +341,8 @@ export interface WorkflowUsage {
   simulations: number;
   perRun: Measure | null;
   avoided: Measure;
+  /** IA consommée par les étapes « agent » (simulations comprises), déduite de l'économie ; null si aucun agent sollicité. */
+  agents?: (Measure & { calls: number }) | null;
   saved: Measure | null;
   breakEvenRuns: number | null;
   lastRunAt: string | null;

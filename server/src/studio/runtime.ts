@@ -17,7 +17,7 @@ import { LlmBudgetError, LlmError } from '../llm/types.ts';
 import { maskSuspiciousText } from '../pipeline/profile.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { agentProviderFor, logAgentCall, type AgentFile, type AgentItem, type AgentProvider, type AgentResponse } from './provider.ts';
-import { effectiveLimits, effectiveNative, type AgentSpec } from './spec.ts';
+import { effectiveLimits, effectiveNative, type AgentSpec, type ObjectShape, type OutputShape, type ScalarType } from './spec.ts';
 import { studioEnabled } from './settings.ts';
 import {
   addMessage,
@@ -25,12 +25,14 @@ import {
   agentSpendToday,
   clearPending,
   conversationContext,
+  createConversation,
   getAgent,
   getPending,
   listMessages,
   migrateStudio,
   setConversation,
   setPending,
+  type AgentRow,
   type ConversationRow,
   type StoredMessage,
 } from './store.ts';
@@ -70,6 +72,11 @@ export const DOCUMENT_TYPES: Record<string, string> = {
 
 /** Fichiers gardés en mémoire le temps d'une conversation (jamais en base : seuls leurs noms le sont). */
 const conversationFiles = new Map<string, Map<number, AgentFile[]>>();
+/**
+ * Demandes confiées par un workflow : l'agent n'y reçoit que ses outils de lecture (personne n'est là pour confirmer
+ * une modification), et ses appels d'IA sont rattachés à l'exécution (coût du workflow).
+ */
+const workflowTasks = new Map<string, { runId: number }>();
 /** Tours en cours (arrêt). */
 const running = new Map<string, AbortController>();
 
@@ -156,6 +163,50 @@ export function guardOutput(text: string, canary: string): Guarded {
   return { text: out, events: [...new Set(events)] };
 }
 
+const SCALAR_LABEL: Record<ScalarType, string> = { string: 'texte', number: 'nombre', boolean: 'oui/non', 'string[]': 'liste de textes' };
+
+function scalarOk(x: unknown, t: ScalarType): boolean {
+  if (t === 'string[]') return Array.isArray(x) && x.every((e) => typeof e === 'string');
+  if (t === 'number') return typeof x === 'number' && Number.isFinite(x);
+  return typeof x === t;
+}
+
+/** Objet réduit aux champs de la forme, chacun de son type (objets et listes d'objets compris). */
+function conform(v: Record<string, unknown>, shape: OutputShape | ObjectShape, prefix: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  const out: Record<string, unknown> = {};
+  for (const [k, t] of Object.entries(shape)) {
+    const x = v[k];
+    const name = `${prefix}${k}`;
+    // Valeur absente (introuvable dans le document) : null, comme dans la réponse d'un connecteur.
+    if (x === null) {
+      out[k] = null;
+      continue;
+    }
+    if (x === undefined) return { ok: false, error: `Réponse non conforme : le champ « ${name} » manque (null si la valeur est introuvable).` };
+    if (typeof t === 'string') {
+      if (!scalarOk(x, t)) return { ok: false, error: `Réponse non conforme : le champ « ${name} » doit être de type ${SCALAR_LABEL[t]}.` };
+      out[k] = x;
+    } else if (Array.isArray(t)) {
+      if (!Array.isArray(x)) return { ok: false, error: `Réponse non conforme : le champ « ${name} » doit être une liste d'objets.` };
+      const items: Record<string, unknown>[] = [];
+      for (let i = 0; i < x.length; i++) {
+        const e = x[i];
+        if (!e || typeof e !== 'object' || Array.isArray(e)) return { ok: false, error: `Réponse non conforme : « ${name}.${i} » doit être un objet.` };
+        const r = conform(e as Record<string, unknown>, t[0], `${name}.${i}.`);
+        if (!r.ok) return r;
+        items.push(r.value);
+      }
+      out[k] = items;
+    } else {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) return { ok: false, error: `Réponse non conforme : le champ « ${name} » doit être un objet.` };
+      const r = conform(x as Record<string, unknown>, t, `${name}.`);
+      if (!r.ok) return r;
+      out[k] = r.value;
+    }
+  }
+  return { ok: true, value: out };
+}
+
 /** Résultat d'une tâche : l'objet JSON de la réponse, réduit aux champs de la forme et à leur type. */
 export function taskResult(text: string, output: AgentSpec['output']): { ok: true; value: unknown } | { ok: false; error: string } {
   const raw = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
@@ -167,15 +218,9 @@ export function taskResult(text: string, output: AgentSpec['output']): { ok: tru
   }
   if (!output) return { ok: true, value };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'Réponse non conforme : un objet JSON était attendu.' };
-  const v = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [k, t] of Object.entries(output)) {
-    const x = v[k];
-    const okType =
-      t === 'string[]' ? Array.isArray(x) && x.every((e) => typeof e === 'string') : t === 'number' ? typeof x === 'number' && Number.isFinite(x) : typeof x === t;
-    if (!okType) return { ok: false, error: `Réponse non conforme : le champ « ${k} » doit être de type ${t}.` };
-    out[k] = x;
-  }
+  const checked = conform(value as Record<string, unknown>, output, '');
+  if (!checked.ok) return checked;
+  const out = checked.value;
   return { ok: true, value: out };
 }
 
@@ -281,7 +326,8 @@ async function runTool(c: ConversationRow, user: User, fn: ForgeFunction, callId
 async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<TurnResult> {
   const limits = effectiveLimits(spec);
   const native = effectiveNative(spec);
-  const functions = forgeFunctions(spec.tools);
+  const task = workflowTasks.get(c.id);
+  const functions = forgeFunctions(spec.tools).filter((f) => !task || !f.write);
   const structured = isStructured(c, spec);
   const instructions = agentInstructions(spec, c.canary, { context: c.context !== null, writes: functions.some((f) => f.write), tools: functions.length > 0, structured });
   let provider: AgentProvider;
@@ -311,9 +357,9 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
           maxOutputTokens: limits.maxOutputTokens,
           signal: controller.signal,
         });
-        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: true, response: res, promptChars });
+        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: true, response: res, promptChars, workflowRunId: task?.runId });
       } catch (e) {
-        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars });
+        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars, workflowRunId: task?.runId });
         if (controller.signal.aborted) {
           addMessage(c.id, { role: 'event', kind: 'info', text: 'Réponse arrêtée.' });
           setConversation(c.id, { status: 'idle' });
@@ -396,6 +442,49 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
 
 export function stopTurn(c: ConversationRow): void {
   running.get(c.id)?.abort();
+}
+
+/**
+ * Demande unique à résultat structuré (application, essai du Studio, étape d'un workflow) : une conversation d'un seul
+ * tour, sans confirmation possible (une écriture demandée est refusée), dont les documents sont oubliés après la réponse.
+ */
+export async function runStructured(
+  a: AgentRow,
+  user: User,
+  body: { input: unknown; files: NonNullable<TurnInput['files']> },
+  ctx: { toolId: string | null; sessionId: string | null; workflowRunId?: number },
+): Promise<unknown> {
+  const text = JSON.stringify(body.input ?? {});
+  if (text.length > 16_000) throw new UserError('Paramètres trop volumineux (16 Ko au plus).', 413);
+  const c = createConversation({ agent: a, user, channel: 'task', toolId: ctx.toolId, sessionId: ctx.sessionId, context: body.input ?? {} });
+  if (ctx.workflowRunId !== undefined) workflowTasks.set(c.id, { runId: ctx.workflowRunId });
+  let spec: AgentSpec;
+  try {
+    spec = beginTurn(c, user, {
+      text: body.files.length
+        ? `Traite la demande décrite par les paramètres transmis, à partir des documents joints (${body.files.map((f) => f.name).join(', ')}).`
+        : 'Traite la demande décrite par les paramètres transmis.',
+      files: body.files,
+    });
+  } catch (e) {
+    workflowTasks.delete(c.id);
+    throw e;
+  }
+  // Conversation d'une seule demande : les documents ne restent pas en mémoire après la réponse.
+  const r = await respond(c, user, spec).finally(() => {
+    forgetConversationFiles(c.id);
+    workflowTasks.delete(c.id);
+  });
+  if (r.status === 'awaiting_confirmation') {
+    // Un résultat structuré ne s'arrête pas pour confirmer : la modification est refusée, l'appelant en est informé.
+    clearPending(c.id);
+    throw new UserError("L'agent a demandé une modification de données : utilisez une conversation pour la confirmer.", 409, 'confirmation_required');
+  }
+  if (r.status !== 'idle') {
+    const last = listMessages(c.id).filter((m) => m.role === 'event').at(-1);
+    throw new UserError(last && 'text' in last ? last.text : "L'agent n'a pas pu traiter la demande.", 502, 'agent_error');
+  }
+  return r.result ?? listMessages(c.id).filter((m) => m.role === 'assistant').at(-1)?.text ?? null;
 }
 
 export function forgetConversationFiles(id: string): void {

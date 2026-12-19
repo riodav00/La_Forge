@@ -22,6 +22,7 @@ import {
   FORMAT_WRITE_EXTENSIONS,
   PlanSchema,
   planOperations,
+  planAgents,
   planStores,
   REF_PATH,
   stepLocations,
@@ -39,10 +40,13 @@ import {
   type Value,
 } from './plan.ts';
 import { arity, CALC } from './calc.ts';
+import { DOCUMENT_TYPES } from '../studio/runtime.ts';
 import { platformCapabilities } from '../core/capabilities.ts';
 import { isUsable } from '../catalog/access.ts';
 import { toolStores } from './toolStores.ts';
 import { workflowSettings } from './settings.ts';
+import { studioEnabled } from '../studio/settings.ts';
+import { agentSpec, getAgent } from '../studio/store.ts';
 
 export interface Issue {
   /** Étape concernée (null : le plan dans son ensemble). */
@@ -92,6 +96,8 @@ function limitIssues(plan: Plan, doc: ConnectorsDoc, settings: ReturnType<typeof
     warn(null, `Durée maximale : ${l.timeout_min} min demandées, mais l'administration plafonne une exécution à ${minutes(ceiling.timeoutMs)} min ; ce plafond s'appliquera.`);
   if (l.connector_calls !== undefined && l.connector_calls > ceiling.maxConnectorCalls)
     warn(null, `Appels de connecteurs : ${l.connector_calls} demandés, mais l'administration plafonne une exécution à ${ceiling.maxConnectorCalls} ; ce plafond s'appliquera.`);
+  if (l.agent_calls !== undefined && l.agent_calls > ceiling.maxAgentCalls)
+    warn(null, `Demandes à des agents : ${l.agent_calls} demandées, mais l'administration plafonne une exécution à ${ceiling.maxAgentCalls} ; ce plafond s'appliquera.`);
   if (l.iterations !== undefined && l.iterations > ceiling.maxIterations)
     warn(null, `Éléments par boucle : ${l.iterations} demandés, mais l'administration en permet ${ceiling.maxIterations} au plus ; ce plafond s'appliquera.`);
   const calls = Math.min(l.connector_calls ?? ceiling.maxConnectorCalls, ceiling.maxConnectorCalls);
@@ -242,6 +248,7 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
         if (!s.header && s.as !== 'csv' && s.as !== 'excel') warn(s.id, `Option « sans ligne d'en-tête » sans effet pour le format « ${s.as} »`);
       }
       if (s.type === 'read_store' || s.type === 'write_store') checkStoreStep(s, err, warn);
+      if (s.type === 'agent') checkAgentStep(s, err, warn);
       if (s.type === 'transform') {
         if (RESERVED_ROOTS.includes(s.as) || loops.includes(s.as)) err(s.id, `Nom de ligne « ${s.as} » déjà utilisé : choisissez-en un autre`);
         if (s.items.kind === 'literal' && s.items.value !== null) err(s.id, 'Le traitement doit porter sur une liste issue du workflow (une référence)');
@@ -297,11 +304,41 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
     issues,
     operations,
     effects: {
-      read: [...operations, ...touched('read'), ...stores.read.map((x) => `espace:${x}`)],
+      read: [...operations, ...touched('read'), ...stores.read.map((x) => `espace:${x}`), ...planAgents(plan).map((x) => `agent:${x}`)],
       write: [...touched('write'), ...stores.write.map((x) => `espace:${x}`)],
     },
     summary: describePlan(plan, doc),
   };
+}
+
+/** Nom et forme du résultat d'un agent (null : introuvable). */
+function agentInfo(id: string): { name: string; structured: boolean; output: string[] | null; documents: boolean; archived: boolean } | null {
+  const a = getAgent(id);
+  if (!a) return null;
+  try {
+    const spec = agentSpec(id);
+    return { name: spec.name, structured: spec.usages.structured, output: spec.output ? Object.keys(spec.output) : null, documents: spec.native.documents, archived: Boolean(a.archived) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Étape « Confier à un agent » : un agent du Studio qui rend un résultat structuré, quelque chose à lui transmettre.
+ * Que le propriétaire puisse l'utiliser est revérifié à l'exécution, avec ses droits.
+ */
+function checkAgentStep(s: Extract<Step, { type: 'agent' }>, err: (id: string, m: string) => void, warn: (id: string, m: string) => void) {
+  if (!Object.keys(s.input).length && !s.documents.length) err(s.id, "Transmettez à l'agent au moins un paramètre ou un document");
+  if (!studioEnabled()) return err(s.id, "Le Studio d'agents n'est pas ouvert par l'administration");
+  const a = agentInfo(s.agent);
+  if (!a) return err(s.id, `Agent « ${s.agent} » introuvable dans le Studio`);
+  if (a.archived) err(s.id, `L'agent « ${a.name} » est archivé`);
+  if (!a.structured) err(s.id, `L'agent « ${a.name} » ne rend pas de résultat structuré : ouvrez cet usage dans sa fiche`);
+  if (s.documents.length && !a.documents) err(s.id, `L'agent « ${a.name} » ne lit pas de documents`);
+  for (const d of s.documents)
+    if (d.path.kind === 'literal' && typeof d.path.value === 'string' && !Object.keys(DOCUMENT_TYPES).includes(extensionOf(d.path.value)))
+      err(s.id, `Document « ${d.path.value} » : format non lu par les agents (${Object.keys(DOCUMENT_TYPES).join(', ')})`);
+  if (a.structured && !a.output) warn(s.id, `L'agent « ${a.name} » n'a pas de forme de résultat : sa réponse arrivera dans un champ « reponse »`);
 }
 
 /** Étape sur un espace d'outil : l'outil existe, déclare l'espace, du bon type ; champs utiles au type de lecture ou d'écriture. */
@@ -590,6 +627,7 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
       text: `Limites propres : ${[
         ...(lim.timeout_min ? [`${lim.timeout_min} min au plus`] : []),
         ...(lim.connector_calls ? [`${lim.connector_calls} appels de connecteurs au plus`] : []),
+        ...(lim.agent_calls !== undefined ? [`${lim.agent_calls} demandes à des agents au plus`] : []),
         ...(lim.iterations ? [`${lim.iterations} éléments par boucle au plus`] : []),
       ].join(', ')}.`,
     });
@@ -617,6 +655,14 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
           const label = found ? `« ${found.operation.label} » (${found.connector.name})` : `« ${s.operation} »`;
           const params = Object.entries(s.input).map(([k, v]) => `${k} = ${valueText(v)}`);
           lines.push({ depth, text: `Interroger ${label}${params.length ? ` avec ${params.join(', ')}` : ''}.` });
+          break;
+        }
+        case 'agent': {
+          const name = agentInfo(s.agent)?.name ?? s.agent;
+          const params = Object.entries(s.input).map(([k, v]) => `${k} = ${valueText(v)}`);
+          const docs = s.documents.map((d) => `${valueText(d.path)} de « ${loc(d.location)} »`);
+          const given = [...(params.length ? [`les paramètres ${params.join(', ')}`] : []), ...(docs.length ? [`${docs.length > 1 ? 'les documents' : 'le document'} ${docs.join(', ')}`] : [])];
+          lines.push({ depth, text: `Confier à l'agent IA « ${name} »${given.length ? ` ${given.join(' et ')}` : ''}, pour un résultat structuré sans modification de données.` });
           break;
         }
         case 'for_each':

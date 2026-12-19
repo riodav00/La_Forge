@@ -50,6 +50,8 @@ import {
 } from '../workflows/store.ts';
 import { verifyRaw } from '../workflows/verify.ts';
 import { toolStoresFor } from '../workflows/toolStores.ts';
+import { workflowAgents } from '../workflows/agentStep.ts';
+import { DOCUMENT_TYPES } from '../studio/runtime.ts';
 import { platformCapabilities } from '../core/capabilities.ts';
 import { assistantActivity, assistantState, confirmScenario, createFromDescription, noteRestore, resumeAssistant, sendAssistantMessage, stopAssistant } from '../workflows/assistant.ts';
 import { requireAdmin, requireUser } from './common.ts';
@@ -130,6 +132,9 @@ export function workflowRoutes(app: FastifyInstance) {
           )
         : [],
       formats: FILE_FORMATS.map((f) => ({ format: f, read: FORMAT_READ_EXTENSIONS[f] ?? null, write: FORMAT_WRITE_EXTENSIONS[f] })),
+      // Agents IA du Studio qu'un workflow de l'agent peut solliciter (résultat structuré), et documents qu'ils lisent.
+      agents: workflowAgents(user),
+      agentDocuments: Object.keys(DOCUMENT_TYPES),
     };
   });
 

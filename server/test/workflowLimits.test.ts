@@ -25,7 +25,7 @@ const noFiles = {
   write: async () => ({}),
   move: async () => ({}),
 } as never;
-const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 50, maxValueKb: 64, maxRows: 1000 };
+const LIMITS: EngineLimits = { maxIterations: 100, maxStepExecutions: 500, maxConnectorCalls: 50, maxAgentCalls: 10, maxValueKb: 64, maxRows: 1000 };
 
 let alice: User;
 let admin: User;

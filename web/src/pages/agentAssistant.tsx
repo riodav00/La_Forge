@@ -9,6 +9,7 @@ import { api, type ProgressStep } from '../api.ts';
 import { Composer, LogSummary, ProgressPanel, QuestionsForm, useFileDrop, type ClarifyingQuestion } from '../chat.tsx';
 import { IconCheck, IconFile, IconRotate, IconX, Logo } from '../icons.tsx';
 import { SimilarAgentsCard, type SimilarAgent } from './agentDocs.tsx';
+import { shapeText, type OutputShape } from './agentShape.tsx';
 
 type Level = 'green' | 'orange' | 'red';
 
@@ -36,7 +37,7 @@ export interface DraftState {
 }
 
 interface ProposalData {
-  spec: { name: string; description: string; usages?: { conversation: boolean; structured: boolean }; instructions: string; tools: unknown[]; native?: { documents?: boolean }; output?: Record<string, string> };
+  spec: { name: string; description: string; usages?: { conversation: boolean; structured: boolean }; instructions: string; tools: unknown[]; native?: { documents?: boolean }; output?: OutputShape };
   changes: string[];
   issues: { level: 'error' | 'warning'; message: string }[];
   trust: { score: number; level: Level; factors: { points: number; label: string; advice?: string }[] };
@@ -363,7 +364,7 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
                 {[p.spec.usages?.conversation ? 'Conversation' : '', p.spec.usages?.structured ? 'Résultat structuré pour une application' : ''].filter(Boolean).join(' et ') || 'Conversation'} ·{' '}
                 {p.spec.tools.length ? `${p.spec.tools.length} accès aux données` : 'aucun accès aux données'}
                 {p.spec.native?.documents ? ' · lit les documents' : ''}
-                {p.spec.output ? ` · rend : ${Object.keys(p.spec.output).join(', ')}` : ''}
+                {p.spec.output ? ` · rend : ${shapeText(p.spec.output)}` : ''}
               </div>
               <details>
                 <summary>Voir les consignes</summary>

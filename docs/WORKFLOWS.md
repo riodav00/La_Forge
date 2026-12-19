@@ -11,7 +11,8 @@ Un workflow enchaîne des étapes (appels de connecteurs, boucles, conditions, v
 - les emplacements de fichiers, reliés à des dossiers ouverts par l'administration ;
 - les calculs, l'étape « Traiter » et les formats texte, JSON, CSV, Excel et PDF ;
 - l'éditeur en cartes, ouvert depuis « Mes outils » (filtre « Workflows ») ou la carte « Automatiser un traitement » de « Créer un outil » ;
-- l'assistant IA, une conversation comme pour la fabrication des outils.
+- l'assistant IA, une conversation comme pour la fabrication des outils ;
+- l'étape « Confier à un agent IA », qui sollicite un agent du Studio (voir [Agents IA](#agents-ia)).
 
 Ce qui manque encore : les PDF et classeurs Excel dans les outils HTML (étape 6), puis la planification sur Rundeck.
 
@@ -156,7 +157,7 @@ La liste est fermée (`workflows/calc.ts`) et publiée par `GET /api/workflows/c
 | Texte | `concat`, `upper`, `lower`, `trim`, `replace` (texte simple, jamais d'expression régulière), `substring`, `pad_start`, `split`, `length` |
 | Dates | `today`, `now`, `format_date` (`JJ/MM/AAAA`…), `add_days`, `add_months`, `days_between` |
 | Listes | `count`, `sum`, `average`, `join`, `pick` (une colonne de chaque élément) |
-| Autres | `field` (colonne par son nom), `if_empty` (« Première valeur non vide » : de 2 à 10 valeurs, la première qui n'est pas vide), `text` |
+| Autres | `field` (colonne par son nom), `if_empty` (« Première valeur non vide » : de 2 à 10 valeurs, la première qui n'est pas vide), `text`, `parse_json` (« Lire du JSON » : un texte JSON devient un objet ou une liste, lisible ensuite par ses champs ; jamais exécuté) |
 
 **Selon les cas.** Partout où une valeur est attendue, la sorte `cases` choisit selon des conditions, sans carte « Si » ni « Retenir » :
 
@@ -295,6 +296,45 @@ L'interrupteur « Espaces de stockage » de la console s'applique aussi aux work
 (serveur), jamais par l'exécuteur isolé. Dans l'éditeur, cartes « Lire un espace d'outil » et « Écrire dans un espace
 d'outil » (groupe « Espaces des outils ») ; l'assistant IA reçoit la liste des espaces accessibles à l'agent.
 
+## Agents IA
+
+L'étape `agent` confie une tâche précise à un **agent du Studio** (voir [STUDIO.md](STUDIO.md)) : comprendre un
+document, extraire des informations d'un texte libre, classer, résumer. C'est la seule étape qui fait appel à l'IA
+pendant une exécution ; tout le reste reste déterministe.
+
+```json
+{ "id": "extraire", "type": "agent", "agent": "<id agent>",
+  "input": { "consigne": { "kind": "literal", "value": "Fournisseur et montant TTC" } },
+  "documents": [{ "location": "entree", "path": { "kind": "ref", "path": "fichier.path" } }],
+  "on_error": { "action": "continue" } }
+```
+
+- **Résultat** : l'objet JSON de la forme de l'agent (`output` de sa fiche), réutilisable ensuite
+  (`steps.extraire.fournisseur`), comme la réponse d'un connecteur. Sans forme, la réponse arrive dans `reponse`. Une
+  forme peut contenir des objets et des listes d'objets (`steps.extraire.tva.0.montant`) : une liste se parcourt avec
+  « Pour chaque élément » ou se traite avec « Traiter une liste », et l'éditeur propose les champs de ses éléments.
+  Un champ qui contient seulement un texte JSON (ancienne fiche, « liste de textes ») se relit avec le calcul
+  « Lire du JSON » (`parse_json`) dans une carte « Retenir ». Cas type : pour chaque PDF d'un
+  dossier, l'agent extrait des champs, la boucle récupère une ligne par fichier, le workflow dépose un tableau.
+- **Agent permis** : utilisable par le propriétaire du workflow, non archivé, avec l'usage **résultat structuré**
+  ouvert ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
+  avec les droits du propriétaire. Seuls les agents du plan vérifié peuvent être sollicités.
+- **Ce qui est transmis** : des paramètres (valeurs du workflow, 16 Ko au plus) et jusqu'à 5 documents lus dans les
+  emplacements du workflow (droits de lecture, formats des agents : PDF, images, Word, Excel, CSV, texte…, 10 Mo au
+  plus). Les fichiers sont lus par le serveur, jamais par l'exécuteur isolé, et ne sont pas conservés.
+- **Aucune écriture par l'agent** : ses outils d'écriture lui sont retirés pour une demande confiée par un workflow
+  (personne n'est là pour confirmer). C'est le workflow qui écrit ensuite (`write_file`, `write_store`).
+- **Simulation** : l'agent répond vraiment (une lecture, avec un coût) ; seules les écritures du workflow sont simulées.
+- **Limites** : `maxAgentCalls` (100 demandes par exécution par défaut, *Administration › Workflows*), `plan.limits.agent_calls`,
+  et le plafond du jour des agents (réglages du Studio) : atteint, l'exécution s'arrête (kind `daily_quota`, jamais
+  contourné). Les autres refus (agent sans résultat structuré, document illisible…) se contournent avec « En cas d'erreur ».
+- **Coût** : chaque appel au modèle est noté dans `llm_calls` (`purpose = 'agent'`, `workflow_run_id`) ; le résultat
+  d'une exécution affiche le coût des agents, et le **Bilan IA** du workflow le déduit de l'économie nette.
+
+Dans l'éditeur : carte « Confier à un agent IA » (groupe « IA »), qui propose les agents à résultat structuré, leurs
+champs dans les références, et, dans une boucle sur des fichiers, confie le fichier en cours. L'assistant IA reçoit la
+liste des agents utilisables avec la forme de leur résultat.
+
 ## Vérification
 
 `workflows/verify.ts` relève des erreurs, qui bloquent l'exécution, et des avertissements. Elle contrôle :
@@ -361,11 +401,11 @@ Le flux d'une exécution :
 
 - un interrupteur général, `enabled` ;
 - durée d'une exécution (**15 min** par défaut ; le processus est arrêté au-delà) et mémoire ;
-- appels de connecteurs (**1000** par défaut), éléments par boucle, étapes exécutées, lignes, taille des valeurs ;
+- appels de connecteurs (**1000** par défaut), demandes à des agents IA (**100**), éléments par boucle, étapes exécutées, lignes, taille des valeurs ;
 - taille des fichiers lus et déposés, fichiers par liste ; étapes et imbrication d'un plan ;
 - exécutions simultanées, par agent (2) et pour toute la Forge (6) ; conservation de l'historique.
 
-**Limites d'un workflow** (`plan.limits`, onglet « Réglages » du workflow) : `timeout_min`, `connector_calls`, `iterations`, chacune facultative. La limite appliquée est la plus basse des deux ; une limite au-dessus d'un plafond est signalée par la vérification et ramenée au plafond. Inutile d'aller au plafond pour un petit traitement : une limite basse arrête vite une boucle qui s'emballe. L'assistant en propose à la création, d'après le traitement, les quotas et la durée des exécutions passées, et le dit dans les hypothèses du scénario.
+**Limites d'un workflow** (`plan.limits`, onglet « Réglages » du workflow) : `timeout_min`, `connector_calls`, `agent_calls`, `iterations`, chacune facultative. La limite appliquée est la plus basse des deux ; une limite au-dessus d'un plafond est signalée par la vérification et ramenée au plafond. Inutile d'aller au plafond pour un petit traitement : une limite basse arrête vite une boucle qui s'emballe. L'assistant en propose à la création, d'après le traitement, les quotas et la durée des exécutions passées, et le dit dans les hypothèses du scénario.
 
 **Quotas des connecteurs.** La fiche de chaque connecteur fixe un quota par jour et par agent, et un rythme par minute. Une exécution ne peut pas aller au-delà :
 
@@ -391,12 +431,13 @@ Le lanceur affiche les limites appliquées (celles du workflow, ou les plafonds)
 
 Chaque opération est notée au journal d'audit (`workflow.duplicate`, `workflow.export`, `workflow.import`, `workflow.archive`, `workflow.delete`).
 
-**Bilan IA (consommation et économies), comme pour les outils.** L'IA ne sert qu'à concevoir un workflow ; chaque exécution se fait ensuite sans elle.
+**Bilan IA (consommation et économies), comme pour les outils.** L'IA sert à concevoir un workflow ; chaque exécution se fait ensuite sans elle, sauf ses étapes « agent ».
 
 - **Conception** : les appels de l'assistant du workflow (analyse, construction, corrections), en Tokens, dollars et CO2e. Ils sont rattachés au workflow (`llm_calls.workflow_id`) ; ceux faits avant cette évolution l'ont été d'après le journal d'audit (dernière demande de l'auteur à l'assistant qui précède l'appel).
 - **Utilisation** : une exécution réelle réussie. Les simulations sont des essais et ne comptent pas (le résultat d'une simulation indique ce qu'elle éviterait en réel).
 - **Équivalent IA d'une exécution** : ce qu'une IA aurait dû lire (la consigne, c'est-à-dire le plan exécuté, plus les données lues dans les fichiers et les réponses des connecteurs) et produire (le contenu des fichiers déposés), à 4 caractères par Token, valorisé au prix du modèle qui a conçu le workflow, × le facteur « Équivalent IA d'une exécution de workflow » (Administration › Service IA, 1 par défaut). Le moteur ne compte que des volumes (`data_in_chars`, `data_out_chars` de chaque exécution) ; aucune donnée n'est conservée pour ce calcul.
-- **Économie nette** = somme des équivalents des exécutions − coût de conception ; elle augmente à chaque exécution. Le seuil de rentabilité (nombre d'exécutions) est affiché.
+- **Agents IA sollicités** : l'IA réellement consommée par les étapes « agent », simulations comprises (l'agent y répond vraiment).
+- **Économie nette** = somme des équivalents des exécutions − coût de conception − agents sollicités ; elle augmente à chaque exécution. Le seuil de rentabilité (nombre d'exécutions) est affiché.
 - **Où** : la ligne du workflow dans « Mes outils » (« Conception : … · N exécutions sans IA · économisés »), l'onglet **Bilan IA** de l'éditeur, la ligne « Sans IA » du résultat d'une exécution, le **Tableau de bord** (bandeau d'économies commun aux outils et workflows, tableau « Mes workflows », « Dont conception de workflows ») et les tuiles de l'administration.
 
 ## Routes

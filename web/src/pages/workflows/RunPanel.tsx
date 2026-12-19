@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatCo2, formatDate, formatTokens, formatUsd } from '../../components.tsx';
-import { IconLeaf, IconPlay, IconSquare } from '../../icons.tsx';
+import { IconLeaf, IconPlay, IconSparkles, IconSquare } from '../../icons.tsx';
 import { RUN_STATUS, minutesText, preview, type Plan, type RunBudget, type RunDetail, type RunStep, type RunSummary, type Verification } from './model.ts';
 import { QuotaNotes } from './PlanSettings.tsx';
 
@@ -175,6 +175,7 @@ export function RunResult({ run, onFocusStep, onAskAssistant }: { run: RunDetail
         <span className="badge">{run.mode === 'simulation' ? 'simulation' : 'réelle'}</span>
         <span className="aide">
           v{run.version} · {formatDate(run.startedAt)} · {run.stepCount} étape(s){run.durationMs !== null ? ` · ${duration(run.durationMs)}` : ''}
+          {run.agentCalls ? ` · ${run.agentCalls} demande${run.agentCalls > 1 ? 's' : ''} à des agents IA` : ''}
         </span>
       </div>
       {run.message && (
@@ -200,6 +201,11 @@ export function RunResult({ run, onFocusStep, onAskAssistant }: { run: RunDetail
         </div>
       ))}
       {run.status === 'success' && !run.outputs.length && <p className="aide">Aucun résultat affiché (ajoutez une carte « Afficher un résultat »).</p>}
+      {run.agentCostUsd !== undefined && run.agentCostUsd !== null && (
+        <p className="aide">
+          <IconSparkles /> Agents IA sollicités : {formatUsd(run.agentCostUsd)} d’IA consommée{run.mode === 'simulation' ? ' (comptée même en simulation : l’agent répond vraiment)' : ''}, déduite du bilan.
+        </p>
+      )}
       {run.aiEquivalent && (
         <p className="aide economie-exec">
           <IconLeaf />{' '}
