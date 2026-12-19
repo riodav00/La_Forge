@@ -10,6 +10,7 @@ import { LlmTab } from './LlmTab.tsx';
 import { CapabilitiesTab } from './CapabilitiesTab.tsx';
 import { ConnectorsTab } from './ConnectorsTab.tsx';
 import { WorkflowsAdminTab } from './WorkflowsAdminTab.tsx';
+import { StudioTab } from './StudioTab.tsx';
 
 export function AdminPage() {
   const tabs = [
@@ -21,6 +22,7 @@ export function AdminPage() {
     ['acces', 'Accès des outils'],
     ['connecteurs', 'Connecteurs'],
     ['workflows', 'Workflows'],
+    ['studio', 'Studio'],
     ['service-ia', 'Service IA'],
     ['utilisateurs', 'Utilisateurs'],
     ['journal', "Journal d'audit"],
@@ -45,6 +47,7 @@ export function AdminPage() {
         <Route path="acces" element={<CapabilitiesTab />} />
         <Route path="connecteurs/*" element={<ConnectorsTab />} />
         <Route path="workflows" element={<WorkflowsAdminTab />} />
+        <Route path="studio" element={<StudioTab />} />
         <Route path="dossiers" element={<Navigate to="../workflows" replace />} />
         <Route path="service-ia" element={<LlmTab />} />
         <Route path="utilisateurs" element={<UsersTab />} />

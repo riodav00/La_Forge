@@ -7,6 +7,7 @@ import type { Skill } from '../core/skills.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import type { QA } from '../modules/types.ts';
 import type { FileProfile } from './profile.ts';
+import { agentsForAuthor } from '../studio/lookup.ts';
 
 /**
  * Délimitation stricte des données issues des fichiers : identifiant aléatoire imprévisible,
@@ -31,7 +32,7 @@ export function buildDataBlock(profiles: FileProfile[], full?: { contents: FileC
  * Possibilités ouvertes par la Forge pour un type d'outil (capacités du skill et de la plateforme) : dossiers choisis,
  * réglages, espaces de stockage, connecteurs. Partagées par le cadrage et par « Aide-moi à choisir ».
  */
-export function toolPossibilities(skill: Skill): string[] {
+export function toolPossibilities(skill: Skill, userId?: number): string[] {
   // Capacités permises (skill + plateforme) : elles élargissent le cadre ; sinon, elles restent hors cadre.
   const caps = allowedCapabilities(skill);
   const services = allowedOperations(skill).map((ref) => {
@@ -44,10 +45,30 @@ export function toolPossibilities(skill: Skill): string[] {
     ...(caps.includes('settings') ? [text('possibilite_reglages')] : []),
     ...(caps.includes('storage') ? [text('possibilite_stockage')] : []),
     ...(services.length ? [text('possibilite_services', { services: services.join(' ; ') })] : []),
+    ...agentPossibility(caps.includes('agent') && userId !== undefined ? userId : null),
   ];
 }
 
+/** Texte saisi par un concepteur d'agent : une ligne, tronquée, sans balisage (il entre dans la consigne de l'IA). */
+function oneLine(v: string, max: number): string {
+  const t = v.replace(/[\r\n\t]+/g, ' ').replace(/[<>`{}]/g, '').trim();
+  return t.length > max ? t.slice(0, max - 1) + '…' : t;
+}
+
+/** Agents du Studio que l'utilisateur peut intégrer (les siens, ceux du catalogue) : l'application peut les interroger. */
+function agentPossibility(userId: number | null): string[] {
+  if (userId === null) return [];
+  const agents = agentsForAuthor(userId);
+  if (!agents.length) return [];
+  const list = agents
+    .map((a) => `« ${oneLine(a.name, 80)} » (${a.mode === 'task' ? 'traitement confié par l\'application' : 'conversation affichée dans l\'application'}${a.description ? ' : ' + oneLine(a.description, 160) : ''})`)
+    .join(' ; ');
+  return [renderPrompt('app.cadrage', 'possibilite_agents', { agents: list })];
+}
+
 export function buildAnalyzeRequest(args: {
+  /** Auteur de la demande : agents du Studio qu'il peut intégrer. */
+  userId?: number;
   cardTitle: string;
   skill: Skill;
   description: string;
@@ -69,7 +90,7 @@ export function buildAnalyzeRequest(args: {
   const caps = allowedCapabilities(args.skill);
   const settings = caps.includes('settings');
   const storage = caps.includes('storage');
-  const possible = toolPossibilities(args.skill);
+  const possible = toolPossibilities(args.skill, args.userId);
   if (storage) possible.push(renderPrompt('app.cadrage', 'consigne_stockage'));
   const conditions = {
     avec_services: allowedOperations(args.skill).length > 0,

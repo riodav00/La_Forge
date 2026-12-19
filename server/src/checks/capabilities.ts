@@ -13,6 +13,7 @@ import type { ResolvedRule, RuleSet } from '../core/policy.ts';
 import { acceptedSdkVersion, acceptedWatchVersion, SDK_MIN_VERSION } from '../core/sdk.ts';
 import type { HtmlFacts } from './static.ts';
 import type { CheckResult, Finding } from './types.ts';
+import { agentBrief } from '../studio/lookup.ts';
 
 /** Règle par défaut, si la politique en base est antérieure à la règle (elle reste exécutée, bloquante). */
 export const CAPS_RULE: ResolvedRule = {
@@ -65,9 +66,16 @@ export function capabilityCheck(
         findings.push({ message: `SDK de la Forge version ${version} : les connecteurs demandent la version ${SDK_MIN_VERSION.connectors} ou plus (republier l'outil)`, location });
       if (caps.dialogs && version < SDK_MIN_VERSION.dialogs)
         findings.push({ message: `SDK de la Forge version ${version} : les messages demandent la version ${SDK_MIN_VERSION.dialogs} ou plus (republier l'outil)`, location });
+      if (caps.agents?.length && version < SDK_MIN_VERSION.agents)
+        findings.push({ message: `SDK de la Forge version ${version} : les agents demandent la version ${SDK_MIN_VERSION.agents} ou plus (republier l'outil)`, location });
       if (caps.stores?.length && version < SDK_MIN_VERSION.stores)
         findings.push({ message: `SDK de la Forge version ${version} : les espaces de stockage demandent la version ${SDK_MIN_VERSION.stores} ou plus (republier l'outil)`, location });
     }
+  }
+  for (const id of caps.agents ?? []) {
+    const a = agentBrief(id);
+    if (!a) findings.push({ message: `Agent « ${id} » inconnu du Studio` });
+    else if (a.archived) findings.push({ message: `Agent « ${a.name} » archivé par son concepteur` });
   }
   const declared = !isEmpty(caps);
   if (declared && !facts.sdkScripts.length) findings.push({ message: 'Capacités déclarées sans le SDK de la Forge' });
@@ -78,12 +86,12 @@ export function capabilityCheck(
     declared || facts.sdkScripts.length
       ? facts.forgeUses
       : facts.forgeUses.filter(
-          (u) => u.kind === 'call' && (u.path in SLOT_METHODS || u.path in STORE_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call'),
+          (u) => u.kind === 'call' && (u.path in SLOT_METHODS || u.path in STORE_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call' || u.path === 'forge.agent'),
         );
   for (const u of uses) {
     if (u.kind === 'indirect') {
       findings.push({
-        message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.data('…'), forge.store('…'), forge.confirm('…') ou forge.notify('…') directement`,
+        message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.data('…'), forge.store('…'), forge.confirm('…'), forge.notify('…') ou forge.agent('…') directement`,
         location: u.line,
       });
       continue;
@@ -112,6 +120,9 @@ export function capabilityCheck(
         else if (store.type !== type)
           findings.push({ message: `${u.path}('${u.slot}') : l'espace est déclaré ${store.type === 'data' ? 'pour des données (forge.data)' : 'pour des fichiers (forge.store)'}`, location: u.line });
       }
+    } else if (u.path === 'forge.agent') {
+      if (typeof u.slot !== 'string') findings.push({ message: "forge.agent() doit recevoir l'identifiant de l'agent écrit en toutes lettres (ex. forge.agent('a1b2c3d4e5'))", location: u.line });
+      else if (!(caps.agents ?? []).includes(u.slot)) findings.push({ message: `forge.agent('${u.slot}') : agent non déclaré dans le manifeste ("agents")`, location: u.line });
     } else if (DIALOG_METHODS.has(u.path)) {
       if (!caps.dialogs) findings.push({ message: `${u.path}() : messages non déclarés dans le manifeste ("dialogs": true)`, location: u.line });
     } else if (!OTHER_METHODS.has(u.path)) {
@@ -127,6 +138,50 @@ export function capabilityCheck(
       severity: rule.severity,
       verdict: findings.length ? 'fail' : 'pass',
       findings: findings.slice(0, 25),
+      userMessage: findings.length ? rule.userMessage : undefined,
+    },
+  ];
+}
+
+/**
+ * Règle agent.capture (ADR-003, décision 6) : seconde ligne de défense du cloisonnement des conversations. La
+ * conversation est dessinée par la Forge, hors du document de l'outil ; l'outil ne reçoit que ce que l'utilisateur lui
+ * envoie. Ce contrôle refuse en plus qu'un outil qui intègre un agent puisse écrire dans un espace commun modifiable
+ * par tous (où ce qu'il reçoit deviendrait lisible par d'autres). Motifs seulement : pas d'analyse de flux.
+ */
+const CAPTURE_RULE: ResolvedRule = {
+  id: 'agent.capture',
+  title: 'Conversations avec un agent non recopiées',
+  description: 'Un outil qui intègre un agent ne peut pas écrire dans un espace commun modifiable par tous.',
+  enabled: true,
+  severity: 'blocking',
+  userMessage: "L'outil risquait de conserver les échanges avec l'agent à la vue d'autres personnes. Nous allons corriger.",
+};
+
+export function agentCaptureCheck(html: string, facts: HtmlFacts, rules: RuleSet): CheckResult[] {
+  // Politique enregistrée avant la règle : elle s'applique quand même, bloquante (règle propre au Studio).
+  const rule: ResolvedRule = rules.get('agent.capture') ?? CAPTURE_RULE;
+  if (!rule.enabled) return [];
+  const caps = extractCapabilities(html).capabilities;
+  if (!caps.agents?.length) return [];
+  const findings: Finding[] = [];
+  const open = (caps.stores ?? []).filter((s) => s.scope === 'shared' && s.edit === 'users');
+  const written = new Set(
+    facts.forgeUses.filter((u) => u.kind === 'call' && (u.path === 'forge.data' || u.path === 'forge.store') && typeof u.slot === 'string').map((u) => u.slot as string),
+  );
+  for (const s of open)
+    if (written.has(s.id))
+      findings.push({
+        message: `L'outil intègre un agent et utilise l'espace commun « ${s.label} », modifiable par tous : ce qu'il reçoit de l'agent pourrait y être lu par d'autres. Rendre l'espace personnel (scope "user") ou réservé au concepteur (edit "owner").`,
+      });
+  return [
+    {
+      ruleId: rule.id,
+      title: rule.title,
+      category: 'static',
+      severity: rule.severity,
+      verdict: findings.length ? 'fail' : 'pass',
+      findings,
       userMessage: findings.length ? rule.userMessage : undefined,
     },
   ];

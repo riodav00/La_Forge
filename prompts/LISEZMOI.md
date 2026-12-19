@@ -31,6 +31,7 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 | `workflow.scenario.yaml` | Workflow : analyse de la demande, scénario à valider, questions, réponse ou refus | `workflows/assistant.ts` |
 | `workflow.construction.yaml` | Workflow : écriture du plan à partir du scénario validé | `workflows/assistant.ts` |
 | `workflow.commun.yaml` | Textes partagés par les deux étapes des workflows : référence du plan, contexte, savoir-faire, connecteurs | `workflows/assistant.ts` |
+| `agent.execution.yaml` | Studio : consigne système d'un agent pendant une conversation ou une tâche (règles de la plateforme, puis consignes du concepteur) | `studio/runtime.ts` |
 | `connecteur.assistant.yaml` | Console : référencement d'une API (inventaire des fonctions, puis définition du connecteur) | `connectors/assistant.ts` |
 
 Chaque fichier précise aussi, dans `description` et `usedBy`, ce qu'il pilote et la fonction qui l'utilise.

@@ -23,7 +23,7 @@ import { sha256 } from './dependencies.ts';
 import type { Skill } from './skills.ts';
 
 /** Capacités qu'un skill (et la plateforme) peut autoriser. */
-export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage'] as const;
+export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage', 'agent'] as const;
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
 
 export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
@@ -33,6 +33,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   print: "impression par le navigateur",
   dialogs: 'messages et questions affichés par la Forge',
   storage: 'espaces de stockage conservés par la Forge (données et fichiers)',
+  agent: 'agents du Studio (conversation affichée par la Forge, tâches)',
 };
 
 /** Capacités sans interrupteur général : sans accès à des données, elles ne dépendent que du skill. */
@@ -92,8 +93,11 @@ export const CapabilitiesSchema = z
     dialogs: z.boolean().optional(),
     /** Espaces de stockage conservés par la Forge (forge.data, forge.store). */
     stores: z.array(StoreSchema).max(6).optional(),
+    /** Agents du Studio utilisés par l'outil (forge.agent('id')), par leur identifiant (ADR-003). */
+    agents: z.array(z.string().regex(/^[A-Za-z0-9_-]{6,40}$/, 'identifiant d\'agent invalide')).max(5).optional(),
   })
   .superRefine((c, ctx) => {
+    if (c.agents && new Set(c.agents).size !== c.agents.length) ctx.addIssue({ code: 'custom', message: 'agents en double' });
     if (new Set(c.connectors).size !== c.connectors.length) ctx.addIssue({ code: 'custom', message: 'opérations de connecteurs en double' });
     const ids = c.slots.map((s) => s.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: 'identifiants d\'emplacements en double' });
@@ -119,7 +123,7 @@ export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false, connectors: [] };
 
 export function isEmpty(c: Capabilities | undefined | null): boolean {
-  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs && !c.stores?.length);
+  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs && !c.stores?.length && !c.agents?.length);
 }
 
 /** Forme canonique (ordre des clés fixe) : sert à l'empreinte et à l'insertion dans l'outil. */
@@ -132,6 +136,7 @@ export function canonical(c: Capabilities): Capabilities {
     ...(c.print ? { print: true } : {}),
     ...(c.dialogs ? { dialogs: true } : {}),
     ...(c.stores?.length ? { stores: c.stores.map(canonicalStore) } : {}),
+    ...(c.agents?.length ? { agents: [...c.agents].sort() } : {}),
   };
 }
 
@@ -176,6 +181,7 @@ export function usedKinds(c: Capabilities): CapabilityKind[] {
   if (c.print) out.add('print');
   if (c.dialogs) out.add('dialogs');
   if (c.stores?.length) out.add('storage');
+  if (c.agents?.length) out.add('agent');
   return [...out];
 }
 
@@ -242,8 +248,20 @@ export function allowedCapabilities(skill: Pick<Skill, 'capabilities'> | undefin
           ? platform.settings
           : k === 'storage'
             ? platform.storage
-            : platform.connectors,
+            : k === 'agent'
+              ? studioOpen()
+              : platform.connectors,
   );
+}
+
+/**
+ * Studio ouvert (ADR-003) : lu directement dans les réglages, sans dépendre du module studio/ (ce fichier est au cœur
+ * des contrôles). Fermé par défaut ; `studio.enabled` de config/app.yaml, remplacé par la console.
+ */
+function studioOpen(): boolean {
+  const row = one<{ value: string }>("SELECT value FROM app_settings WHERE key = 'studio'");
+  if (row) return json.parse<{ enabled?: boolean }>(row.value, {}).enabled === true;
+  return (getAppConfig() as { studio?: { enabled?: boolean } }).studio?.enabled === true;
 }
 
 /** Capacités demandées mais non permises (message prêt à afficher, ou null). */

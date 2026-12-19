@@ -13,10 +13,11 @@ import { PreferencesPage } from './pages/PreferencesPage.tsx';
 import { AdminPage } from './pages/admin/AdminPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { WorkflowEditor } from './pages/workflows/WorkflowEditor.tsx';
+import { StudioPage } from './pages/StudioPage.tsx';
 import { BudgetAlert, BudgetChip, SavingsChip } from './usage.tsx';
 import { ActivityChip, Toasts, useDrafts } from './activity.tsx';
 import { applySkin } from './skin.ts';
-import { IconChevronDown, IconUser, IconGauge, IconGrid, IconStore, IconLogOut, IconPlus, IconSettings, IconShield, Logo } from './icons.tsx';
+import { IconChevronDown, IconUser, IconGauge, IconGrid, IconStore, IconLogOut, IconPlus, IconSettings, IconShield, IconSparkles, Logo } from './icons.tsx';
 
 interface Ctx {
   user: User;
@@ -64,6 +65,13 @@ export function App() {
 
   const { drafts, flows, refresh: refreshDrafts, toasts, dismiss } = useDrafts(!!user, location.pathname, (href) => navigate(href));
 
+  // Studio d'agents : entrée du menu seulement s'il est ouvert par l'administration.
+  const [studio, setStudio] = useState(false);
+  useEffect(() => {
+    if (!user) return;
+    api<{ enabled: boolean }>('/api/studio/status').then((s) => setStudio(s.enabled), () => setStudio(false));
+  }, [user]);
+
   // Interface mise à jour sur le serveur pendant que cet onglet était ouvert : proposer de recharger.
   const [outdated, setOutdated] = useState(false);
   useEffect(() => {
@@ -98,6 +106,7 @@ export function App() {
           <NavLink to="/" end><IconGrid /> Mes outils</NavLink>
           <NavLink to="/catalogue"><IconStore /> Catalogue</NavLink>
           <NavLink to="/nouveau"><IconPlus /> Créer un outil</NavLink>
+          {studio && <NavLink to="/studio"><IconSparkles /> Studio</NavLink>}
           <NavLink to="/tableau-de-bord"><IconGauge /> Tableau de bord</NavLink>
           {user.role === 'admin' && <NavLink to="/admin"><IconShield /> Administration</NavLink>}
         </nav>
@@ -131,6 +140,8 @@ export function App() {
           <Route path="/tableau-de-bord" element={<DashboardPage />} />
           <Route path="/workflows" element={<Navigate to="/?type=workflows" replace />} />
           <Route path="/workflows/:id" element={<WorkflowEditor />} />
+          <Route path="/studio" element={<StudioPage />} />
+          <Route path="/studio/:id" element={<StudioPage />} />
           <Route path="/admin/*" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/" />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

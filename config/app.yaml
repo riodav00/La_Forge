@@ -40,6 +40,21 @@ capabilities:
   settingsMaxKb: 64       # taille maximale des réglages d'un utilisateur pour un outil
   connectors: true        # interroger les API du catalogue des connecteurs (config/connectors.yaml), via la Forge
 
+# Studio d'agents (ADR-003, voir docs/STUDIO.md) : valeurs de départ, réglées ensuite dans la console (onglet « Studio »).
+studio:
+  enabled: false          # interrupteur général : fermé, ni Studio ni agents dans les applications
+  trustedModels: []       # modèles couverts par un contrat (données non conservées) : les autres baissent le score de confiance
+  native:                 # outils natifs du modèle, exécutés chez le fournisseur
+    documents: true
+    codeInterpreter: true
+    webSearch: false
+  limits:
+    maxToolCallsPerTurn: 8
+    maxTurnsPerConversation: 40
+    maxOutputTokens: 4000
+    perUserPerDayUsd: 2
+  minPublishScore: 40     # score de confiance minimal pour publier un agent au catalogue
+
 # Secrets des connecteurs (clés d'API) : jamais dans le catalogue, jamais envoyés au navigateur.
 #   env            : variables d'environnement CONNECTOR_… (fichier .env sur le poste du développeur)
 #   azure-keyvault : coffre Azure Key Vault (prévu ; nécessite l'enregistrement de la Forge dans Entra ID)

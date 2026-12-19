@@ -27,13 +27,15 @@ variables:
   champs_utiles: champs utiles de la réponse complète, séparés par « ; » ; vide si non décrits
   exemple: exemple d'entrées en JSON ; vide si aucun
   interdit_dossier: vrai si l'opération ne peut pas servir dans un outil qui lit un dossier
+  agents: vrai si des agents du Studio peuvent être intégrés à l'outil
+  liste_agents: agents disponibles, un par ligne (identifiant, nom, mode, description, forme du résultat)
 texts:
   doc: |-
     ## Accès facultatifs fournis par la Forge (objet global « forge »)
     La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
     la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
     Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
-    Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false{{#if avec_operations}}, "connectors": ["connecteur.operation", ...]{{/if}}{{#if impression}}, "print": true|false{{/if}}{{#if messages}}, "dialogs": true|false{{/if}}{{#if stockage}}, "stores": [...]{{/if}}}
+    Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false{{#if avec_operations}}, "connectors": ["connecteur.operation", ...]{{/if}}{{#if impression}}, "print": true|false{{/if}}{{#if messages}}, "dialogs": true|false{{/if}}{{#if stockage}}, "stores": [...]{{/if}}{{#if agents}}, "agents": ["identifiant", ...]{{/if}}}
     {{#if dossiers}}- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :
       {"id": "entree", "kind": "local-folder", "label": "Dossier des factures à traiter", "access": "read", "accept": [".xlsx", ".csv"]}
       → const fichiers = await forge.files('entree');  // tableau de File : fichiers du dossier (premier niveau), filtrés par accept
@@ -90,10 +92,27 @@ texts:
       échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil
       doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une
       liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.
+    {{/if}}{{#if agents}}- Agents IA du Studio de la Forge : déclare chaque agent utilisé dans "agents" (son identifiant), UNIQUEMENT si la
+      demande validée parle d'un assistant, d'une conversation avec une IA ou d'un traitement confié à une IA. Agents disponibles :
+    {{liste_agents}}
+      Conversation : la Forge dessine elle-même le panneau de conversation à l'emplacement d'un élément de la page.
+      → const chat = forge.agent('identifiant').chat(document.getElementById('assistant'), {
+          title: 'Assistant', context: { dossier: dossierCourant },          // contexte transmis à l'agent (JSON, 16 Ko maximum)
+          onResult: (r) => { /* r.text, r.data : ce que l'utilisateur a choisi d'envoyer à l'outil */ } });
+        chat.close();
+      Donne à l'élément une taille visible (ex. height: 480px) ; l'outil ne lit JAMAIS la conversation : il ne reçoit que ce
+      que l'utilisateur envoie avec « Envoyer à l'application ».
+      Traitement depuis un bouton (tout agent, sans panneau) : → const r = await forge.agent('identifiant').run({ ... });
+        // agent en mode tâche : r.data (forme ci-dessus) ; agent de conversation : r.text (texte rédigé, Markdown simple)
+        Les paramètres décrivent la demande (ex. { consigne: 'Résume cette conversation', texte: … }) ; affiche r.text avec textContent.
+      Appelle-la depuis un clic, avec un indicateur d'attente (jusqu'à plusieurs minutes) et un try/catch (message à afficher tel quel).
+      N'enregistre jamais d'échange avec un agent dans un espace commun modifiable par tous (contrôle bloquant).
+      Hors de la Forge (outil téléchargé), les agents sont indisponibles : affiche-le clairement.
     {{/if}}Règles d'usage (contrôlées automatiquement) :
     - Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
     {{#if stockage}}  forge.data('id'), forge.store('id'),
     {{/if}}{{#if messages}}  forge.notify('…'), forge.confirm('…')
+    {{/if}}{{#if agents}}  forge.agent('identifiant')
     {{/if}}  DIRECTEMENT, avec l'identifiant écrit
       en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
     - Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.

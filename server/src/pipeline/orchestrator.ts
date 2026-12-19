@@ -19,6 +19,7 @@ import { currentSkill, withFiles, type Skill } from '../core/skills.ts';
 import { allowedCapabilities, extractCapabilities, isEmpty, NO_CAPABILITIES, type Capabilities, type CapabilityKind } from '../core/capabilities.ts';
 import { PRINT_UNDECLARED, staticAnalysis } from '../checks/static.ts';
 import { allowedOperations, describeOperation } from '../core/connectors.ts';
+import { agentsForAuthor } from '../studio/lookup.ts';
 import { refusalMessage, userReport } from '../core/reportView.ts';
 import { InfraError } from '../checks/runtime.ts';
 import { summarize, type BeforeAfter, type CheckReport, type CheckResult } from '../checks/types.ts';
@@ -547,6 +548,7 @@ async function analyze(id: string): Promise<void> {
   const similar = await searchSimilar(id, s, !pending && !answers.length && rounds === 0);
   const make = (dataBlock: string) =>
     buildAnalyzeRequest({
+      userId: s.user_id,
       cardTitle: card.title,
       skill,
       description: pending?.description ?? s.description,
@@ -1150,6 +1152,7 @@ async function generate(id: string): Promise<void> {
     baseSource,
     allowedCapabilities: allowedCapabilities(skill),
     allowedOperations: allowedOperations(skill),
+    allowedAgents: allowedCapabilities(skill).includes('agent') ? agentsForAuthor(s.user_id) : [],
     // Modification : erreurs relevées sur la version de départ, services en échec, échanges précédents.
     diagnostics: baseSource ? diagnosticsFor(s) || undefined : undefined,
   };
@@ -1541,6 +1544,7 @@ async function importRepair(id: string): Promise<void> {
     allowedDependencies: allowed,
     allowedCapabilities: allowedCapabilities(skill),
     allowedOperations: allowedOperations(skill),
+    allowedAgents: allowedCapabilities(skill).includes('agent') ? agentsForAuthor(s.user_id) : [],
   };
   resetLog(id);
 

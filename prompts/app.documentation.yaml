@@ -10,6 +10,8 @@ description: >-
   déclarés par l'outil ; elles servent aussi à la relecture de sécurité (prompt « app.relecture »).
 usedBy: server/src/pipeline/documentation.ts (buildDocRequest, buildDocRevisionRequest, describeForDoc)
 variables:
+  agent_nom: nom de l'agent du Studio intégré (texte « acces_agent ») ; son identifiant s'il est introuvable
+  agent_tache: vrai si l'agent est en mode tâche (texte « acces_agent »)
   sections: titres imposés, une ligne « ## titre » par section (fixés par le code)
   nouveautes: titre de la section des nouveautés (fixé par le code)
   nom: nom de l'outil
@@ -135,6 +137,7 @@ texts:
   acces_reglages: Réglages de l'utilisateur conservés par la Forge (retrouvés à la prochaine ouverture).
   acces_impression: Impression (papier ou PDF) par le navigateur.
   acces_messages: Messages et questions affichés par la Forge au nom de l'outil.
+  acces_agent: "Agent IA du Studio de la Forge « {{agent_nom}} »{{#if agent_tache}} : l'outil lui confie un traitement et reçoit son résultat{{else}} : conversation affichée par la Forge (l'outil n'en voit que ce que l'utilisateur lui envoie) ou texte rédigé à la demande{{/if}} ; les textes transmis sont traités par le modèle d'IA de la Forge."
   acces_espace: "Espace de stockage « {{libelle}} » : {{#if type_donnees}}données{{else}}fichiers{{/if}}, {{#if personnel}}propre à chaque utilisateur (personne d'autre ne le voit){{else}}{{#if modifiable_par_tous}}commun à tous les utilisateurs, modifiable par tous{{else}}commun à tous les utilisateurs, modifiable par le concepteur seul{{/if}}{{/if}}{{#if a_remplir}}, à remplir avant la première utilisation{{/if}}{{#if donnees_personnelles}}, contient des données personnelles{{/if}}{{#if contenu}}. Contenu : {{contenu}}{{/if}}."
   acces_operation_inconnue: "Service externe : opération « {{operation}} »."
   acces_operation: "Service externe « {{connecteur}} »{{#if fournisseur}} ({{fournisseur}}){{/if}} : « {{libelle}} »{{#if detail}} — {{detail}}{{/if}} ({{#if lecture_seule}}lecture seule{{else}}modifie des données du service{{/if}}{{#if autorisation}}, l'utilisateur doit autoriser l'accès avec son propre compte{{/if}})."

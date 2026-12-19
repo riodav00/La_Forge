@@ -7,6 +7,7 @@ import type { Capabilities } from '../core/capabilities.ts';
 import { describeOperation } from '../core/connectors.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import type { LlmRequest } from '../llm/types.ts';
+import { agentBrief } from '../studio/lookup.ts';
 
 /** Plan imposé, dans l'ordre (titres de niveau 2). */
 export const DOC_SECTIONS = [
@@ -45,6 +46,10 @@ export function describeForDoc(c: Capabilities): string[] {
     ...(c.settings ? [text('acces_reglages')] : []),
     ...(c.print ? [text('acces_impression')] : []),
     ...(c.dialogs ? [text('acces_messages')] : []),
+    ...(c.agents ?? []).map((id) => {
+      const a = agentBrief(id);
+      return text('acces_agent', { agent_nom: a ? a.name.replace(/[\r\n]+/g, ' ').slice(0, 80) : id, agent_tache: a?.mode === 'task' });
+    }),
     ...(c.stores ?? []).map((s) =>
       text('acces_espace', {
         libelle: s.label,

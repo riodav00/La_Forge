@@ -1170,3 +1170,63 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .aide.abonne { display: inline-flex; align-items: center; gap: 4px; color: var(--vert); }
 .barre-outil > a.retour-demande { width: auto; height: 32px; padding: 0 10px; gap: 6px; display: inline-flex; align-items: center; font-size: .86rem; font-weight: 600; white-space: nowrap; color: var(--encre); border: 1px solid var(--bord); border-radius: var(--rayon-sm); flex: none; }
 .liste-similaires .doc-catalogue { margin-top: 8px; }
+
+/* ------------------------------------------------------------------ Studio : conversation avec un agent (ADR-003) */
+.agent-superpose { position: absolute; z-index: 4; display: flex; }
+.agent-superpose[hidden] { display: none; }
+.agent-conv { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; background: var(--surface); border: 1px solid var(--bord-fort); border-radius: var(--rayon); box-shadow: var(--ombre-md); overflow: hidden; }
+.agent-conv-tete { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--bord); background: var(--fond); }
+.agent-conv-titre { font-weight: 600; color: var(--encre); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-conv-marque { font-size: .72rem; color: var(--texte-doux); border: 1px solid var(--bord); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.agent-conv-fil { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.agent-conv-accueil { color: var(--texte); }
+.agent-conv-amorces { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.agent-msg { display: flex; flex-direction: column; max-width: 92%; }
+.agent-msg.utilisateur { align-self: flex-end; align-items: flex-end; }
+.agent-msg.agent { align-self: flex-start; }
+.agent-msg .bulle { padding: 8px 12px; border-radius: var(--rayon); line-height: 1.45; overflow-wrap: anywhere; }
+.agent-msg.utilisateur .bulle { background: var(--encre); color: var(--sur-encre); white-space: pre-wrap; }
+.agent-msg.agent .bulle { background: var(--fond); border: 1px solid var(--bord); }
+.agent-msg.agent .bulle > :first-child { margin-top: 0; }
+.agent-msg.agent .bulle > :last-child { margin-bottom: 0; }
+.agent-msg .bulle.attente { color: var(--texte-doux); font-style: italic; }
+.agent-msg-pied { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.agent-outil { align-self: flex-start; font-size: .8rem; color: var(--texte-doux); padding: 2px 8px; border-left: 2px solid var(--bord-fort); }
+.agent-outil.echec { color: var(--rouge); border-color: var(--rouge-bord); }
+.agent-evenement { font-size: .84rem; padding: 6px 10px; border-radius: var(--rayon-sm); background: var(--fond); color: var(--texte); }
+.agent-evenement.error, .agent-evenement.budget { background: var(--rouge-fond); color: var(--rouge); }
+.agent-evenement.guard, .agent-evenement.refused { background: var(--orange-fond); color: var(--orange-texte); }
+.agent-confirmation { border: 1px solid var(--orange-bord); background: var(--orange-fond); border-radius: var(--rayon); padding: 10px 12px; }
+.agent-confirmation-titre { font-weight: 600; color: var(--orange-texte); margin-bottom: 4px; }
+.agent-confirmation p { margin: 4px 0; }
+.agent-confirmation-detail { white-space: pre-wrap; font-size: .8rem; max-height: 160px; overflow: auto; background: var(--surface); border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 6px 8px; margin: 6px 0; }
+.agent-conv .composer { position: static; padding: 8px; background: var(--surface); border-top: 1px solid var(--bord); }
+.agent-conv.compacte .composer textarea { font-size: .9rem; }
+
+/* ------------------------------------------------------------------ Studio : page et éditeur */
+.titre-ligne { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.agent-carte { color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 6px; }
+.agent-carte-tete { display: flex; align-items: center; gap: 8px; }
+.agent-carte-tete h3 { margin: 0; }
+.agent-carte-pied { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; }
+.studio-editeur { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; padding: 24px 28px 48px; align-items: start; }
+.studio-volet { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 96px); }
+.studio-essai { display: flex; flex-direction: column; gap: 8px; min-height: 420px; flex: 1; }
+.studio-essai .agent-conv { min-height: 420px; }
+.studio-champs { border: 0; padding: 0; margin: 0; min-width: 0; }
+.studio-champs .champ { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.studio-champs .grille-quotas { margin-left: 0; }
+.studio-consignes { width: 100%; font-family: ui-monospace, monospace; font-size: .9rem; line-height: 1.5; }
+.studio-ligne { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.studio-problemes { margin: 8px 0; padding-left: 18px; }
+.studio-problemes .error { color: var(--rouge); }
+.studio-problemes .warning { color: var(--orange); }
+.studio-facteurs { list-style: none; padding: 0; margin: 8px 0 0; font-size: .86rem; max-height: 220px; overflow: auto; }
+.studio-facteurs li { padding: 3px 0; border-top: 1px solid var(--bord-leger); }
+.studio-facteurs li > span { display: inline-block; min-width: 34px; font-weight: 600; }
+.studio-facteurs .moins > span { color: var(--rouge); }
+.studio-facteurs .plus > span { color: var(--vert); }
+.studio-versions { padding-left: 18px; }
+@media (max-width: 1000px) { .studio-editeur { grid-template-columns: 1fr; } .studio-volet { position: static; max-height: none; } }
+.studio-boutons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.studio-exemples { width: auto; }

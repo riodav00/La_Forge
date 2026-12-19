@@ -1,0 +1,404 @@
+/**
+ * Routes du Studio (ADR-003).
+ *
+ * - /api/studio/agents… : conception (liste, fiche, versions, score de confiance, partage) ;
+ * - /api/studio/conversations… : conversation de l'utilisateur avec un agent (volet d'essai du Studio, composant de
+ *   conversation d'une application). Personne d'autre que l'utilisateur ne lit sa conversation ;
+ * - /api/tools/:id/agents/… et /api/sessions/:id/agents/… : appels d'une application (forge.agent), relus contre la
+ *   déclaration de l'outil côté serveur ;
+ * - /api/admin/studio : réglages de l'administration.
+ */
+import { extname } from 'node:path';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { audit } from '../core/audit.ts';
+import type { User } from '../core/auth.ts';
+import { extractCapabilities } from '../core/capabilities.ts';
+import { all, one, run } from '../core/db.ts';
+import { requireAdmin, requireUser } from '../http/common.ts';
+import { usableCapabilities, usableTool } from '../http/contextRoutes.ts';
+import { userLlmInfo } from '../llm/litellm.ts';
+import { UserError } from '../pipeline/orchestrator.ts';
+import { toolStoresFor } from '../workflows/toolStores.ts';
+import { connectorAvailability, currentConnectors } from '../core/connectors.ts';
+import { AgentSpecSchema, effectiveLimits, effectiveNative, verifySpec } from './spec.ts';
+import { saveStudioSettings, studioSettings, StudioSettingsSchema, STUDIO_DEFAULTS } from './settings.ts';
+import {
+  agentSpec,
+  agentVersions,
+  canEditAgent,
+  clearPending,
+  createAgent,
+  createConversation,
+  deleteAgent,
+  deleteConversation,
+  editableAgent,
+  getPending,
+  listAgents,
+  listConversations,
+  listMessages,
+  migrateStudio,
+  ownConversation,
+  saveAgent,
+  setVisibility,
+  usableAgent,
+  type AgentRow,
+  type ConversationRow,
+} from './store.ts';
+import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversationFiles, MAX_FILE_BYTES, MAX_FILES, respond, stopTurn, type TurnInput } from './runtime.ts';
+import { trustScore } from './trust.ts';
+import { forgeFunctions } from './tools.ts';
+import { agentBrief } from './lookup.ts';
+
+function requireStudio() {
+  if (!studioSettings().enabled) throw new UserError("Le Studio n'est pas ouvert par l'administration.", 403, 'studio_disabled');
+}
+
+function agentView(a: AgentRow & { owner?: string | null }, user: User) {
+  const spec = agentSpec(a.id);
+  const trust = trustScore(spec, { model: userLlmInfo(user.id).effectiveModel, audience: a.visibility });
+  return {
+    id: a.id,
+    name: a.name,
+    description: spec.description,
+    mode: spec.mode,
+    version: a.current_version,
+    visibility: a.visibility,
+    archived: Boolean(a.archived),
+    owner: a.owner ?? null,
+    mine: a.owner_id === user.id,
+    canEdit: canEditAgent(a, user),
+    updatedAt: a.updated_at,
+    trust: { score: trust.score, level: trust.level },
+  };
+}
+
+/** Fichiers joints (multipart) et texte d'un message. */
+async function messageInput(req: FastifyRequest): Promise<TurnInput> {
+  if (!req.isMultipart()) {
+    const body = z.object({ text: z.string().max(8000).default('') }).parse(req.body ?? {});
+    return { text: body.text };
+  }
+  let text = '';
+  const files: NonNullable<TurnInput['files']> = [];
+  for await (const part of req.parts()) {
+    if (part.type === 'file') {
+      const data = await part.toBuffer();
+      if (!part.filename) continue;
+      const ext = extname(part.filename).toLowerCase();
+      const mime = DOCUMENT_TYPES[ext];
+      if (!mime) throw new UserError(`Le fichier « ${part.filename} » n'est pas accepté. Formats possibles : ${Object.keys(DOCUMENT_TYPES).join(', ')}.`);
+      if (data.length > MAX_FILE_BYTES) throw new UserError(`Le fichier « ${part.filename} » dépasse ${MAX_FILE_BYTES / 1024 / 1024} Mo.`);
+      if (files.length >= MAX_FILES) throw new UserError(`${MAX_FILES} fichiers au plus par message.`);
+      files.push({ name: part.filename.slice(0, 120), mime, data });
+    } else if (part.fieldname === 'text') text = String(part.value).slice(0, 8000);
+  }
+  return { text, files };
+}
+
+/** Vue d'une conversation : messages lisibles (les résultats d'outils restent résumés), confirmation en attente. */
+export function conversationView(c: ConversationRow, user: User) {
+  const a = usableAgent(c.agent_id, user);
+  const spec = agentSpec(c.agent_id, c.agent_version);
+  const pending = getPending(c.id);
+  return {
+    id: c.id,
+    agent: { id: a.id, name: spec.name, welcome: spec.welcome ?? null, starters: spec.starters, mode: spec.mode, documents: effectiveNative(spec).documents, version: c.agent_version },
+    status: c.status,
+    turns: c.turns,
+    maxTurns: effectiveLimits(spec).maxTurnsPerConversation,
+    title: c.title,
+    messages: listMessages(c.id).map((m) =>
+      m.role === 'tool'
+        ? { id: m.id, at: m.at, role: 'tool' as const, label: m.label, ok: m.ok, write: Boolean(m.write), confirmed: m.confirmed ?? null }
+        : m,
+    ),
+    pending: pending ? { id: pending.id, label: pending.label, summary: pending.summary } : null,
+  };
+}
+
+/** Lance la réponse de l'agent en arrière-plan (l'interface relit la conversation). */
+function background(c: ConversationRow, user: User, work: () => Promise<unknown>) {
+  void work().catch((e) => {
+    console.error('[studio]', c.id, e);
+  });
+}
+
+/** Agents qu'une application déclare (lu côté serveur dans la version servie). */
+function declaredAgents(html: string | null | undefined): string[] {
+  if (!html) return [];
+  return extractCapabilities(html).capabilities.agents ?? [];
+}
+
+export function studioRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- Conception
+  app.get('/api/studio/status', async (req) => {
+    requireUser(req);
+    const s = studioSettings();
+    return { enabled: s.enabled };
+  });
+
+  app.get('/api/studio/agents', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const q = z.object({ archived: z.coerce.boolean().optional() }).parse(req.query);
+    return { agents: listAgents(user, { archived: q.archived }).map((a) => agentView(a, user)) };
+  });
+
+  /** Ce que l'éditeur peut proposer : opérations ouvertes aux agents, espaces accessibles, outils natifs permis. */
+  app.get('/api/studio/catalog', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const s = studioSettings();
+    const operations = currentConnectors().content.connectors.flatMap((c) => {
+      if (c.skills && !c.skills.includes('agents')) return [];
+      const a = connectorAvailability(c);
+      return c.operations.map((o) => ({ ref: `${c.id}.${o.id}`, label: o.label, connector: c.name, provider: c.provider ?? '', available: a.available, reason: a.reason, effect: o.effect }));
+    });
+    const stores = toolStoresFor(user).flatMap(({ tool, stores, canWrite }) =>
+      stores.map((st) => ({ tool: tool.id, toolName: tool.name, store: st.id, label: st.label, type: st.type, scope: st.scope, personal: Boolean(st.personal), canWrite: canWrite(st) })),
+    );
+    return { operations, stores, native: s.native, limits: s.limits, trustedModels: s.trustedModels, model: userLlmInfo(user.id).effectiveModel };
+  });
+
+  app.post('/api/studio/agents', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const body = z.object({ spec: z.unknown() }).parse(req.body);
+    const spec = AgentSpecSchema.parse(body.spec);
+    const id = createAgent(user, spec);
+    audit(user.id, 'agent.create', 'agent', id);
+    return { id };
+  });
+
+  app.get('/api/studio/agents/:id', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = usableAgent((req.params as { id: string }).id, user);
+    const q = z.object({ version: z.coerce.number().int().optional() }).parse(req.query);
+    const spec = agentSpec(a.id, q.version);
+    const owner = one<User>('SELECT id, username, display_name, role FROM users WHERE id = ?', [a.owner_id]);
+    const canEdit = canEditAgent(a, user);
+    return {
+      ...agentView(a, user),
+      // Les consignes et les outils ne sont montrés qu'au concepteur (et à l'administration).
+      spec: canEdit ? spec : { name: spec.name, description: spec.description, mode: spec.mode, welcome: spec.welcome, starters: spec.starters, output: spec.output },
+      issues: canEdit && owner ? verifySpec(spec, owner) : [],
+      trust: trustScore(spec, { model: userLlmInfo(user.id).effectiveModel, audience: a.visibility }),
+      functions: canEdit ? forgeFunctions(spec.tools).map((f) => ({ name: f.name, label: f.label, write: f.write })) : [],
+      versions: canEdit ? agentVersions(a.id) : [],
+      shares: canEdit ? all<{ user_id: number | null; group_id: number | null }>('SELECT user_id, group_id FROM agent_shares WHERE agent_id = ?', [a.id]) : [],
+    };
+  });
+
+  /** Vérification et score sans enregistrement (éditeur, à chaque modification). */
+  app.post('/api/studio/verify', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const r = AgentSpecSchema.safeParse((req.body as { spec?: unknown })?.spec);
+    if (!r.success) return { valid: false, issues: r.error.issues.map((i) => ({ level: 'error', message: `${i.path.join('.') || 'fiche'} : ${i.message}` })), trust: null };
+    return { valid: true, issues: verifySpec(r.data, user), trust: trustScore(r.data, { model: userLlmInfo(user.id).effectiveModel }) };
+  });
+
+  app.put('/api/studio/agents/:id', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    const body = z.object({ spec: z.unknown(), baseVersion: z.number().int(), comment: z.string().max(200).optional() }).parse(req.body);
+    const spec = AgentSpecSchema.parse(body.spec);
+    const version = saveAgent(a, user, spec, body.baseVersion, body.comment);
+    audit(user.id, 'agent.update', 'agent', a.id, { version });
+    return { version };
+  });
+
+  app.put('/api/studio/agents/:id/visibility', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    const body = z.object({ visibility: z.enum(['private', 'shared', 'public']), users: z.array(z.number().int()).default([]), groups: z.array(z.number().int()).default([]) }).parse(req.body);
+    if (body.visibility === 'public') {
+      const t = trustScore(agentSpec(a.id), { model: userLlmInfo(user.id).effectiveModel, audience: 'public' });
+      if (!t.publishable) throw new UserError(`Score de confiance trop bas pour publier au catalogue (${t.score} ; il faut au moins ${studioSettings().minPublishScore}).`, 422);
+    }
+    setVisibility(a, body.visibility, body.users, body.groups);
+    audit(user.id, 'agent.visibility', 'agent', a.id, { visibility: body.visibility });
+    return { ok: true };
+  });
+
+  app.put('/api/studio/agents/:id/archived', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
+    run("UPDATE agents SET archived = ?, updated_at = datetime('now') WHERE id = ?", [archived ? 1 : 0, a.id]);
+    audit(user.id, archived ? 'agent.archive' : 'agent.unarchive', 'agent', a.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/studio/agents/:id', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    deleteAgent(a);
+    audit(user.id, 'agent.delete', 'agent', a.id, { name: a.name });
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- Conversations (Studio et composant des applications)
+
+  /** Ouvre une conversation dans le volet d'essai du Studio. */
+  app.post('/api/studio/agents/:id/conversations', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = usableAgent((req.params as { id: string }).id, user);
+    const c = createConversation({ agent: a, user, channel: 'studio' });
+    return conversationView(c, user);
+  });
+
+  app.get('/api/studio/agents/:id/conversations', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = usableAgent((req.params as { id: string }).id, user);
+    return { conversations: listConversations(user, a.id) };
+  });
+
+  app.get('/api/studio/conversations/:cid', async (req) => {
+    const user = requireUser(req);
+    const c = ownConversation((req.params as { cid: string }).cid, user);
+    return conversationView(c, user);
+  });
+
+  app.post('/api/studio/conversations/:cid/messages', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const c = ownConversation((req.params as { cid: string }).cid, user);
+    const input = await messageInput(req);
+    const spec = beginTurn(c, user, input);
+    background(c, user, () => respond(c, user, spec));
+    return conversationView(ownConversation(c.id, user), user);
+  });
+
+  app.post('/api/studio/conversations/:cid/confirm', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const c = ownConversation((req.params as { cid: string }).cid, user);
+    const body = z.object({ pending: z.string(), accept: z.boolean() }).parse(req.body);
+    checkPending(c, body.pending);
+    background(c, user, () => answerPending(c, user, body.pending, body.accept));
+    return conversationView(ownConversation(c.id, user), user);
+  });
+
+  app.post('/api/studio/conversations/:cid/stop', async (req) => {
+    const user = requireUser(req);
+    const c = ownConversation((req.params as { cid: string }).cid, user);
+    stopTurn(c);
+    return { ok: true };
+  });
+
+  app.delete('/api/studio/conversations/:cid', async (req) => {
+    const user = requireUser(req);
+    const c = ownConversation((req.params as { cid: string }).cid, user);
+    clearPending(c.id);
+    forgetConversationFiles(c.id);
+    deleteConversation(c);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- Applications (forge.agent)
+
+  /** Version servie de l'outil (publié) ou essai de la demande en cours : agents déclarés. */
+  function appContext(req: FastifyRequest, user: User, kind: 'tools' | 'sessions', version?: number): { toolId: string | null; sessionId: string | null; agents: string[] } {
+    const id = (req.params as { id: string }).id;
+    if (kind === 'tools') {
+      const tool = usableTool(req, user);
+      const { capabilities } = usableCapabilities(tool, user, version);
+      return { toolId: tool.id, sessionId: null, agents: capabilities.agents ?? [] };
+    }
+    const row = one<{ artifact: string | null }>(
+      `SELECT a.artifact FROM gen_sessions s JOIN gen_attempts a ON a.id = s.final_attempt_id WHERE s.id = ? AND s.user_id = ? AND s.status = 'ready'`,
+      [id, user.id],
+    );
+    if (!row?.artifact) throw new UserError('Essai introuvable', 404);
+    return { toolId: null, sessionId: id, agents: declaredAgents(row.artifact) };
+  }
+
+  for (const kind of ['tools', 'sessions'] as const) {
+    /** Ouvre une conversation pour le composant de l'application ; le contexte transmis est gardé chiffré. */
+    app.post(`/api/${kind}/:id/agents/:agent/conversations`, async (req) => {
+      const user = requireUser(req);
+      requireStudio();
+      const body = z.object({ context: z.unknown().optional(), version: z.number().int().optional() }).parse(req.body ?? {});
+      const ctx = appContext(req, user, kind, body.version);
+      const agentId = (req.params as { agent: string }).agent;
+      if (!ctx.agents.includes(agentId)) throw new UserError(`Agent « ${agentId} » non déclaré par cette application.`, 403, 'undeclared');
+      const a = usableAgent(agentId, user);
+      if (body.context !== undefined && JSON.stringify(body.context).length > 16_000) throw new UserError('Contexte trop volumineux (16 Ko au plus).', 413);
+      const context = body.context;
+      const c = createConversation({ agent: a, user, channel: 'tool', toolId: ctx.toolId, sessionId: ctx.sessionId, context });
+      audit(user.id, 'agent.conversation.tool', 'agent', a.id, { tool: ctx.toolId, session: ctx.sessionId });
+      return conversationView(c, user);
+    });
+
+    /** Tâche : l'application passe des paramètres et reçoit un résultat JSON (forge.agent('id').run). */
+    app.post(`/api/${kind}/:id/agents/:agent/run`, async (req) => {
+      const user = requireUser(req);
+      requireStudio();
+      const body = z.object({ input: z.unknown(), version: z.number().int().optional() }).parse(req.body ?? {});
+      const ctx = appContext(req, user, kind, body.version);
+      const agentId = (req.params as { agent: string }).agent;
+      if (!ctx.agents.includes(agentId)) throw new UserError(`Agent « ${agentId} » non déclaré par cette application.`, 403, 'undeclared');
+      const a = usableAgent(agentId, user);
+      const text = JSON.stringify(body.input ?? {});
+      if (text.length > 16_000) throw new UserError('Paramètres trop volumineux (16 Ko au plus).', 413);
+      const c = createConversation({ agent: a, user, channel: 'task', toolId: ctx.toolId, sessionId: ctx.sessionId, context: body.input ?? {} });
+      const spec = beginTurn(c, user, { text: 'Traite la demande décrite par les paramètres transmis par l\'application.' });
+      const r = await respond(c, user, spec);
+      if (r.status === 'awaiting_confirmation') {
+        // Une tâche ne s'arrête pas pour confirmer : la modification est refusée, l'application en est informée.
+        clearPending(c.id);
+        throw new UserError("L'agent a demandé une modification de données : utilisez une conversation pour la confirmer.", 409, 'confirmation_required');
+      }
+      if (r.status !== 'idle') {
+        const last = listMessages(c.id).filter((m) => m.role === 'event').at(-1);
+        throw new UserError(last && 'text' in last ? last.text : "L'agent n'a pas pu traiter la demande.", 502, 'agent_error');
+      }
+      return { result: r.result ?? listMessages(c.id).filter((m) => m.role === 'assistant').at(-1)?.text ?? null };
+    });
+  }
+
+  /** Description des agents déclarés par une application (panneau « Accès et données », composant). */
+  app.get('/api/agents/describe', async (req) => {
+    requireUser(req);
+    const ids = z.object({ ids: z.string().max(400) }).parse(req.query).ids.split(',').filter(Boolean).slice(0, 10);
+    return {
+      enabled: studioSettings().enabled,
+      agents: ids.map((id) => {
+        const b = agentBrief(id);
+        return b ? { id, name: b.name, description: b.description, mode: b.mode, available: !b.archived } : { id, name: id, description: '', mode: 'conversation', available: false };
+      }),
+    };
+  });
+
+  // ---------------------------------------------------------------- Administration
+
+  app.get('/api/admin/studio', async (req) => {
+    requireAdmin(req);
+    migrateStudio();
+    const stats = one<{ agents: number; conversations: number }>(
+      'SELECT (SELECT COUNT(*) FROM agents) AS agents, (SELECT COUNT(*) FROM agent_conversations) AS conversations',
+    );
+    const spend = one<{ n: number | null }>(
+      `SELECT SUM(COALESCE(c.cost_usd, c.input_tokens * mp.input_per_token + c.output_tokens * mp.output_per_token)) AS n
+         FROM llm_calls c LEFT JOIN model_prices mp ON mp.model = c.model WHERE c.purpose = 'agent' AND c.ok = 1 AND c.at >= datetime('now', '-30 days')`,
+    );
+    return { settings: studioSettings(), defaults: STUDIO_DEFAULTS, stats: { ...stats, spend30d: spend?.n ?? 0 } };
+  });
+
+  app.put('/api/admin/studio', async (req) => {
+    const admin = requireAdmin(req);
+    const s = StudioSettingsSchema.parse(req.body);
+    saveStudioSettings(s);
+    audit(admin.id, 'studio.settings', 'studio', 'settings', s);
+    return { ok: true };
+  });
+}

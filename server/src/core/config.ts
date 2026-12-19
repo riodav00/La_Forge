@@ -30,6 +30,8 @@ export interface AppConfig {
     limits?: Partial<import('../workflows/settings.ts').WorkflowSettings['limits']>;
     files?: Partial<import('../workflows/settings.ts').WorkflowSettings['files']>;
   };
+  /** Studio d'agents (ADR-003) : valeurs de départ (studio/settings.ts). */
+  studio?: Partial<import('../studio/settings.ts').StudioSettings>;
 }
 
 export interface LlmProviderConfig {

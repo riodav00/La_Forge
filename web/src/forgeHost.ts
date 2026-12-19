@@ -36,6 +36,35 @@ export interface Capabilities {
   dialogs?: boolean;
   /** Espaces de stockage conservés par la Forge (forge.data, forge.store). */
   stores?: StoreDecl[];
+  /** Agents du Studio (forge.agent) : tâche, ou conversation dessinée par la Forge au-dessus de l'outil. */
+  agents?: string[];
+}
+
+/** Emplacement réservé par l'outil pour une conversation, dans le repère de son iframe. */
+export interface ChatRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+/** Conversation avec un agent ouverte par l'outil : la Forge la dessine, l'outil n'en voit rien. */
+export interface AgentChat {
+  handle: number;
+  agent: string;
+  conversationId: string;
+  title: string | null;
+  rect: ChatRect;
+}
+
+/** Agent déclaré, tel que décrit par le serveur (GET /api/agents/describe). */
+export interface AgentInfo {
+  id: string;
+  name: string;
+  description: string;
+  mode: 'conversation' | 'task';
+  available: boolean;
 }
 
 /** Message ou question de l'outil, en attente de réponse de l'utilisateur. */
@@ -219,6 +248,7 @@ function logTarget(type: string, payload: unknown): string {
   const p = (payload ?? {}) as Record<string, unknown>;
   const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 80) : '');
   if (type === 'call') return s(p.operation);
+  if (type.startsWith('agent.')) return s(p.agent);
   if (type === 'data.putMany' || type === 'data.replaceAll') return `${s(p.store)} / ${Array.isArray(p.records) ? p.records.length : 0} éléments`;
   if (type.startsWith('data.')) return [s(p.store), s(p.id)].filter(Boolean).join(' / ');
   if (type.startsWith('store.')) return [s(p.store), s(p.name)].filter(Boolean).join(' / ');
@@ -249,6 +279,9 @@ export class ForgeHost {
   readonly stores: StoreBackend | null;
   storeInfos: StoreInfo[] = [];
   storesEnabled = true;
+  /** Conversations ouvertes par l'outil (au plus 3), par poignée. */
+  readonly chats = new Map<number, AgentChat>();
+  agentInfos: AgentInfo[] = [];
 
   constructor(
     readonly cfg: HostConfig,
@@ -261,6 +294,83 @@ export class ForgeHost {
     void this.restore();
     void this.describeOperations();
     void this.refreshStores().catch(() => undefined);
+    void this.describeAgents();
+  }
+
+  private async describeAgents() {
+    const ids = this.cfg.capabilities.agents ?? [];
+    if (!ids.length) return;
+    try {
+      this.agentInfos = (await api<{ agents: AgentInfo[] }>(`/api/agents/describe?ids=${encodeURIComponent(ids.join(','))}`)).agents;
+      if (!this.disposed) this.onChange();
+    } catch {
+      // description indisponible : les appels restent contrôlés par le serveur
+    }
+  }
+
+  private agentBase(agent: unknown): string {
+    const id = String(agent ?? '');
+    if (!(this.cfg.capabilities.agents ?? []).includes(id)) throw new HostError(`Agent « ${id} » non déclaré par cet outil.`);
+    const base = this.cfg.toolId ? `/api/tools/${this.cfg.toolId}` : this.cfg.sessionId ? `/api/sessions/${this.cfg.sessionId}` : null;
+    if (!base) throw new HostError('Agent indisponible dans ce contexte.');
+    return `${base}/agents/${encodeURIComponent(id)}`;
+  }
+
+  private versionBody(): Record<string, unknown> {
+    return this.cfg.toolId && this.cfg.version ? { version: this.cfg.version } : {};
+  }
+
+  /** Tâche confiée à un agent : la réponse (texte, données) revient à l'outil. */
+  private async agentRun(payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { agent?: unknown; input?: unknown };
+    const r = await api<{ result: unknown }>(`${this.agentBase(p.agent)}/run`, { body: { input: p.input ?? {}, ...this.versionBody() } });
+    return typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null };
+  }
+
+  private chatRect(v: unknown): ChatRect {
+    const r = (v ?? {}) as Record<string, unknown>;
+    const n = (x: unknown, max: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.max(-max, Math.min(max, Math.round(x))) : 0);
+    return { x: n(r.x, 20000), y: n(r.y, 20000), width: Math.max(0, n(r.width, 4000)), height: Math.max(0, n(r.height, 4000)), visible: r.visible === true };
+  }
+
+  private async chatOpen(payload: unknown): Promise<null> {
+    const p = (payload ?? {}) as { handle?: unknown; agent?: unknown; context?: unknown; rect?: unknown; title?: unknown };
+    const handle = Number(p.handle);
+    if (!Number.isInteger(handle) || handle < 1) throw new HostError('Conversation invalide.');
+    if (this.chats.has(handle)) throw new HostError('Conversation déjà ouverte.');
+    if (this.chats.size >= 3) throw new HostError('Trois conversations au plus à la fois dans un outil.');
+    const c = await api<{ id: string }>(`${this.agentBase(p.agent)}/conversations`, { body: { context: p.context ?? null, ...this.versionBody() } });
+    if (this.disposed) return null;
+    this.chats.set(handle, {
+      handle,
+      agent: String(p.agent),
+      conversationId: c.id,
+      title: typeof p.title === 'string' && p.title.trim() ? p.title.trim().slice(0, 80) : null,
+      rect: this.chatRect(p.rect),
+    });
+    this.onChange();
+    return null;
+  }
+
+  private chatMove(payload: unknown): null {
+    const p = (payload ?? {}) as { handle?: unknown; rect?: unknown };
+    const c = this.chats.get(Number(p.handle));
+    if (!c) return null;
+    c.rect = this.chatRect(p.rect);
+    if (!this.disposed) this.onChange();
+    return null;
+  }
+
+  private chatClose(payload: unknown): null {
+    if (this.chats.delete(Number((payload as { handle?: unknown })?.handle)) && !this.disposed) this.onChange();
+    return null;
+  }
+
+  /** « Envoyer à l'application » : seul ce que l'utilisateur choisit d'envoyer sort de la conversation. */
+  sendResult(handle: number, value: { text: string; data: unknown }) {
+    const frame = this.iframe?.contentWindow;
+    if (!frame || !this.chats.has(handle)) return;
+    frame.postMessage({ forge: 1, event: 'agent.result', handle, value }, '*');
   }
 
   /** Description des espaces pour cet utilisateur (droits, occupation, « à remplir »). */
@@ -420,6 +530,8 @@ export class ForgeHost {
   attach(iframe: HTMLIFrameElement | null) {
     this.iframe = iframe;
     this.disposed = false;
+    // Outil rechargé : ses conversations sont à rouvrir par lui (il ne les voit pas, il ne les retrouverait pas).
+    this.chats.clear();
     window.removeEventListener('message', this.onMessage);
     window.addEventListener('message', this.onMessage);
   }
@@ -428,6 +540,7 @@ export class ForgeHost {
     this.answer(false);
     this.disposed = true;
     this.iframe = null;
+    this.chats.clear();
     window.removeEventListener('message', this.onMessage);
   }
 
@@ -661,6 +774,14 @@ export class ForgeHost {
       case 'store.write':
       case 'store.remove':
         return this.fileOp(type, payload);
+      case 'agent.run':
+        return this.agentRun(payload);
+      case 'agent.chat.open':
+        return this.chatOpen(payload);
+      case 'agent.chat.rect':
+        return this.chatMove(payload);
+      case 'agent.chat.close':
+        return this.chatClose(payload);
       case 'notify':
         return this.ask('notify', payload).then(() => null);
       case 'confirm':

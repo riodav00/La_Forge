@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
 
-type Kind = 'local-folder' | 'settings' | 'connector' | 'print' | 'dialogs' | 'storage';
+type Kind = 'local-folder' | 'settings' | 'connector' | 'print' | 'dialogs' | 'storage' | 'agent';
 interface Platform {
   localFolders: boolean;
   settings: boolean;
@@ -53,6 +53,7 @@ const KIND_LABEL: Record<Kind, string> = {
   print: 'Impression (navigateur)',
   dialogs: 'Messages et questions affichés par la Forge',
   storage: 'Espaces de stockage (données et fichiers)',
+  agent: 'Agents IA du Studio (si le Studio est activé)',
 };
 
 /** Quotas des espaces de stockage : libellé, unité, bornes. */

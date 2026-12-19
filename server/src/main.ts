@@ -12,6 +12,9 @@ import { recoverInterruptedAssistants } from './workflows/assistant.ts';
 import { cleanupToolStorage } from './storage/stores.ts';
 import { purgeToolErrors } from './core/toolErrors.ts';
 import { loadPrompts } from './core/promptTemplates.ts';
+import { migrateStudio } from './studio/store.ts';
+import { recoverInterruptedTurns } from './studio/runtime.ts';
+import { studioSettings } from './studio/settings.ts';
 
 async function main() {
   // Prompts de l'IA (dossier prompts/) : contrôlés dès le démarrage, une erreur arrête le serveur avec le fichier en cause.
@@ -26,6 +29,9 @@ async function main() {
   if (runs) console.log(`  ${runs} exécution(s) de workflow interrompue(s) par l'arrêt du serveur.`);
   const assisted = recoverInterruptedAssistants();
   if (assisted) console.log(`  ${assisted} traitement(s) de l'assistant des workflows interrompu(s) par l'arrêt du serveur.`);
+  migrateStudio();
+  const turns = recoverInterruptedTurns();
+  if (turns) console.log(`  ${turns} réponse(s) d'agent interrompue(s) par l'arrêt du serveur.`);
   purgeRuns();
   purgeToolErrors();
   const storage = cleanupToolStorage();
@@ -44,6 +50,7 @@ async function main() {
   console.log(`  API + interface : http://${cfg.server.host}:${cfg.server.port}`);
   console.log(`  Outils (origine séparée) : ${toolsOriginUrl()}`);
   console.log(`  LLM : ${llm.provider} (${llm.model})${llm.keyConfigured ? '' : '  ⚠ clé API absente du fichier .env'}`);
+  console.log(`  Studio (agents) : ${studioSettings().enabled ? 'ouvert' : 'fermé (Administration › Studio)'}`);
   console.log(`  Modules actifs : ${reg.enabled.map((m) => m.id).join(', ') || 'aucun'}${reg.disabled.length ? ` | inactifs : ${reg.disabled.map((m) => m.id).join(', ')}` : ''}`);
   console.log(`  Comptes de démonstration : admin/admin, alice/alice, bob/bob\n`);
 

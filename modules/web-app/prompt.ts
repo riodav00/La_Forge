@@ -5,11 +5,18 @@ import type { Draft, GenerationContext } from '../../server/src/modules/types.ts
 import { operationPromptDoc } from '../../server/src/core/connectors.ts';
 import { renderPrompt } from '../../server/src/core/promptTemplates.ts';
 
+/** Texte saisi par un concepteur d'agent : une ligne, tronquée, sans balisage (il entre dans la consigne de l'IA). */
+function oneLine(v: string, max: number): string {
+  const t = v.replace(/[\r\n\t]+/g, ' ').replace(/[<>`{}]/g, '').trim();
+  return t.length > max ? t.slice(0, max - 1) + '…' : t;
+}
+
 /** Documentation du SDK des capacités, limitée à ce que le skill et la plateforme permettent. */
 export function capabilitiesDoc(ctx: GenerationContext): string {
   const allowed = ctx.allowedCapabilities ?? [];
   if (!allowed.length) return '';
   const operations = allowed.includes('connector') ? (ctx.allowedOperations ?? []) : [];
+  const agents = allowed.includes('agent') ? (ctx.allowedAgents ?? []) : [];
   // Texte : prompts/app.capacites.yaml (« doc »).
   return renderPrompt('app.capacites', 'doc', {
     dossiers: allowed.includes('local-folder'),
@@ -19,6 +26,8 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
     stockage: allowed.includes('storage'),
     avec_operations: operations.length > 0,
     operations: operations.map((ref) => operationPromptDoc(ref)).join('\n'),
+    agents: agents.length > 0,
+    liste_agents: agents.map((a) => `    - '${a.id}' : ${oneLine(a.name, 80)} (${a.mode === 'task' ? 'tâche : forge.agent(…).run, résultat r.data' : 'conversation : forge.agent(…).chat, ou .run pour un texte r.text'})${a.description ? ' — ' + oneLine(a.description, 200) : ''}${a.output ? ' ; résultat data : ' + JSON.stringify(a.output) : ''}`).join('\n'),
   });
 }
 

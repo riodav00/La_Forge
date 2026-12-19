@@ -245,6 +245,17 @@ rules:
     severity: blocking
     userMessage: "L'outil utilisait un accès qu'il n'avait pas déclaré. Nous allons corriger."
 
+  agent.capture:
+    title: Conversations avec un agent non recopiées
+    description: >-
+      Une application qui intègre un agent ne reçoit que les résultats que l'utilisateur choisit de lui envoyer. Ce
+      contrôle complète ce cloisonnement : il refuse qu'un résultat reçu de l'agent (onResult, run) soit écrit dans un
+      espace commun modifiable par tous, ou que l'application intègre un agent ET un espace commun modifiable par tous
+      sans que la demande le justifie. Contrôle par motifs (pas d'analyse de flux) : défense en profondeur.
+    enabled: true
+    severity: blocking
+    userMessage: "L'outil risquait de conserver les échanges avec l'agent à la vue d'autres personnes. Nous allons corriger."
+
   csp.injected:
     title: Politique de sécurité du contenu présente
     enabled: true

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CheckReport, Light, TablePreview, UserReport } from './api.ts';
-import { ForgeHost, frameSandbox, type HostConfig, type ToolDialog } from './forgeHost.ts';
+import { ForgeHost, frameSandbox, type AgentChat, type HostConfig, type ToolDialog } from './forgeHost.ts';
+import { AgentConversation } from './agentChat.tsx';
 import { ToolSidePanel } from './toolPanel.tsx';
 import { hostEntry, type JournalInput } from './journal.tsx';
 import { parseWatchAction, parseWatchMessage, reportToolError, type ErrorTarget, type ReportedError } from './toolErrors.tsx';
@@ -196,7 +197,7 @@ export function ToolFrame({
   }, [reportKey]);
   const [, setTick] = useState(0);
   const caps = host?.capabilities;
-  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length));
+  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length || caps.agents?.length));
   const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}|${host.sessionId ?? ''}` : '';
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
@@ -228,9 +229,33 @@ export function ToolFrame({
     <div className="cadre-avec-acces">
       <div className="cadre-et-dialogue">
         {iframe}
+        {[...forgeHost.chats.values()].map((c) => (
+          <AgentChatOverlay key={c.handle} chat={c} frame={frame.current} onSend={(v) => forgeHost.sendResult(c.handle, v)} />
+        ))}
         {forgeHost.dialog && <ToolDialogBox dialog={forgeHost.dialog} toolName={title} onAnswer={(v) => forgeHost.answer(v)} />}
       </div>
       <ToolSidePanel host={forgeHost} config={host} onReloadTool={() => setReload((n) => n + 1)} />
+    </div>
+  );
+}
+
+/**
+ * Conversation avec un agent, dessinée par la Forge au-dessus de l'emplacement réservé par l'outil (repère de l'iframe,
+ * rognée à ses bords). Elle n'est pas dans l'iframe : l'outil ne peut ni la lire ni la modifier.
+ */
+function AgentChatOverlay({ chat, frame, onSend }: { chat: AgentChat; frame: HTMLIFrameElement | null; onSend: (v: { text: string; data: unknown }) => void }) {
+  if (!frame) return null;
+  const left0 = frame.offsetLeft + frame.clientLeft;
+  const top0 = frame.offsetTop + frame.clientTop;
+  const x = Math.max(0, chat.rect.x);
+  const y = Math.max(0, chat.rect.y);
+  const width = Math.min(chat.rect.x + chat.rect.width, frame.clientWidth) - x;
+  const height = Math.min(chat.rect.y + chat.rect.height, frame.clientHeight) - y;
+  // Trop petit ou hors de la partie visible de l'outil : masqué, sans perdre la saisie en cours (l'outil défile).
+  const hidden = !chat.rect.visible || width < 220 || height < 160;
+  return (
+    <div className="agent-superpose" hidden={hidden} style={{ left: left0 + x, top: top0 + y, width: Math.max(0, width), height: Math.max(0, height) }}>
+      <AgentConversation conversationId={chat.conversationId} title={chat.title} onSendToApp={onSend} compact />
     </div>
   );
 }

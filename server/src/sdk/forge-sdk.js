@@ -6,7 +6,10 @@
  * Version 4 : espaces de stockage conservés par la Forge (forge.data : enregistrements JSON ; forge.store : fichiers),
  * propres à chaque utilisateur ou communs à tous ceux qui utilisent l'outil. Hors de la Forge : indisponibles.
  * Version 5 : enregistrement groupé (putMany) et remplacement de tout le contenu (replaceAll) d'un espace de données,
- * en une seule demande et d'un seul bloc : si un élément est refusé, rien n'est modifié. */
+ * en une seule demande et d'un seul bloc : si un élément est refusé, rien n'est modifié.
+ * Version 6 : agents du Studio (forge.agent) : tâche (run) et conversation (chat) DESSINÉE PAR LA FORGE au-dessus de
+ * l'emplacement que l'outil réserve : l'outil ne voit ni ne reçoit la conversation, seulement les résultats que
+ * l'utilisateur choisit de lui envoyer. */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -19,6 +22,9 @@
   var slots = Array.isArray(caps.slots) ? caps.slots : [];
   var operations = Array.isArray(caps.connectors) ? caps.connectors : [];
   var stores = Array.isArray(caps.stores) ? caps.stores : [];
+  var agents = Array.isArray(caps.agents) ? caps.agents : [];
+  var chats = new Map();
+  var chatSeq = 0;
   var MAX_RECORD = 4 * 1024 * 1024;
   var MAX_INPUT = 16 * 1024;
   var MAX_SETTINGS = 64 * 1024;
@@ -46,6 +52,19 @@
   window.addEventListener('message', function (e) {
     if (!hosted || e.source !== window.parent) return;
     var m = e.data;
+    if (m && m.forge === 1 && m.event === 'agent.result' && chats.has(m.handle)) {
+      var c = chats.get(m.handle);
+      if (typeof c.onResult === 'function') {
+        try {
+          c.onResult(copy(m.value));
+        } catch (err) {
+          setTimeout(function () {
+            throw err;
+          });
+        }
+      }
+      return;
+    }
     if (!m || m.forge !== 1 || typeof m.re !== 'number' || !pending.has(m.re)) return;
     var p = pending.get(m.re);
     pending.delete(m.re);
@@ -73,7 +92,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 4 }, 4000).then(
+        ? send('hello', { sdk: 6 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -392,8 +411,106 @@
     });
   }
 
+  /** Position de l'emplacement réservé, dans la fenêtre de l'outil (la Forge y dessine la conversation). */
+  function rectOf(el) {
+    var r = el.getBoundingClientRect();
+    var visible = el.isConnected && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+    return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), visible: visible };
+  }
+
+  function placeholder(el, text) {
+    el.textContent = '';
+    var p = document.createElement('div');
+    p.textContent = text;
+    p.style.cssText = 'padding:16px;color:#555;font:14px system-ui,sans-serif;border:1px dashed #bbb;border-radius:8px;height:100%;box-sizing:border-box';
+    el.appendChild(p);
+  }
+
+  /**
+   * Agent du Studio déclaré par l'outil ("agents": ["id"]).
+   * run(paramètres) : tâche ; l'agent rend un résultat JSON (forme fixée par sa fiche).
+   * chat(élément, { context, onResult }) : conversation affichée PAR LA FORGE à l'emplacement de l'élément. L'outil ne
+   * la voit pas ; onResult reçoit ce que l'utilisateur choisit d'envoyer à l'outil ({ text, data }).
+   */
+  function agent(id) {
+    if (agents.indexOf(id) < 0) throw new Error('Agent « ' + id + ' » non déclaré.');
+    return Object.freeze({
+      id: id,
+      run: function (input) {
+        var text;
+        try {
+          text = JSON.stringify(input === undefined ? {} : input);
+        } catch (e) {
+          return fail('Paramètres invalides : un objet simple est attendu.');
+        }
+        if (text.length > MAX_INPUT) return fail('Paramètres trop volumineux.');
+        return ready().then(function (mode) {
+          if (!mode.hosted) return fail('Cet agent répond dans la Forge : ouvrez l\'outil dans la Forge pour l\'utiliser.');
+          return send('agent.run', { agent: id, input: JSON.parse(text) }, 600000);
+        });
+      },
+      chat: function (element, options) {
+        if (!element || typeof element.getBoundingClientRect !== 'function') throw new Error('chat() attend un élément de la page (l\'emplacement de la conversation).');
+        var o = options && typeof options === 'object' ? options : {};
+        var context = null;
+        try {
+          context = o.context === undefined ? null : JSON.parse(JSON.stringify(o.context));
+        } catch (e) {
+          throw new Error('Contexte invalide : un objet simple est attendu.');
+        }
+        var handle = ++chatSeq;
+        var state = { onResult: o.onResult, last: '', closed: false, frame: 0 };
+        chats.set(handle, state);
+        var report = function () {
+          state.frame = 0;
+          if (state.closed) return;
+          var r = rectOf(element);
+          var key = JSON.stringify(r);
+          if (key === state.last) return;
+          state.last = key;
+          send('agent.chat.rect', { handle: handle, rect: r }, 4000).catch(function () {});
+        };
+        var schedule = function () {
+          if (!state.frame) state.frame = requestAnimationFrame(report);
+        };
+        var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+        ready().then(function (mode) {
+          if (state.closed) return;
+          if (!mode.hosted) {
+            placeholder(element, 'La conversation avec l\'agent s\'affiche quand l\'outil est ouvert dans la Forge.');
+            return;
+          }
+          send('agent.chat.open', { handle: handle, agent: id, context: context, rect: rectOf(element), title: typeof o.title === 'string' ? o.title.slice(0, 80) : null }, 60000).then(
+            function () {
+              state.last = JSON.stringify(rectOf(element));
+              if (observer) observer.observe(element);
+              window.addEventListener('scroll', schedule, true);
+              window.addEventListener('resize', schedule);
+              state.timer = setInterval(schedule, 500);
+            },
+            function (e) {
+              placeholder(element, e.message);
+            }
+          );
+        });
+        return Object.freeze({
+          close: function () {
+            if (state.closed) return;
+            state.closed = true;
+            chats.delete(handle);
+            if (observer) observer.disconnect();
+            window.removeEventListener('scroll', schedule, true);
+            window.removeEventListener('resize', schedule);
+            clearInterval(state.timer);
+            send('agent.chat.close', { handle: handle }, 4000).catch(function () {});
+          }
+        });
+      }
+    });
+  }
+
   var forge = Object.freeze({
-    version: 4,
+    version: 6,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);
@@ -429,7 +546,8 @@
     notify: notify,
     confirm: confirm,
     data: data,
-    store: store
+    store: store,
+    agent: agent
   });
 
   Object.defineProperty(window, 'forge', { value: forge, writable: false, configurable: false, enumerable: false });

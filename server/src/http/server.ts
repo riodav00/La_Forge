@@ -23,6 +23,7 @@ import { connectorRoutes } from './connectorRoutes.ts';
 import { oauthRoutes } from './oauthRoutes.ts';
 import { userRoutes } from './userRoutes.ts';
 import { workflowRoutes } from './workflowRoutes.ts';
+import { studioRoutes } from '../studio/routes.ts';
 
 /** Application principale : API + interface (web/dist si construite). */
 export async function buildApp(): Promise<FastifyInstance> {
@@ -52,6 +53,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   connectorRoutes(app);
   oauthRoutes(app);
   workflowRoutes(app);
+  // Studio (ADR-003) : routes toujours déclarées, inactives tant que l'administration ne l'ouvre pas.
+  studioRoutes(app);
 
   const dist = resolve(ROOT, 'web', 'dist');
   if (existsSync(dist)) {

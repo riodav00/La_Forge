@@ -1,7 +1,7 @@
 /** Enchaînement standard des contrôles d'un document HTML autonome. */
 import type { CapabilityKind } from '../core/capabilities.ts';
 import type { CheckEnv, CheckOutcome } from '../modules/types.ts';
-import { capabilityCheck } from './capabilities.ts';
+import { agentCaptureCheck, capabilityCheck } from './capabilities.ts';
 import { cspCheck } from './csp.ts';
 import { dependencyCheck } from './dependencies.ts';
 import { runtimeCheck } from './runtime.ts';
@@ -19,6 +19,7 @@ export async function runHtmlChecks(
   const results = [
     ...staticResults,
     ...capabilityCheck(html, facts, env.rules, allowedCapabilities, allowedOperations),
+    ...agentCaptureCheck(html, facts, env.rules),
     ...dependencyCheck(facts, env.dependencies, env.rules, allowedDependencyNames),
     ...cspCheck(html, env.policy, env.rules),
     ...skillChecks(env.skill, facts),

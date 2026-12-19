@@ -1,0 +1,137 @@
+/**
+ * Fiche d'un agent (ADR-003) : décrite en DONNÉES, jamais en code, vérifiée par la Forge sans IA, versionnée.
+ *
+ * Le modèle raisonne avec ses outils natifs (lecture de documents, interpréteur de code chez le fournisseur) ; la Forge
+ * exécute elle-même les outils qui touchent au SI (connecteurs, espaces de stockage) après avoir revalidé chaque appel.
+ */
+import { z } from 'zod';
+import { findOperation, OPERATION_REF } from '../core/connectors.ts';
+import { connectorAvailability } from '../core/connectors.ts';
+import { toolStores } from '../workflows/toolStores.ts';
+import { canEdit, canView, isUsable } from '../catalog/access.ts';
+import type { User } from '../core/auth.ts';
+import { studioSettings } from './settings.ts';
+
+const ID = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export const AgentToolSchema = z.discriminatedUnion('kind', [
+  /** Opération du catalogue des connecteurs, appelée par la passerelle (droits de l'utilisateur ou compte de la Forge). */
+  z.object({ kind: z.literal('connector'), operation: z.string().regex(OPERATION_REF, 'opération attendue sous la forme "connecteur.operation"') }).strict(),
+  /** Espace de stockage d'une application : lecture, ou lecture et écriture (écritures confirmées par l'utilisateur). */
+  z
+    .object({
+      kind: z.literal('store'),
+      tool: z.string().min(1).max(64),
+      store: z.string().regex(ID),
+      access: z.enum(['read', 'read_write']),
+    })
+    .strict(),
+]);
+export type AgentTool = z.infer<typeof AgentToolSchema>;
+
+export const AgentSpecSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(400).default(''),
+    /** « conversation » : dialogue ; « task » : reçoit des paramètres et rend un résultat JSON (appel par une application). */
+    mode: z.enum(['conversation', 'task']).default('conversation'),
+    /** Consignes du concepteur : une section bornée de la consigne système, jamais à la place de celle de la plateforme. */
+    instructions: z.string().trim().min(1).max(8000),
+    /** Message d'accueil affiché à l'ouverture de la conversation. */
+    welcome: z.string().trim().max(400).optional(),
+    /** Questions proposées en un clic à l'ouverture (au plus 4). */
+    starters: z.array(z.string().trim().min(1).max(120)).max(4).default([]),
+    /** Outils de la Forge (exécutés par la Forge). */
+    tools: z.array(AgentToolSchema).max(12).default([]),
+    /** Outils natifs du modèle (exécutés chez le fournisseur, dans la limite de ce que permet l'administration). */
+    native: z.object({ documents: z.boolean().default(true), codeInterpreter: z.boolean().default(false), webSearch: z.boolean().default(false) }).default({}),
+    /** Mode « task » : forme du résultat (objet JSON, champs simples). */
+    output: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/), z.enum(['string', 'number', 'boolean', 'string[]'])).optional(),
+    /** Modèle imposé (sinon celui de l'utilisateur). */
+    model: z.string().trim().max(120).optional(),
+    limits: z
+      .object({
+        maxToolCallsPerTurn: z.number().int().min(1).max(50).optional(),
+        maxTurnsPerConversation: z.number().int().min(1).max(500).optional(),
+        maxOutputTokens: z.number().int().min(256).max(64_000).optional(),
+      })
+      .default({}),
+    /** Écritures sans confirmation de l'utilisateur : jamais par défaut ; baisse fortement le score de confiance. */
+    confirmWrites: z.boolean().default(true),
+  })
+  .strict();
+export type AgentSpec = z.infer<typeof AgentSpecSchema>;
+
+export interface SpecIssue {
+  level: 'error' | 'warning';
+  message: string;
+}
+
+/** Plafonds effectifs : les plus bas de l'agent et de la plateforme. */
+export function effectiveLimits(spec: AgentSpec) {
+  const p = studioSettings().limits;
+  return {
+    maxToolCallsPerTurn: Math.min(spec.limits.maxToolCallsPerTurn ?? p.maxToolCallsPerTurn, p.maxToolCallsPerTurn),
+    maxTurnsPerConversation: Math.min(spec.limits.maxTurnsPerConversation ?? p.maxTurnsPerConversation, p.maxTurnsPerConversation),
+    maxOutputTokens: Math.min(spec.limits.maxOutputTokens ?? p.maxOutputTokens, p.maxOutputTokens),
+    perUserPerDayUsd: p.perUserPerDayUsd,
+  };
+}
+
+/** Outils natifs effectivement ouverts : ceux de la fiche, si l'administration les permet. */
+export function effectiveNative(spec: AgentSpec) {
+  const p = studioSettings().native;
+  return { documents: spec.native.documents && p.documents, codeInterpreter: spec.native.codeInterpreter && p.codeInterpreter, webSearch: spec.native.webSearch && p.webSearch };
+}
+
+/**
+ * Vérification déterministe d'une fiche, pour son auteur : outils existants et permis, espaces accessibles avec les
+ * droits demandés, combinaisons signalées. Erreurs = l'agent ne répond pas ; avertissements = affichés.
+ */
+export function verifySpec(spec: AgentSpec, owner: User): SpecIssue[] {
+  const issues: SpecIssue[] = [];
+  const err = (message: string) => issues.push({ level: 'error', message });
+  const warn = (message: string) => issues.push({ level: 'warning', message });
+  const seen = new Set<string>();
+  for (const t of spec.tools) {
+    const key = t.kind === 'connector' ? t.operation : `${t.tool}/${t.store}`;
+    if (seen.has(key)) err(`Outil en double : ${key}`);
+    seen.add(key);
+    if (t.kind === 'connector') {
+      const found = findOperation(t.operation);
+      if (!found) {
+        err(`Opération « ${t.operation} » absente du catalogue des connecteurs`);
+        continue;
+      }
+      const avail = connectorAvailability(found.connector);
+      if (!avail.available) warn(`« ${found.connector.name} » indisponible : ${avail.reason ?? 'coupé'}`);
+      // Portée du connecteur (champ « skills » du catalogue) : la valeur « agents » ouvre le connecteur aux agents.
+      if (found.connector.skills && !found.connector.skills.includes('agents')) err(`Le connecteur « ${found.connector.name} » n'est pas ouvert aux agents`);
+    } else {
+      const found = toolStores(t.tool);
+      if (!found || !canView(found.tool, owner)) {
+        err(`Application « ${t.tool} » introuvable`);
+        continue;
+      }
+      if (!isUsable(found.tool)) warn(`L'application « ${found.tool.name} » est indisponible (quarantaine ou retrait)`);
+      const s = found.stores.find((x) => x.id === t.store);
+      if (!s) {
+        err(`L'application « ${found.tool.name} » ne déclare pas l'espace « ${t.store} »`);
+        continue;
+      }
+      if (t.access === 'read_write' && s.scope === 'shared' && s.edit !== 'users' && !canEdit(found.tool, owner))
+        err(`Espace « ${s.label} » : seul le concepteur de « ${found.tool.name} » peut le modifier`);
+    }
+  }
+  if (spec.mode === 'task' && !spec.output) warn('Mode « tâche » sans forme de résultat : la réponse sera rendue en texte.');
+  const asked = spec.native;
+  const allowed = studioSettings().native;
+  if (asked.codeInterpreter && !allowed.codeInterpreter) warn("L'interpréteur de code n'est pas ouvert par l'administration : il ne sera pas proposé au modèle.");
+  if (asked.webSearch && !allowed.webSearch) warn("La recherche web n'est pas ouverte par l'administration : elle ne sera pas proposée au modèle.");
+  if (asked.documents && !allowed.documents) warn("La lecture des documents par le modèle n'est pas ouverte par l'administration.");
+  return issues;
+}
+
+export function parseSpec(raw: unknown): AgentSpec {
+  return AgentSpecSchema.parse(raw);
+}

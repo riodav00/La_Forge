@@ -498,6 +498,18 @@ function AccessSection({ host, config }: { host: ForgeHost; config: HostConfig }
           </div>
         );
       })}
+      {(caps.agents ?? []).map((id) => {
+        const ag = host.agentInfos.find((x) => x.id === id);
+        return (
+          <div className="acces-ligne" key={'agent:' + id}>
+            <span className="badge info">Agent</span>
+            <span className="acces-libelle">{ag ? ag.name : id}</span>
+            <span className={`acces-etat ${ag && !ag.available ? 'prompt' : 'granted'}`}>
+              {ag && !ag.available ? 'indisponible (archivé ou supprimé)' : ag?.mode === 'task' ? 'tâches confiées par l’outil' : 'conversation affichée par la Forge ; l’outil ne la voit pas'}
+            </span>
+          </div>
+        );
+      })}
       {caps.print && (
         <div className="acces-ligne">
           <span className="badge info">Impression</span>
