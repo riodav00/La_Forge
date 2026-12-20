@@ -46,6 +46,8 @@ export interface SolutionRow {
   visibility: 'private' | 'shared';
   triage_id: string | null;
   files: string | null;
+  piloted: number;
+  tests: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -64,6 +66,7 @@ export interface ComponentRow {
   pinned_version: number | null;
   status: ComponentStatus;
   note: string | null;
+  escalation: string | null;
 }
 
 export interface SolutionParam {
@@ -445,7 +448,7 @@ export function removeComponent(id: string, componentId: number, user: User): vo
 // ------------------------------------------------------------------ Vue « Dossier »
 
 /** Coûts d'IA connus : fabrication (conversations des fabriques) et usage (agents sollicités par les exécutions). */
-function costs(s: SolutionRow, list: ComponentRow[]) {
+export function costs(s: SolutionRow, list: ComponentRow[]) {
   const sessions = list.filter((c) => c.kind === 'app' && c.draft_id).map((c) => c.draft_id!);
   const flows = list.filter((c) => c.kind === 'workflow' && c.ref_id).map((c) => c.ref_id!);
   const agents = list.filter((c) => c.kind === 'agent' && c.ref_id).map((c) => c.ref_id!);
@@ -508,6 +511,8 @@ function componentView(c: ComponentRow, list: ComponentRow[], user: User) {
     url,
     draftUrl,
     blockedBy: blockedBy(list, c).map((x) => x.name),
+    /** Ce que l'architecte remonte à l'utilisateur (pilotage) : le composant attend son arbitrage. */
+    escalation: json.parse<{ items: { id: string; question: string; reason: string; why: string }[]; at: string } | null>(c.escalation, null),
   };
 }
 
@@ -532,6 +537,7 @@ export function solutionView(id: string, user: User) {
     sharedWith: mine ? sharedWith(fresh.id) : [],
     costs: mine ? costs(fresh, list) : null,
     results: recentResults(list, user),
+    piloted: Boolean(fresh.piloted),
     dissolvable: mine && fresh.status !== 'dissolved' && shouldDissolve(list),
     files: json.parse<{ name: string }[]>(fresh.files, []).map((f) => f.name),
     acceptedFiles: { app: acceptedFilesFor('app'), workflow: acceptedFilesFor('workflow'), agent: acceptedFilesFor('agent') },

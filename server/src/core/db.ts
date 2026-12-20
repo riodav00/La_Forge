@@ -528,6 +528,8 @@ CREATE TABLE IF NOT EXISTS solutions (
   visibility TEXT NOT NULL DEFAULT 'private', -- private | shared
   triage_id TEXT,
   files TEXT,                               -- JSON : fichiers d'exemple [{ name, path }]
+  piloted INTEGER NOT NULL DEFAULT 0,       -- 1 : l'architecte pilote les fabriques (lot 4)
+  tests TEXT,                               -- JSON : dernier rapport des essais d'assemblage (lot 5)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -544,7 +546,8 @@ CREATE TABLE IF NOT EXISTS solution_components (
   draft_id TEXT,                            -- demande d'outil ou conversation de conception d'agent en cours
   pinned_version INTEGER,                   -- version épinglée dans la solution
   status TEXT NOT NULL DEFAULT 'planned',   -- planned | building | waiting | ready | failed
-  note TEXT
+  note TEXT,
+  escalation TEXT                           -- JSON : ce que l'architecte remonte à l'utilisateur (pilotage suspendu)
 );
 CREATE INDEX IF NOT EXISTS idx_solution_components_ref ON solution_components(kind, ref_id);
 CREATE TABLE IF NOT EXISTS solution_versions (
@@ -697,6 +700,9 @@ function migrate(d: DatabaseSync): void {
   if (!columns('workflow_runs').includes('tool_id')) d.exec('ALTER TABLE workflow_runs ADD COLUMN tool_id TEXT');
   // Appels de l'architecte d'une solution (pilotage, ADR-004 lot 4) : coût de la solution.
   if (!columns('llm_calls').includes('solution_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN solution_id TEXT');
+  if (!columns('solutions').includes('tests')) d.exec('ALTER TABLE solutions ADD COLUMN tests TEXT');
+  if (!columns('solutions').includes('piloted')) d.exec('ALTER TABLE solutions ADD COLUMN piloted INTEGER NOT NULL DEFAULT 0');
+  if (!columns('solution_components').includes('escalation')) d.exec('ALTER TABLE solution_components ADD COLUMN escalation TEXT');
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);

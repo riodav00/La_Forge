@@ -52,6 +52,7 @@ export const PURPOSE_USE: Record<LlmPurpose, ModelUse> = {
   analyze: 'analysis',
   workflow: 'analysis',
   agent_design: 'analysis',
+  architect: 'analysis',
   import_eval: 'analysis',
   import_retro: 'analysis',
   generate: 'build',

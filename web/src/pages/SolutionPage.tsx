@@ -61,7 +61,7 @@ export function SolutionPage() {
     void load();
   }, [load]);
   // Fabrication en cours : relue régulièrement (les fabriques tournent sur le serveur).
-  const active = s?.components.some((c) => c.status === 'building') ?? false;
+  const active = (s?.piloted || s?.components.some((c) => c.status === 'building')) ?? false;
   useEffect(() => {
     if (!active) return;
     const t = setInterval(() => void load(), 4000);
@@ -111,6 +111,7 @@ export function SolutionPage() {
         ))}
       </nav>
 
+      {tab === 'avancement' && <Pilot s={s} busy={busy} act={act} />}
       {tab === 'avancement' && <Progress s={s} busy={busy} act={act} />}
       {tab === 'besoin' && <Need s={s} />}
       {tab === 'architecture' && <Architecture s={s} />}
@@ -134,6 +135,9 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
         </div>
         <span className={`badge ${tone}`}>{label}</span>
       </div>
+      {c.escalation && (
+        <Arbitrage c={c} s={s} busy={busy} act={act} />
+      )}
       <div className="composant-pied">
         {c.pinnedVersion !== null && <span className="aide">Version épinglée : {c.pinnedVersion}{c.newer ? ` · version ${c.currentVersion} disponible` : ''}</span>}
         {!c.available && c.ref && <span className="badge blocking">Indisponible</span>}
@@ -148,6 +152,59 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Pilotage : l'architecte fait avancer les fabriques ; l'utilisateur peut reprendre la main à tout moment. */
+function Pilot({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
+  const [budget, setBudget] = useState(s.costs?.budgetUsd ? String(s.costs.budgetUsd) : '');
+  if (!s.mine || s.status === 'dissolved' || s.components.every((c) => c.status === 'ready')) return null;
+  if (s.piloted)
+    return (
+      <div className="carte bandeau-pilotage">
+        <div>
+          <strong>L'architecte pilote la fabrication.</strong>
+          <div className="aide">
+            Il lance les fabriques dans l'ordre, répond à leurs questions d'après le cahier du besoin et ne vous remonte que ce qui doit être tranché
+            {s.costs?.budgetUsd ? ` (enveloppe : ${formatUsd(s.costs.budgetUsd)}, dépensé : ${formatUsd(s.costs.buildUsd)})` : ''}.
+          </div>
+        </div>
+        <button className="btn secondaire" disabled={busy} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/pilot/stop`, { body: {} }))}>Reprendre la main</button>
+      </div>
+    );
+  const value = budget.trim() ? Number(budget.replace(',', '.')) : null;
+  return (
+    <div className="carte bandeau-pilotage">
+      <div>
+        <strong>Confier la fabrication à l'architecte</strong>
+        <div className="aide">Vous n'arbitrez que les écarts au besoin, les hypothèses nouvelles, les droits, les données sensibles et les dépassements d'enveloppe.</div>
+      </div>
+      <label className="aide">
+        Enveloppe ($)
+        <input type="number" min="0.1" step="0.5" value={budget} placeholder="sans limite" onChange={(e) => setBudget(e.target.value)} style={{ width: 90, marginLeft: 6 }} />
+      </label>
+      <button className="btn" disabled={busy || (value !== null && !(value > 0))} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/pilot`, { body: { budgetUsd: value } }))}>Lancer</button>
+    </div>
+  );
+}
+
+function Arbitrage({ c, s, busy, act }: { c: SolutionComponent; s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
+  const [answer, setAnswer] = useState('');
+  return (
+    <div className="arbitrage">
+      <div className="etiquette">À trancher</div>
+      <ul>
+        {c.escalation!.items.map((i) => (
+          <li key={i.id}>{i.why}</li>
+        ))}
+      </ul>
+      {s.mine && (
+        <div className="actions" style={{ marginTop: 6 }}>
+          <input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Votre décision" aria-label="Votre décision" style={{ flex: 1 }} />
+          <button className="btn petit" disabled={busy || answer.trim().length < 2} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/components/${c.id}/arbitrate`, { body: { answer } }))}>Trancher</button>
+        </div>
+      )}
     </div>
   );
 }

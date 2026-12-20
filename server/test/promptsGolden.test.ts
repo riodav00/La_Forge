@@ -36,6 +36,7 @@ import type { SecurityReport } from '../src/pipeline/importReport.ts';
 import { buildFragmentRequest, type Fragment } from '../src/pipeline/importRepair.ts';
 import { profileFile } from '../src/pipeline/profile.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildDataBlock, buildReviewRequest, type FileContent } from '../src/pipeline/prompts.ts';
+import { architectRequest } from '../src/solutions/pilot.ts';
 import { buildTriageRequest, emptyBrief, type Candidate, type CreationCard } from '../src/pipeline/triage.ts';
 import { analysisPrompt, buildPrompt, buildRequest as buildWorkflowRequest, workflowContext, type WorkflowSkill } from '../src/workflows/assistant.ts';
 import type { Plan } from '../src/workflows/plan.ts';
@@ -205,6 +206,27 @@ describe('fiche technico-fonctionnelle', () => {
       ).replace(/x{200,}/, (m) => `x×${m.length}`),
     ].join('\n-----\n');
     await expect(text).toMatchFileSnapshot(golden('app-fiche'));
+  });
+});
+
+const emptyBriefEntries = () => Object.entries(emptyBrief());
+
+describe("architecte d'une solution", () => {
+  it('cahier complet, questions avec et sans choix', async () => {
+    const brief = Object.fromEntries(emptyBriefEntries().map(([k], i) => [k, { state: i % 2 ? 'hypothese' : 'clair', text: i === 3 ? '' : `Texte de ${k}` }]));
+    const req = architectRequest(
+      {
+        description: 'Saisie et regroupement des demandes',
+        brief: JSON.stringify(brief),
+        architecture: JSON.stringify({ scenario: 'Une application et un workflow', summary: 'Une application pour saisir, un workflow pour regrouper.', exchanges: "L'application lance le workflow." }),
+      },
+      { kind: 'workflow', name: 'Regroupement', role: 'Regroupe les demandes chaque nuit' },
+      [
+        { id: 'q1', question: 'Quel format de sortie ?', choices: ['Excel', 'CSV'] },
+        { id: 'q2', question: 'Qui reçoit le fichier ?', choices: [] },
+      ],
+    );
+    await expect(flat(req)).toMatchFileSnapshot(golden('conception-architecte'));
   });
 });
 

@@ -141,6 +141,8 @@ export class MockProvider implements LlmProvider {
         }
         case 'agent_design':
           return mockAgentDesign(req.system, req.messages[0].content);
+        case 'architect':
+          return mockArchitect(req.messages[0].content);
         case 'agent_doc':
           return mockAgentDoc(all);
         case 'agent_spec':
@@ -725,4 +727,19 @@ function mockAgentDesignAnswer(system: string, user: string, message: string): s
       ]
     : [];
   return JSON.stringify({ status: 'proposal', summary: current ? 'Consigne ajoutée.' : 'Voici un agent qui répond à votre besoin.', changes: current ? ['Consigne ajoutée'] : [], spec, cases });
+}
+
+/**
+ * Architecte d'une solution simulé : chaque question « - [id] question (choix : a | b) » reçoit le premier choix, ou une
+ * réponse tirée du cahier ; une question qui contient « [[mock:arbitrage]] » est remontée à l'utilisateur.
+ */
+function mockArchitect(content: string): string {
+  const answers: { id: string; answer: string }[] = [];
+  const escalate: { id: string; reason: string; why: string }[] = [];
+  for (const m of content.matchAll(/^- \[([^\]]+)\] (.*?)(?: \(choix : (.*)\))?$/gm)) {
+    const [, id, question, choices] = m;
+    if (question.includes('[[mock:arbitrage]]') || (content.includes('[[mock:arbitrage]]') && !escalate.length)) escalate.push({ id, reason: 'hypothese', why: `Le cahier ne dit pas : ${question.replace('[[mock:arbitrage]]', '').trim()}` });
+    else answers.push({ id, answer: choices ? choices.split(' | ')[0] : 'Comme décrit dans le cahier du besoin.' });
+  }
+  return JSON.stringify({ answers, escalate });
 }

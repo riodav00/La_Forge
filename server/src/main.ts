@@ -10,6 +10,7 @@ import { closeBrowser } from './checks/runtime.ts';
 import { purgeRuns, recoverInterruptedRuns, stopAllRuns } from './workflows/runs.ts';
 import { recoverInterruptedAssistants } from './workflows/assistant.ts';
 import { recoverAgentAssistants } from './studio/assistant.ts';
+import { recoverPilots } from './solutions/pilot.ts';
 import { cleanupToolStorage } from './storage/stores.ts';
 import { purgeToolErrors } from './core/toolErrors.ts';
 import { loadPrompts } from './core/promptTemplates.ts';
@@ -37,6 +38,8 @@ async function main() {
   migrateStudio();
   const designs = recoverAgentAssistants();
   if (designs) console.log(`  ${designs} traitement(s) de l'assistant des agents interrompu(s) par l'arrêt du serveur.`);
+  const pilots = recoverPilots();
+  if (pilots) console.log(`  ${pilots} solution(s) pilotée(s) par leur architecte : pilotage repris.`);
   const turns = recoverInterruptedTurns();
   if (turns) console.log(`  ${turns} réponse(s) d'agent interrompue(s) par l'arrêt du serveur.`);
   purgeRuns();

@@ -2,10 +2,41 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../http/common.ts';
+import { arbitrate, pilotAlerts, pilotOf, startPilot, stopPilot } from './pilot.ts';
 import { buildComponent, dissolve, listSolutions, removeComponent, renameSolution, saveParams, shareSolution, snapshot, solutionView } from './solutions.ts';
 
 export function solutionRoutes(app: FastifyInstance) {
   app.get('/api/solutions', async (req) => listSolutions(requireUser(req)));
+
+  app.get('/api/solutions/alerts', async (req) => ({ alerts: pilotAlerts(requireUser(req)) }));
+
+  app.get('/api/solutions/pilot-of', async (req) => {
+    const q = z.object({ kind: z.enum(['app', 'workflow', 'agent']), id: z.string().max(80) }).parse(req.query);
+    return { pilot: pilotOf(q.kind, q.id, requireUser(req)) };
+  });
+
+  app.post('/api/solutions/:id/pilot', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    const body = z.object({ budgetUsd: z.number().positive().max(10000).nullable().default(null) }).parse(req.body ?? {});
+    startPilot(id, user, body.budgetUsd);
+    return solutionView(id, user);
+  });
+
+  app.post('/api/solutions/:id/pilot/stop', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    stopPilot(id, user);
+    return solutionView(id, user);
+  });
+
+  app.post('/api/solutions/:id/components/:cid/arbitrate', async (req) => {
+    const user = requireUser(req);
+    const { id, cid } = req.params as { id: string; cid: string };
+    const body = z.object({ answer: z.string().max(2000) }).parse(req.body ?? {});
+    arbitrate(id, Number(cid), user, body.answer);
+    return solutionView(id, user);
+  });
 
   app.get('/api/solutions/:id', async (req) => solutionView((req.params as { id: string }).id, requireUser(req)));
 

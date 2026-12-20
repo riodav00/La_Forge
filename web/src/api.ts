@@ -420,6 +420,7 @@ export interface SolutionComponent {
   url: string | null;
   draftUrl: string | null;
   blockedBy: string[];
+  escalation: { items: { id: string; question: string; reason: string; why: string }[]; at: string } | null;
 }
 
 export interface SolutionSummary {
@@ -457,6 +458,7 @@ export interface Solution {
   sharedWith: string[];
   costs: { buildUsd: number; calls: number; budgetUsd: number | null } | null;
   results: { runId: number; workflowId: string; name: string; status: string; outputs: { label: string; value: unknown }[]; at: string }[];
+  piloted: boolean;
   dissolvable: boolean;
   files: string[];
   createdAt: string;

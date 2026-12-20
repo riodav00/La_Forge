@@ -1,0 +1,99 @@
+/**
+ * Pilotage d'une solution par son architecte (ADR-004, lot 4) : fabriques lancées dans l'ordre, conversations avancées
+ * à la place de l'utilisateur, remontées à arbitrer, enveloppe, reprise en main.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { seedUsers } from '../src/core/auth.ts';
+import { getDb, one, run } from '../src/core/db.ts';
+import { buildApp } from '../src/http/server.ts';
+import { loadModules } from '../src/modules/registry.ts';
+import { pendingTriage } from '../src/pipeline/triage.ts';
+import { pendingPilot } from '../src/solutions/pilot.ts';
+import { migrateStudio } from '../src/studio/store.ts';
+
+async function session(username: string) {
+  const app = await buildApp();
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: username } });
+  const cookies = { forge_sid: login.cookies.find((c) => c.name === 'forge_sid')!.value };
+  return (method: 'GET' | 'PUT' | 'POST' | 'DELETE', url: string, payload?: unknown) => {
+    if (url === '/api/triage' && method === 'POST') {
+      const b = 'xBOUNDARYx';
+      const body = `--${b}\r\nContent-Disposition: form-data; name="message"\r\n\r\n${(payload as { message: string }).message}\r\n--${b}--\r\n`;
+      return app.inject({ method, url, cookies, payload: Buffer.from(body), headers: { 'content-type': `multipart/form-data; boundary=${b}` } });
+    }
+    return app.inject({ method, url, cookies, ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}) });
+  };
+}
+
+async function newSolution(as: Awaited<ReturnType<typeof session>>, message: string): Promise<string> {
+  let t = (await as('POST', '/api/triage', { message })).json();
+  await pendingTriage(t.id);
+  t = (await as('GET', `/api/triage/${t.id}`)).json();
+  const s = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
+  return (await as('POST', `/api/triage/${t.id}/create`, { scenarioId: s.id })).json().id;
+}
+
+beforeAll(async () => {
+  getDb();
+  seedUsers();
+  await loadModules();
+  migrateStudio();
+});
+afterAll(() => undefined);
+
+describe("Pilotage par l'architecte", () => {
+  it('fabrique la solution de bout en bout, sans solliciter l’utilisateur', async () => {
+    const as = await session('alice');
+    const id = await newSolution(as, 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les regroupe dans un fichier');
+    let v = (await as('POST', `/api/solutions/${id}/pilot`, { budgetUsd: 5 })).json();
+    expect(v.piloted).toBe(true);
+    await pendingPilot(id);
+    v = (await as('GET', `/api/solutions/${id}`)).json();
+    const log = v.events.map((e: { text: string }) => e.text).reverse();
+    expect(v.components.map((c: { status: string; escalation: unknown }) => [c.status, c.escalation]), log.join('\n')).toEqual([
+      ['ready', null],
+      ['ready', null],
+    ]);
+    expect(v.piloted).toBe(false);
+    expect(v.status).toBe('testing');
+    expect(log.some((t: string) => t.startsWith("L'architecte a publié « Application de saisie »"))).toBe(true);
+  });
+
+  it("remonte ce que le cahier ne tranche pas ; l'arbitrage relance le pilotage", async () => {
+    const as = await session('alice');
+    const id = await newSolution(as, 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les range dans un fichier [[mock:arbitrage]]');
+    await as('POST', `/api/solutions/${id}/pilot`, { budgetUsd: null });
+    await pendingPilot(id);
+    let v = (await as('GET', `/api/solutions/${id}`)).json();
+    const blocked = v.components.find((c: { escalation: unknown }) => c.escalation);
+    expect(blocked, v.events.map((e: { text: string }) => e.text).join('\n')).toBeTruthy();
+    expect(blocked.status).toBe('waiting');
+    expect((await as('GET', '/api/solutions/alerts')).json().alerts).toEqual(expect.arrayContaining([expect.objectContaining({ solutionId: id, component: blocked.name })]));
+    // Pilote de la conversation de fabrique : bandeau.
+    const kind = blocked.kind === 'app' ? 'app' : blocked.kind;
+    const draft = one<{ draft_id: string }>('SELECT draft_id FROM solution_components WHERE id = ?', [blocked.id])!.draft_id;
+    expect((await as('GET', `/api/solutions/pilot-of?kind=${kind}&id=${draft}`)).json().pilot).toMatchObject({ solutionId: id, piloted: true });
+    // Bob ne voit pas le bandeau.
+    expect((await (await session('bob'))('GET', `/api/solutions/pilot-of?kind=${kind}&id=${draft}`)).json().pilot).toBeNull();
+
+    v = (await as('POST', `/api/solutions/${id}/components/${blocked.id}/arbitrate`, { answer: 'Un fichier par service.' })).json();
+    expect(v.components.find((c: { id: number }) => c.id === blocked.id).escalation).toBeNull();
+    expect(v.events[0].text).toContain('Vous avez tranché');
+    await pendingPilot(id);
+    // Reprendre la main.
+    v = (await as('POST', `/api/solutions/${id}/pilot/stop`, {})).json();
+    expect(v.piloted).toBe(false);
+  });
+
+  it("s'arrête à l'enveloppe", async () => {
+    const as = await session('alice');
+    const id = await newSolution(as, 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les regroupe dans un fichier');
+    run("INSERT INTO llm_calls (user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, input_tokens, output_tokens, cost_usd, solution_id) VALUES (1, 'architect', 'mock', 'mock', 1, 1, 1, 1, 1, 1, 0.5, ?)", [id]);
+    await as('POST', `/api/solutions/${id}/pilot`, { budgetUsd: 0.4 });
+    await pendingPilot(id);
+    const v = (await as('GET', `/api/solutions/${id}`)).json();
+    expect(v.piloted).toBe(false);
+    expect(v.events[0].text).toContain('Enveloppe atteinte');
+    expect(v.components.every((c: { status: string }) => c.status === 'planned')).toBe(true);
+  });
+});

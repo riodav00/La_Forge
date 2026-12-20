@@ -139,3 +139,44 @@ Limites actuelles :
 - l'épinglage s'applique aux workflows lancés par une application ;
 - un agent sollicité par une application utilise sa version courante (la montée de version le signale) ;
 - les espaces de stockage restent ceux des applications ; les résultats d'exécution servent d'espace de la solution.
+
+## Pilotage par l'architecte (lot 4)
+
+Dans l'onglet « Avancement », « Confier la fabrication à l'architecte » lance le pilotage. On peut fixer une enveloppe
+en dollars pour la fabrication. Code : `server/src/solutions/pilot.ts`. Prompt : `prompts/conception.architecte.yaml`
+(usage « Analyse des demandes »).
+
+L'architecte fait avancer chaque fabrique à la place de l'utilisateur :
+
+- il lance les composants dans l'ordre de fabrication ;
+- il valide la reformulation d'une demande d'outil et le scénario d'un workflow ;
+- il valide la fiche d'un agent ;
+- il répond aux questions des fabriques d'après le cahier du besoin et le contrat de la solution (rôle de chaque
+  composant, échanges) ;
+- il publie en privé les applications prêtes : on partage la solution entière.
+
+Il **remonte** à l'utilisateur au lieu de répondre dans les cas suivants :
+
+- un écart au contrat ;
+- une hypothèse nouvelle que le cahier ne tranche pas ;
+- une question de droits ou de données sensibles ;
+- une fabrique qui attend une décision qu'il ne prend pas : outil proche existant, plan non conforme, refus ;
+- une fabrication qui n'aboutit pas.
+
+Une question sans réponse de l'architecte est remontée : rien n'est supposé en silence. Le composant concerné attend
+alors l'arbitrage, signalé sur le dossier et par un avis. Les autres composants continuent. La décision de l'utilisateur
+(« Trancher ») est transmise à la fabrique comme une réponse, puis le pilotage reprend.
+
+- **Enveloppe.** Le coût de fabrication de la solution compte :
+  - les conversations de ses fabriques ;
+  - les appels de l'architecte (`llm_calls.solution_id`).
+
+  À l'enveloppe, l'architecte s'arrête et le signale. Si l'on tranche en donnant un montant, l'enveloppe est relevée.
+- **Reprendre la main.** Le bouton figure sur le dossier et sur le bandeau des conversations pilotées (demande d'outil,
+  workflow, conception d'agent). Le pilotage s'arrête et chaque conversation se poursuit avec l'utilisateur.
+- **Fin.** Quand tous les composants sont prêts, la solution passe « en essai » et les essais d'assemblage se lancent
+  (lot 5).
+- **Redémarrage.** Au démarrage du serveur, le pilotage des solutions pilotées reprend.
+
+Limite : en mode piloté, les conversations ne sont pas verrouillées. L'utilisateur peut y écrire, ce qui revient à
+reprendre la main sur ce composant.

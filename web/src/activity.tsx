@@ -190,6 +190,33 @@ interface AppRunAlert {
   at: string;
 }
 
+/** Arbitrage demandé par l'architecte d'une solution (GET /api/solutions/alerts). */
+interface PilotAlert {
+  key: string;
+  solutionId: string;
+  name: string;
+  component: string;
+  why: string;
+}
+const PILOT_SEEN = 'forge:avis-architecte';
+
+/** Arbitrages pas encore annoncés (même règle que les fins de traitements). */
+function unseenPilot(alerts: PilotAlert[]): PilotAlert[] {
+  let seen: string[] | null = null;
+  try {
+    seen = JSON.parse(localStorage.getItem(PILOT_SEEN) ?? 'null');
+  } catch {
+    seen = null;
+  }
+  const fresh = seen ? alerts.filter((a) => !seen!.includes(a.key)) : [];
+  try {
+    localStorage.setItem(PILOT_SEEN, JSON.stringify(alerts.map((a) => a.key)));
+  } catch {
+    // stockage du navigateur indisponible : l'avis pourra revenir
+  }
+  return fresh;
+}
+
 /** Fins de traitements pas encore annoncées ; au premier passage dans ce navigateur, les existantes sont seulement mémorisées. */
 function unseenAppRuns(alerts: AppRunAlert[]): AppRunAlert[] {
   let seen: number[] | null = null;
@@ -255,12 +282,14 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
     let flowList: FlowActivity[];
     let alerts: ScheduleAlert[];
     let appRuns: AppRunAlert[];
+    let pilot: PilotAlert[];
     try {
-      [list, flowList, alerts, appRuns] = await Promise.all([
+      [list, flowList, alerts, appRuns, pilot] = await Promise.all([
         api<DraftSummary[]>('/api/sessions'),
         api<FlowActivity[]>('/api/workflows/assistant/activity').catch(() => []),
         api<{ alerts: ScheduleAlert[] }>('/api/workflows/schedule-alerts').then((r) => r.alerts, () => []),
         api<{ alerts: AppRunAlert[] }>('/api/workflows/app-alerts').then((r) => r.alerts, () => []),
+        api<{ alerts: PilotAlert[] }>('/api/solutions/alerts').then((r) => r.alerts, () => []),
       ]);
     } catch {
       return;
@@ -319,6 +348,13 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
       };
       if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-app-run-${a.runId}`, where.current.open);
       setToasts((t) => [...t.filter((x) => x.key !== `app-run-${a.runId}`), { key: `app-run-${a.runId}`, ...toast }]);
+    }
+    for (const a of unseenPilot(pilot)) {
+      const href = `/solutions/${a.solutionId}`;
+      if (where.current.pathname === href && !document.hidden) continue;
+      const toast = { title: a.name, text: `L'architecte vous demande de trancher pour « ${a.component} » : ${a.why}`, href, link: 'Ouvrir la solution', tone: 'warning' };
+      if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-pilot-${a.key}`, where.current.open);
+      setToasts((t) => [...t.filter((x) => x.key !== `pilot-${a.key}`), { key: `pilot-${a.key}`, ...toast }]);
     }
     setDrafts(list);
     setFlows(flowList);

@@ -3,7 +3,7 @@
 /** connector : assistant de création des connecteurs (console de la DSI) ; workflow : analyse d'une demande de workflow (scénario) ; workflow_build : construction du plan ;
  * repair_fragment : correction ciblée d'un outil importé, fonction par fonction (jamais le fichier entier) ;
  * import_retro / import_eval : rétro-ingénierie puis évaluation d'un outil importé. */
-export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'repair_fragment' | 'import_retro' | 'import_eval' | 'review' | 'answer' | 'connector' | 'workflow' | 'workflow_build' | 'doc' | 'triage' | 'spec' | 'agent_design' | 'agent_doc' | 'agent_spec' | 'agent_check';
+export type LlmPurpose = 'analyze' | 'generate' | 'repair' | 'repair_fragment' | 'import_retro' | 'import_eval' | 'review' | 'answer' | 'connector' | 'workflow' | 'workflow_build' | 'doc' | 'triage' | 'spec' | 'agent_design' | 'agent_doc' | 'agent_spec' | 'agent_check' | 'architect';
 
 export interface LlmMessage {
   role: 'user' | 'assistant';
