@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, type UsageSettings } from '../../api.ts';
-import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
+import { ErrorMsg, formatDate, formatTokens, formatUsd, Spinner } from '../../components.tsx';
 
 interface Settings {
   endpoint: string | null;
@@ -118,6 +118,7 @@ export function LlmTab() {
         {models.length > 0 && <p className="aide">Modèles disponibles avec votre clé : {models.join(', ')}</p>}
       </form>
       {s.endpoint && <RoutingCard />}
+      <ModelUsageCard />
       <EmbeddingsCard proxy={Boolean(s.endpoint)} models={models} />
       <UsageSettingsCard />
       <div className="message info">
@@ -617,5 +618,102 @@ function RoutingCard() {
         </>
       )}
     </form>
+  );
+}
+
+interface ModelUsageRow {
+  use: string;
+  model: string;
+  calls: number;
+  failures: number;
+  avgMs: number | null;
+  p90Ms: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  configured: boolean;
+}
+
+const seconds = (ms: number | null) => (ms === null ? '–' : ms < 10_000 ? `${(ms / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} s` : `${Math.round(ms / 1000)} s`);
+
+/** Coûts et performances par usage et par modèle : de quoi juger les modèles cochés et leur ordre. */
+function ModelUsageCard() {
+  const [days, setDays] = useState(30);
+  const [data, setData] = useState<{ rows: ModelUsageRow[]; labels: Record<string, string> } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setData(null);
+    api<{ rows: ModelUsageRow[]; labels: Record<string, string> }>(`/api/admin/llm/model-usage?days=${days}`).then(setData, (e: Error) => setError(e.message));
+  }, [days]);
+  const uses = data ? [...new Set(data.rows.map((r) => r.use))] : [];
+  return (
+    <div className="carte">
+      <h3 style={{ marginTop: 0 }}>Usages par modèle</h3>
+      <p className="aide">
+        Appels à l’IA de toute la plateforme, regroupés par usage puis par modèle : nombre, échecs, durée (moyenne et 9 appels sur 10 en
+        dessous), tokens et coût. Le coût par appel aide à choisir l’ordre des modèles ; « coché » indique le réglage actuel.
+      </p>
+      <label className="champ" style={{ maxWidth: 240 }}>
+        Période
+        <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+          <option value={7}>7 derniers jours</option>
+          <option value={30}>30 derniers jours</option>
+          <option value={90}>90 derniers jours</option>
+          <option value={0}>Depuis le début</option>
+        </select>
+      </label>
+      <ErrorMsg error={error} />
+      {!data && !error && <Spinner text="Calcul…" />}
+      {data && !data.rows.length && <p className="aide">Aucun appel sur la période.</p>}
+      {data && data.rows.length > 0 && (
+        <div className="tableau" style={{ maxHeight: 'none' }}>
+          <table className="tableau-usages">
+            <thead>
+              <tr>
+                <th>Modèle</th>
+                <th>Appels</th>
+                <th>Échecs</th>
+                <th>Durée moy.</th>
+                <th>9 sur 10 sous</th>
+                <th>Tokens (entrée / sortie)</th>
+                <th>Coût</th>
+                <th>Coût par appel</th>
+              </tr>
+            </thead>
+            <tbody>
+              {uses.map((u) => {
+                const rows = data.rows.filter((r) => r.use === u);
+                return [
+                  <tr key={u} className="groupe">
+                    <td colSpan={8}>{data.labels[u] ?? u}</td>
+                  </tr>,
+                  ...rows.map((r) => {
+                    const ok = r.calls - r.failures;
+                    const rate = r.calls ? r.failures / r.calls : 0;
+                    return (
+                      <tr key={`${u}-${r.model}`}>
+                        <td>
+                          <code>{r.model}</code>
+                          {r.configured && <span className="badge ok">coché</span>}
+                        </td>
+                        <td>{r.calls.toLocaleString('fr-FR')}</td>
+                        <td className={rate >= 0.1 ? 'alerte' : ''}>{r.failures ? `${r.failures} (${Math.round(rate * 100)} %)` : '0'}</td>
+                        <td>{seconds(r.avgMs)}</td>
+                        <td>{seconds(r.p90Ms)}</td>
+                        <td>
+                          {formatTokens(r.inputTokens)} / {formatTokens(r.outputTokens)}
+                        </td>
+                        <td>{formatUsd(r.costUsd)}</td>
+                        <td>{r.costUsd === null || !ok ? '–' : formatUsd(r.costUsd / ok)}</td>
+                      </tr>
+                    );
+                  }),
+                ];
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }

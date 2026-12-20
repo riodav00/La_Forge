@@ -22,6 +22,8 @@
  */
 import { all, json, one, run } from '../core/db.ts';
 import { getUserKey, keyBudget, liteLlmEnabled, type KeyBudget } from '../llm/litellm.ts';
+import { getRouting, PURPOSE_USE, USE_LABEL, type ModelUse } from '../llm/routing.ts';
+import type { LlmPurpose } from '../llm/types.ts';
 
 // ------------------------------------------------------------------ Réglages
 
@@ -560,6 +562,80 @@ export function platformUsage() {
     saved: sum([...measured.map((u) => u.saved!), ...flowMeasured.map((u) => u.saved!)]),
     workflowRuns: flows.reduce((n, u) => n + u.runs, 0),
   };
+}
+
+// ------------------------------------------------------------------ Modèles par usage (administration)
+
+/** Usage d'un appel : celui du routage, « agents » pour les agents, « embeddings » pour la recherche d'outils similaires. */
+export type CallUse = ModelUse | 'embeddings';
+export const CALL_USE_LABEL: Record<CallUse, string> = { ...USE_LABEL, agents: 'Agents (conversations et workflows)', embeddings: 'Recherche des outils et agents similaires' };
+
+function callUse(purpose: string): CallUse {
+  if (purpose.startsWith('embedding:')) return 'embeddings';
+  if (purpose === 'agent') return 'agents';
+  return PURPOSE_USE[purpose as LlmPurpose] ?? 'light';
+}
+
+export interface ModelUsageRow {
+  use: CallUse;
+  model: string;
+  calls: number;
+  failures: number;
+  /** Durée moyenne et 90e centile des appels réussis (ms). */
+  avgMs: number | null;
+  p90Ms: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  /** Coût total des appels réussis (null si aucun prix connu). */
+  costUsd: number | null;
+  /** Le modèle est coché pour cet usage dans « Modèles et usages ». */
+  configured: boolean;
+}
+
+/**
+ * Coûts et performances des appels à l'IA par usage et par modèle, sur les derniers jours (0 : depuis le début) :
+ * de quoi juger les modèles cochés dans « Modèles et usages » et leur ordre.
+ */
+export function modelUsage(days: number) {
+  const since = days > 0 ? `AND c.at >= datetime('now', '-${Math.floor(days)} days')` : '';
+  const rows = all<{ purpose: string; model: string; ok: number; duration_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null }>(
+    `SELECT c.purpose, c.model, c.ok, c.duration_ms, c.input_tokens, c.output_tokens, ${COST} AS cost FROM llm_calls c ${PRICES} WHERE 1 = 1 ${since}`,
+  );
+  const routing = getRouting();
+  const groups = new Map<string, { use: CallUse; model: string; calls: number; failures: number; durations: number[]; input: number; output: number; cost: number | null }>();
+  for (const r of rows) {
+    const use = callUse(r.purpose);
+    const key = `${use}\u0000${r.model}`;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { use, model: r.model, calls: 0, failures: 0, durations: [], input: 0, output: 0, cost: null }));
+    g.calls++;
+    if (!r.ok) {
+      g.failures++;
+      continue;
+    }
+    if (r.duration_ms !== null) g.durations.push(r.duration_ms);
+    g.input += r.input_tokens ?? 0;
+    g.output += r.output_tokens ?? 0;
+    g.cost = addCost(g.cost, r.cost);
+  }
+  const order: CallUse[] = ['light', 'analysis', 'build', 'review', 'agents', 'agents_code', 'embeddings'];
+  const result: ModelUsageRow[] = [...groups.values()].map((g) => {
+    const d = g.durations.sort((a, b) => a - b);
+    return {
+      use: g.use,
+      model: g.model,
+      calls: g.calls,
+      failures: g.failures,
+      avgMs: d.length ? Math.round(d.reduce((n, x) => n + x, 0) / d.length) : null,
+      p90Ms: d.length ? d[Math.min(d.length - 1, Math.ceil(d.length * 0.9) - 1)] : null,
+      inputTokens: g.input,
+      outputTokens: g.output,
+      costUsd: g.cost,
+      configured: g.use !== 'embeddings' && routing.models.some((m) => m.model === g.model && (m.uses as string[]).includes(g.use === 'agents_code' ? 'agents' : g.use)),
+    };
+  });
+  result.sort((a, b) => order.indexOf(a.use) - order.indexOf(b.use) || b.calls - a.calls || a.model.localeCompare(b.model));
+  return { days, rows: result, labels: CALL_USE_LABEL };
 }
 
 // ------------------------------------------------------------------ Podiums (tableau de bord)

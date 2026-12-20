@@ -7,7 +7,7 @@ import { callLlm, providerForUser } from '../src/llm/gateway.ts';
 import { llmUserMessage } from '../src/llm/explain.ts';
 import { LlmBudgetError } from '../src/llm/types.ts';
 import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey } from '../src/llm/litellm.ts';
-import { leaderboards, saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
+import { leaderboards, modelUsage, saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
 
 let alice: number;
 let bob: number;
@@ -320,5 +320,30 @@ describe('Podiums du tableau de bord', () => {
     const head = await userBudget(maker);
     expect(head.avoided.tokens).toBe(5 * perUse.tokens);
     expect((await userDashboard(maker)).podiums.makers.me.rank).toBe(forMaker.makers.me.rank);
+  });
+});
+
+describe('Usages par modèle (administration)', () => {
+  it('regroupe par usage et par modèle : appels, échecs, durées, coût, modèle coché', () => {
+    run("DELETE FROM llm_calls WHERE model LIKE 'mu-%'");
+    const add = (purpose: string, model: string, ok: number, ms: number, cost: number | null, at = "datetime('now')") =>
+      run(`INSERT INTO llm_calls (purpose, provider, model, ok, duration_ms, input_tokens, output_tokens, cost_usd, at) VALUES (?, 'litellm', ?, ?, ?, 100, 50, ?, ${at})`, [purpose, model, ok, ms, cost]);
+    add('generate', 'mu-a', 1, 1000, 0.01);
+    add('repair', 'mu-a', 1, 3000, 0.03);
+    add('generate', 'mu-a', 0, 9000, null);
+    add('triage', 'mu-b', 1, 500, null);
+    add('agent', 'mu-b', 1, 2000, 0.002);
+    add('embedding:fiche', 'mu-c', 1, 300, 0.0001);
+    add('generate', 'mu-a', 1, 1000, 1, "datetime('now', '-40 days')");
+    saveRouting({ models: [{ model: 'mu-a', uses: ['build'], rank: 10 }] });
+
+    const rows = modelUsage(30).rows.filter((r) => r.model.startsWith('mu-'));
+    const build = rows.find((r) => r.use === 'build' && r.model === 'mu-a')!;
+    expect(build).toMatchObject({ calls: 3, failures: 1, avgMs: 2000, p90Ms: 3000, inputTokens: 200, outputTokens: 100, configured: true });
+    expect(build.costUsd).toBeCloseTo(0.04);
+    expect(rows.find((r) => r.use === 'light' && r.model === 'mu-b')).toMatchObject({ calls: 1, costUsd: null, configured: false });
+    expect(rows.find((r) => r.use === 'agents')?.model).toBe('mu-b');
+    expect(rows.find((r) => r.use === 'embeddings')?.model).toBe('mu-c');
+    expect(modelUsage(0).rows.find((r) => r.use === 'build' && r.model === 'mu-a')!.calls).toBe(4);
   });
 });

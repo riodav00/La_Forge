@@ -1315,3 +1315,8 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .tableau-modeles td.case .badge, .tableau-modeles td.case .aide { display: block; font-size: .7rem; margin-top: 2px; }
 .tableau-modeles tr.indisponible td { background: var(--rouge-fond); }
 .tableau-modeles td .badge { margin-left: 6px; }
+.tableau-usages th, .tableau-usages td { white-space: nowrap; }
+.tableau-usages td:not(:first-child), .tableau-usages th:not(:first-child) { text-align: right; }
+.tableau-usages tr.groupe td { font-weight: 600; background: var(--fond); text-align: left; }
+.tableau-usages td.alerte { color: var(--rouge); }
+.tableau-usages td .badge { margin-left: 6px; }

@@ -15,7 +15,7 @@ import { generateMissingSpecs, reindexSpecs, specsOverview } from '../catalog/sp
 import { generateMissingAgentDocs } from '../studio/docs.ts';
 import { checkKeys, refreshForgeModels, getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
 import { CAPABILITY_LABEL, clearKeyModels, getRouting, PURPOSE_USE, routingProblems, routingSaved, saveRouting, USE_HINT, USE_LABEL } from '../llm/routing.ts';
-import { getUsageSettings, platformUsage, saveUsageSettings } from '../usage/usage.ts';
+import { getUsageSettings, modelUsage, platformUsage, saveUsageSettings } from '../usage/usage.ts';
 import { registryStatus } from '../modules/registry.ts';
 import { rescanCatalog } from '../catalog/rescan.ts';
 import { getTool } from '../catalog/access.ts';
@@ -180,6 +180,13 @@ export function adminRoutes(app: FastifyInstance) {
   });
 
   // ---------------------------------------------------------------- Mesure des économies (facteurs CO2, équivalent IA)
+  /** Coûts et performances des appels à l'IA par usage et par modèle (jours : 7, 30, 90 ; 0 = depuis le début). */
+  app.get('/api/admin/llm/model-usage', async (req) => {
+    requireAdmin(req);
+    const { days } = z.object({ days: z.coerce.number().int().min(0).max(3650).default(30) }).parse(req.query);
+    return modelUsage(days);
+  });
+
   app.get('/api/admin/usage-settings', async (req) => {
     requireAdmin(req);
     return getUsageSettings();

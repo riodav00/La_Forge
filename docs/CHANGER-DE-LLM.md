@@ -75,6 +75,9 @@ refuse l'interpréteur à l'appel (« Unsupported tool type: code_interpreter »
   ouvert à celle de l'utilisateur. Le score de confiance porte sur le modèle que la Forge donnera à l'agent.
 - **Contrôle des clés** : tableau utilisateurs × usages, avec le modèle retenu ou « aucun », et les modèles cochés qui
   manquent à chaque clé (à ajouter dans LiteLLM).
+- **Usages par modèle** : la carte suivante résume les appels de toute la plateforme par usage puis par modèle, sur 7, 30,
+  90 jours ou depuis le début (nombre, échecs, durée moyenne et 90e centile, tokens, coût total et par appel), avec les
+  modèles cochés : de quoi juger le réglage et l'ordre. Source : `llm_calls` (`modelUsage`, `server/src/usage/usage.ts`).
 - **Essais** : l'option « laisser chaque utilisateur imposer son modèle » rouvre le choix dans les Préférences ; ce modèle
   passe alors devant ceux de la Forge pour toutes ses demandes.
 - Sans proxy LiteLLM, ces réglages sont ignorés : le fournisseur de `config/llm.yaml` sert (et `reviewProvider` pour la
