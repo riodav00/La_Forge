@@ -331,7 +331,7 @@ describe('Usages par modèle (administration)', () => {
     add('generate', 'mu-a', 1, 1000, 0.01);
     add('repair', 'mu-a', 1, 3000, 0.03);
     add('generate', 'mu-a', 0, 9000, null);
-    add('triage', 'mu-b', 1, 500, null);
+    add('doc', 'mu-b', 1, 500, null);
     add('agent', 'mu-b', 1, 2000, 0.002);
     add('embedding:fiche', 'mu-c', 1, 300, 0.0001);
     add('generate', 'mu-a', 1, 1000, 1, "datetime('now', '-40 days')");

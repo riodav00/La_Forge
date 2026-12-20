@@ -36,7 +36,7 @@ import type { SecurityReport } from '../src/pipeline/importReport.ts';
 import { buildFragmentRequest, type Fragment } from '../src/pipeline/importRepair.ts';
 import { profileFile } from '../src/pipeline/profile.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildDataBlock, buildReviewRequest, type FileContent } from '../src/pipeline/prompts.ts';
-import { buildTriageRequest, type CreationCard } from '../src/pipeline/triage.ts';
+import { buildTriageRequest, emptyBrief, type Candidate, type CreationCard } from '../src/pipeline/triage.ts';
 import { analysisPrompt, buildPrompt, buildRequest as buildWorkflowRequest, workflowContext, type WorkflowSkill } from '../src/workflows/assistant.ts';
 import type { Plan } from '../src/workflows/plan.ts';
 
@@ -380,20 +380,45 @@ describe('aide-moi à choisir', () => {
     { id: 'sans-skill', kind: 'tool', title: 'Carte sans skill', description: 'Skill absent.', icon: 'x', skill: 'absent', examples: [], moduleId: 'web-app', acceptedFiles: [], filesRequired: false },
     { id: 'workflow', kind: 'workflow', title: 'Automatiser', description: 'Sans écran.', icon: 'x', skill: 'workflow', examples: [], moduleId: 'workflows', acceptedFiles: ['.csv'], filesRequired: false },
   ];
-  it('première question, puis décision obligatoire', async () => {
+  it('premier tour, série de questions, proposition obligatoire, justification', async () => {
     setPlatform(true);
+    const brief = { ...emptyBrief(), utilisateurs: { state: 'clair' as const, text: 'Le service comptable' }, volumes: { state: 'hypothese' as const, text: 'Une centaine de lignes par mois' } };
+    const candidates: Candidate[] = [
+      { kind: 'app', id: 't_ventes', name: 'Totaux des ventes', description: 'Total par client', owned: false, catalog: true },
+      { kind: 'workflow', id: 'w_mensuel', name: 'Relevés mensuels', description: '', owned: true, catalog: false },
+      { kind: 'agent', id: 'a_lecteur', name: 'Lecteur de factures', description: 'Extrait les montants', owned: false, catalog: false },
+    ];
     const text = [
-      flat(buildTriageRequest({ cards, messages: [{ role: 'user', text: 'Je veux traiter mes ventes', files: ['ventes.csv'] }], profiles: [csv], mustDecide: false })),
+      flat(buildTriageRequest({ cards, messages: [{ role: 'user', text: 'Je veux traiter mes ventes', files: ['ventes.csv'] }], profiles: [csv], mustPropose: false, threshold: 60 })),
       flat(
         buildTriageRequest({
           cards,
           messages: [
             { role: 'user', text: 'Je veux traiter mes ventes' },
-            { role: 'assistant', text: 'Chaque mois ?', kind: 'question', choices: ['Oui', 'Non'] },
+            { role: 'assistant', text: 'Quelques questions', kind: 'questions', questions: [{ question: 'Chaque mois ?', choices: ['Oui', 'Non'] }, { question: 'Un écran ?', choices: [] }] },
             { role: 'user', text: 'Oui' },
           ],
           profiles: [],
-          mustDecide: true,
+          mustPropose: true,
+          brief,
+          candidates,
+          threshold: 70,
+        }),
+      ),
+      flat(
+        buildTriageRequest({
+          cards,
+          messages: [
+            { role: 'user', text: 'Je veux traiter mes ventes' },
+            { role: 'assistant', text: 'Le plus simple suffit', kind: 'proposal' },
+            { role: 'user', kind: 'justification', scenario: 'Avec un agent IA', text: 'Les fichiers changent de format chaque mois' },
+          ],
+          profiles: [],
+          mustPropose: false,
+          brief,
+          candidates,
+          threshold: 60,
+          justification: true,
         }),
       ),
     ].join('\n-----\n');
@@ -562,7 +587,7 @@ describe('cas limites', () => {
       flat(buildRetroRequest('', 'vide.html', '', undefined)),
       flat(buildFragmentRequest([], genCtx(), false)),
       flat(buildFragmentRequest([{ id: 'M1', start: 0, end: 1, code: '<p>x</p>', module: false, html: true, problems: [] }], genCtx(), false)),
-      flat(buildTriageRequest({ cards: [], messages: [], profiles: [], mustDecide: false })),
+      flat(buildTriageRequest({ cards: [], messages: [], profiles: [], mustPropose: false, threshold: 60 })),
     ].join('\n-----\n');
     await expect(`${text}\n`).toMatchFileSnapshot(golden('cas-limites-application'));
   });

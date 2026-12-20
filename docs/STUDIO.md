@@ -36,7 +36,7 @@ outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à 
 
 ## Créer et essayer un agent
 
-1. « Créer un outil » › carte « Créer un agent IA » (ou « Aide-moi à choisir ») : même déroulé que pour les
+1. « Créer un outil » › carte « Créer un agent IA » (ou « Assistant de conception ») : même déroulé que pour les
    applications et les workflows, en pleine page. Les fichiers se joignent au trombone ou par glisser-déposer, à tout
    moment de la conversation.
    - **Analyse** : vous décrivez l'agent et joignez des fichiers d'exemple de ce qu'il recevra (une facture, un

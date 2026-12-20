@@ -1135,6 +1135,35 @@ aside .doc-texte { max-height: none; }
 .choix-final { margin-top: 10px; white-space: normal; }
 .choix-final .actions-bulle { margin-top: 10px; }
 
+/* Assistant de conception : cahier du besoin à côté de la conversation, scénarios */
+.conception { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; max-width: 1260px; margin: 0 auto; }
+.conception > .chat { max-width: none; width: 100%; margin-left: 0; margin-right: 0; }
+.conception .cahier { position: sticky; top: 76px; max-height: calc(100vh - 100px); overflow: auto; padding: 14px 16px; }
+@media (max-width: 1100px) { .conception { grid-template-columns: 1fr; } .conception .cahier { position: static; max-height: none; order: -1; } }
+.cahier h2 { font-size: 1rem; margin: 0 0 8px; }
+.cahier dl { margin: 0; display: grid; gap: 10px; }
+.cahier dt { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .86rem; }
+.cahier dd { margin: 2px 0 0; font-size: .86rem; color: var(--texte-doux); white-space: pre-wrap; }
+.etat-cahier { margin-left: auto; font-size: .7rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--bord); color: var(--texte-doux); }
+.etat-cahier.clair { background: var(--vert-fond); color: var(--vert); border-color: var(--vert-bord); }
+.etat-cahier.hypothese { background: var(--orange-fond); color: var(--orange); border-color: var(--orange-bord); }
+.scenarios { display: grid; gap: 12px; margin-top: 12px; }
+.scenario { border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 10px 12px; background: var(--surface); }
+.scenario.retenu { border-color: var(--vert-bord); box-shadow: inset 3px 0 0 var(--vert-vif); }
+.scenario.retenu .barre-note > span { background: var(--vert-vif); }
+.scenario.verrouille { background: var(--fond); }
+.niveau-scenario { font-size: .74rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--bord); color: var(--texte-doux); white-space: nowrap; }
+.resume-scenario { margin: 2px 0 6px; }
+.composants { margin: 4px 0 6px; padding-left: 18px; font-size: .88rem; }
+.composants li { margin: 2px 0; }
+.scenario .actions-bulle { margin-top: 8px; }
+.justification { margin-top: 8px; display: grid; gap: 6px; }
+.justification textarea { width: 100%; box-sizing: border-box; }
+.revue-justification { margin-bottom: 10px; padding: 8px 12px; border-radius: var(--rayon-sm); border: 1px solid var(--bord); }
+.revue-justification.acceptee { background: var(--vert-fond); border-color: var(--vert-bord); }
+.revue-justification.refusee { background: var(--orange-fond); border-color: var(--orange-bord); }
+.besoin-ia .arguments { margin-top: 4px; }
+
 /* Administration › Prompts (lecture seule) */
 .prompts { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .prompts { grid-template-columns: 1fr; } }

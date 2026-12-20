@@ -42,7 +42,7 @@ function proxy(open: Record<string, string[]>) {
 
 describe('modèles par usage', () => {
   it('chaque appel a un usage ; sans réglage, le modèle de dernier recours (rien de supposé sur les noms)', () => {
-    expect(PURPOSE_USE.triage).toBe('light');
+    expect(PURPOSE_USE.triage).toBe('analysis');
     expect(PURPOSE_USE.workflow).toBe('analysis');
     expect(PURPOSE_USE.generate).toBe('build');
     expect(PURPOSE_USE.review).toBe('review');

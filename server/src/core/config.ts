@@ -32,6 +32,8 @@ export interface AppConfig {
   };
   /** Studio d'agents (ADR-003) : valeurs de départ (studio/settings.ts). */
   studio?: Partial<import('../studio/settings.ts').StudioSettings>;
+  /** Assistant de conception (ADR-004) : indice de confiance à partir duquel un scénario répond au besoin. */
+  conception?: { minConfidence?: number };
 }
 
 export interface LlmProviderConfig {

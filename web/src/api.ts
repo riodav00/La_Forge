@@ -126,10 +126,40 @@ export interface Plan {
   workflow?: string;
 }
 
-/** « Aide-moi à choisir » : échange d'orientation entre outil et workflow. */
+export type BriefState = 'clair' | 'hypothese' | 'a_preciser';
+export type ComponentKind = 'app' | 'workflow' | 'agent';
+
+export interface TriageScenario {
+  id: string;
+  title: string;
+  summary: string;
+  components: { kind: ComponentKind; action: 'reuse' | 'adapt' | 'create'; ref?: string; name: string; role: string }[];
+  exchanges: string;
+  /** Indice de confiance (0 à 100) : probabilité que le scénario couvre le besoin. */
+  confidence: number;
+  covers: string[];
+  notCovered: string[];
+  aiReason: string;
+  request: string;
+  /** Niveau de sobriété calculé par la Forge (1 : rien à créer … 6 : solution). */
+  level: number;
+  solution: boolean;
+  usesAi: boolean;
+  /** Choisissable directement ; sinon, il faut justifier. */
+  choosable: boolean;
+}
+
+/** Assistant de conception (ancien « Aide-moi à choisir ») : cahier du besoin, questions, scénarios. */
 export interface Triage {
   id: string;
-  messages: { role: 'user' | 'assistant'; kind?: 'question' | 'decision'; text: string; choices?: string[]; files?: string[] }[];
+  messages: {
+    role: 'user' | 'assistant';
+    kind?: 'questions' | 'proposal' | 'justification';
+    text: string;
+    questions?: { question: string; choices: string[] }[];
+    scenario?: string;
+    files?: string[];
+  }[];
   files: string[];
   /** L'IA analyse le besoin (tâche de fond) : avancement dans `log`. */
   working: boolean;
@@ -137,16 +167,19 @@ export interface Triage {
   log: ProgressStep[];
   /** Heure du serveur, pour caler les durées affichées. */
   now: number;
-  decision: {
-    cardId: string;
+  brief: Record<string, { state: BriefState; text: string }> | null;
+  sections: { key: string; label: string }[];
+  levels: Record<number, string>;
+  proposal: {
+    scenarios: TriageScenario[];
+    recommended: string;
     why: string;
-    summary: string;
-    mixed?: string;
-    /** Note de chaque type, la recommandation d'abord. */
-    scores: { cardId: string; score: number; pros: string[]; cons: string[] }[];
+    aiNeed: { needed: boolean; reason: string; checks: { question: string; answer: string; pointsToAi: boolean }[] };
+    threshold: number;
+    dropped: { title: string; reason: string }[];
+    justificationReview?: { accepted: boolean; reason: string };
   } | null;
-  /** Types proposés à la fin, la recommandation d'abord. */
-  options: { id: string; kind: 'tool' | 'workflow'; title: string; icon: string }[];
+  candidates: { kind: ComponentKind; id: string; name: string; owned: boolean; catalog: boolean }[];
 }
 
 export interface ChatMessage {

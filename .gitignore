@@ -4,3 +4,4 @@ web/dist/
 .env
 *.log
 server/test/.tmp/
+data-mock/

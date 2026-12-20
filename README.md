@@ -27,7 +27,7 @@ npm start                    # construit l'interface et lance http://localhost:3
 
 ## Scénario d'acceptation
 
-1. Se connecter avec `alice`, cliquer sur **Créer un outil**, puis sur **Créer une application** (ou **Aide-moi à choisir** pour être orienté entre application et workflow).
+1. Se connecter avec `alice`, cliquer sur **Créer un outil**, puis sur **Créer une application** (ou **Assistant de conception** pour être guidé vers la réponse la plus simple).
 2. Choisir l'exemple « Fusionne les fichiers en dédoublonnant les factures, puis inverse les colonnes B et C ».
 3. Déposer `samples/factures_janvier.xlsx` et `samples/factures_fevrier.xlsx`.
 4. Valider la reformulation, puis observer les contrôles (feux tricolores) et l'aperçu avant/après (70 lignes).
@@ -44,5 +44,7 @@ npm start                    # construit l'interface et lance http://localhost:3
 - [Capacités des outils : dossiers choisis et réglages conservés](docs/CAPACITES.md)
 - [Connecteurs : interroger des API par la Forge](docs/CONNECTEURS.md)
 - [Workflows : traitements en blocs exécutés par la Forge](docs/WORKFLOWS.md)
+- [Agents IA](docs/STUDIO.md)
+- [Assistant de conception et solutions](docs/SOLUTIONS.md)
 - [Changer de fournisseur LLM](docs/CHANGER-DE-LLM.md)
 - [Simplifications volontaires du POC](docs/POC-LIMITES.md)

@@ -55,6 +55,11 @@ studio:
     perUserPerDayUsd: 2
   minPublishScore: 40     # score de confiance minimal pour publier un agent au catalogue
 
+# Assistant de conception (ADR-004, voir docs/SOLUTIONS.md) : un scénario dont l'indice de confiance atteint ce seuil
+# est jugé répondre au besoin ; seuls les plus sobres d'entre eux se choisissent sans justification.
+conception:
+  minConfidence: 60
+
 # Secrets des connecteurs (clés d'API) : jamais dans le catalogue, jamais envoyés au navigateur.
 #   env            : variables d'environnement CONNECTOR_… (fichier .env sur le poste du développeur)
 #   azure-keyvault : coffre Azure Key Vault (prévu ; nécessite l'enregistrement de la Forge dans Entra ID)

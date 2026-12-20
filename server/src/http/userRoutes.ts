@@ -182,7 +182,7 @@ export function userRoutes(app: FastifyInstance) {
     return creationCards();
   });
 
-  // ---------------------------------------------------------------- « Aide-moi à choisir »
+  // ---------------------------------------------------------------- Assistant de conception (ADR-004)
   app.post('/api/triage', async (req) => {
     const user = requireUser(req);
     let message = '';
@@ -200,15 +200,16 @@ export function userRoutes(app: FastifyInstance) {
 
   app.post('/api/triage/:id/message', async (req) => {
     const user = requireUser(req);
-    const { message } = z.object({ message: z.string().max(4000) }).parse(req.body);
-    return sendTriageMessage((req.params as { id: string }).id, user, message);
+    // scenario : justification du choix d'un scénario plus lourd que ceux qui se choisissent directement.
+    const { message, scenario } = z.object({ message: z.string().max(4000), scenario: z.string().max(10).optional() }).parse(req.body);
+    return sendTriageMessage((req.params as { id: string }).id, user, message, { scenario });
   });
 
-  /** Création du type choisi, envoyée directement avec le récapitulatif et les fichiers de l'échange. */
+  /** Lancement du scénario choisi (création d'un composant, ouverture d'un outil existant ou solution). */
   app.post('/api/triage/:id/create', async (req) => {
     const user = requireUser(req);
-    const { cardId } = z.object({ cardId: z.string() }).parse(req.body);
-    return createFromTriage((req.params as { id: string }).id, user, cardId);
+    const { scenarioId } = z.object({ scenarioId: z.string().max(10) }).parse(req.body);
+    return createFromTriage((req.params as { id: string }).id, user, scenarioId);
   });
 
   // ---------------------------------------------------------------- Sessions de génération

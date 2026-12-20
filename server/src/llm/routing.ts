@@ -33,8 +33,8 @@ function lowerLabel(u: ModelUse): string {
 }
 
 export const USE_HINT: Record<ModelUse, string> = {
-  light: "« Aide-moi à choisir » (application ou workflow), réponses aux questions sur une application, documentation et fiche des applications à leur publication et des agents à chaque version. Rien n'y est fabriqué ni décidé d'important.",
-  analysis: 'Analyse d’une demande d’outil ou de workflow, questions, scénario, conception d’un agent. Décide de ce qui est faisable : un modèle trop léger refuse à tort.',
+  light: "Réponses aux questions sur une application, documentation et fiche des applications à leur publication et des agents à chaque version. Rien n'y est fabriqué ni décidé d'important.",
+  analysis: 'Assistant de conception (cahier du besoin, scénarios), analyse d’une demande d’outil ou de workflow, questions, scénario, conception d’un agent. Décide de ce qui est faisable : un modèle trop léger refuse à tort.',
   build: 'Génération et réparation du code des outils, construction des plans de workflow, connecteurs.',
   review: 'Relecture du code produit, juge des cas de test des agents. De préférence un autre modèle que celui de la fabrication.',
   agents: 'Conversations avec les agents et cartes « agent » des workflows, sans interpréteur de code.',
@@ -43,7 +43,7 @@ export const USE_HINT: Record<ModelUse, string> = {
 
 /** Usage de chaque appel au modèle (journal des appels : purpose). */
 export const PURPOSE_USE: Record<LlmPurpose, ModelUse> = {
-  triage: 'light',
+  triage: 'analysis',
   doc: 'light',
   spec: 'light',
   agent_doc: 'light',

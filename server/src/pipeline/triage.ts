@@ -1,14 +1,18 @@
 /**
- * « Aide-moi à choisir » : une courte conversation pour l'utilisateur qui ne sait pas s'il lui faut une application ou un
- * workflow. L'IA pose au plus quelques questions qui départagent, puis récapitule le besoin, note chaque type de
- * création (score et arguments) et recommande le mieux noté. La création choisie part directement, avec le
- * récapitulatif et les fichiers déposés.
+ * Assistant de conception (ADR-004, lot 1), qui remplace « Aide-moi à choisir ».
  *
- * Les types proposés sont les cartes visibles de « Créer un outil » (modules et workflows) : leur titre, leur
- * description, le cadre de leur skill et les possibilités ouvertes par la plateforme. Rien n'est propre à un type.
+ * L'IA tient un cahier du besoin section par section, pose des séries de questions à choix tant que le besoin n'est pas
+ * clair, vérifie si l'IA est vraiment nécessaire à l'usage, puis propose 2 ou 3 scénarios avec un indice de confiance.
+ * La Forge, sans IA :
+ * - calcule le niveau de sobriété de chaque scénario d'après ses composants (jamais d'après ce que l'IA en dit) ;
+ * - écarte les scénarios avec un agent quand le test de nécessité conclut que l'IA n'est pas nécessaire ;
+ * - ne garde comme réutilisables que les outils réellement proposés à l'IA (liste fermée, droits vérifiés) ;
+ * - ne laisse choisir que les scénarios les plus sobres qui répondent au besoin (indice au moins égal au seuil). Pour un
+ *   scénario plus lourd, l'utilisateur justifie ; l'IA analyse la justification comme une information sur le besoin et
+ *   repondère les scénarios.
  *
- * Le traitement tourne en tâche de fond ; son avancement suit la réponse de l'IA, reçue au fil de l'eau quand le
- * fournisseur le permet (récapitulatif, puis notes et recommandation, dans cet ordre).
+ * Le traitement tourne en tâche de fond ; son avancement suit la réponse de l'IA, reçue au fil de l'eau.
+ * Noms gardés dans le code et l'API : « triage » (table triage_sessions, routes /api/triage).
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -20,21 +24,33 @@ import { dataDir, getAppConfig } from '../core/config.ts';
 import { json, one, run } from '../core/db.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import { currentSkill } from '../core/skills.ts';
+import { canView, getTool } from '../catalog/access.ts';
+import { bm25, findSimilar, words } from '../catalog/similar.ts';
 import { callLlm, providerForUser } from '../llm/gateway.ts';
 import { llmUserMessage } from '../llm/explain.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import { enabledModules } from '../modules/registry.ts';
 import type { SampleFile } from '../modules/types.ts';
 import { acceptedExtensions } from '../workflows/attachments.ts';
-import { createFromDescription, workflowCard, workflowSkills } from '../workflows/assistant.ts';
-import { agentCard, createAgentDraft } from '../studio/assistant.ts';
+import { createFromDescription, sendAssistantMessage, workflowCard, workflowSkills } from '../workflows/assistant.ts';
+import { listWorkflows } from '../workflows/store.ts';
+import { agentCard, createAgentDraft, draftForAgent, sendDraftMessage } from '../studio/assistant.ts';
+import { findSimilarAgents } from '../studio/docs.ts';
+import { canEditAgent, canUseAgent, getAgent } from '../studio/store.ts';
 import { createSession, parseJsonObject, sessionRequest, UserError } from './orchestrator.ts';
 import { profileFile, type FileProfile } from './profile.ts';
 import { closeStep, estimate, openStep, plural, type ProgressStep } from './progress.ts';
 import { buildDataBlock, toolPossibilities } from './prompts.ts';
 
-/** Questions au plus avant une recommandation. */
+/** Questions au plus dans une série. */
 export const TRIAGE_MAX_QUESTIONS = 3;
+/** Séries de questions au plus avant une proposition obligatoire (garde-fou : le cadrage n'a pas de limite fixe). */
+export const TRIAGE_MAX_ROUNDS = 6;
+/** Indice de confiance à partir duquel un scénario est jugé répondre au besoin (config/app.yaml › conception). */
+export function confidenceThreshold(): number {
+  const v = getAppConfig().conception?.minConfidence;
+  return typeof v === 'number' && v >= 0 && v <= 100 ? v : 60;
+}
 
 export interface CreationCard {
   id: string;
@@ -84,35 +100,212 @@ function scopeOf(card: CreationCard, userId?: number): string {
   }
 }
 
+// ------------------------------------------------------------------ Cahier du besoin
+
+export const BRIEF_SECTIONS = [
+  { key: 'utilisateurs', label: "Qui l'utilise" },
+  { key: 'declencheur', label: 'Ce qui déclenche' },
+  { key: 'donnees', label: 'Données de départ' },
+  { key: 'regles', label: 'Règles de gestion' },
+  { key: 'resultats', label: 'Résultats attendus' },
+  { key: 'volumes', label: 'Volumes et fréquence' },
+  { key: 'cas_particuliers', label: 'Cas particuliers' },
+  { key: 'acces', label: 'Qui voit quoi' },
+] as const;
+export type BriefKey = (typeof BRIEF_SECTIONS)[number]['key'];
+export type BriefState = 'clair' | 'hypothese' | 'a_preciser';
+export type Brief = Record<BriefKey, { state: BriefState; text: string }>;
+
+export function emptyBrief(): Brief {
+  return Object.fromEntries(BRIEF_SECTIONS.map((s) => [s.key, { state: 'a_preciser', text: '' }])) as Brief;
+}
+
+/** Cahier renvoyé par l'IA, ramené aux 8 sections connues ; une section absente garde sa valeur précédente. */
+function mergeBrief(previous: Brief, raw: unknown): Brief {
+  const out = { ...previous };
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  for (const s of BRIEF_SECTIONS) {
+    const v = obj[s.key];
+    if (!v || typeof v !== 'object') continue;
+    const r = v as { state?: unknown; text?: unknown };
+    const state = r.state === 'clair' || r.state === 'hypothese' || r.state === 'a_preciser' ? r.state : out[s.key].state;
+    const text = typeof r.text === 'string' ? r.text.trim().slice(0, 1500) : out[s.key].text;
+    out[s.key] = { state, text };
+  }
+  return out;
+}
+
+function briefText(b: Brief | null): string {
+  if (!b) return '';
+  return BRIEF_SECTIONS.filter((s) => b[s.key].text || b[s.key].state !== 'a_preciser')
+    .map((s) => `- ${s.key} (${b[s.key].state}) : ${b[s.key].text || '(rien encore)'}`)
+    .join('\n');
+}
+
+// ------------------------------------------------------------------ Outils existants réutilisables
+
+export type ComponentKind = 'app' | 'workflow' | 'agent';
+
+export interface Candidate {
+  kind: ComponentKind;
+  id: string;
+  name: string;
+  description: string;
+  /** À l'utilisateur : réutilisable, adaptable par une nouvelle version. */
+  owned: boolean;
+  /** Au catalogue : réutilisable, adaptable par une copie. Sinon (partagé nommément) : réutilisable tel quel seulement. */
+  catalog: boolean;
+}
+
+/** Outils proches du besoin que l'utilisateur peut ouvrir : applications, agents, ses propres workflows. */
+async function gatherCandidates(user: User, need: string): Promise<Candidate[]> {
+  const out: Candidate[] = [];
+  try {
+    const tools = await findSimilar(user, need, { limit: 4 });
+    for (const c of tools.candidates) {
+      const t = getTool(c.id);
+      if (t) out.push({ kind: 'app', id: t.id, name: t.name, description: (c.description || c.sheet).slice(0, 300), owned: t.owner_id === user.id, catalog: t.visibility === 'public' });
+    }
+  } catch {
+    // recherche indisponible : la conception continue sans existant
+  }
+  if (agentCard()) {
+    try {
+      const agents = await findSimilarAgents(user, need, 3);
+      for (const c of agents.candidates) {
+        const a = getAgent(c.id);
+        if (a) out.push({ kind: 'agent', id: a.id, name: c.name, description: (c.description || c.sheet).slice(0, 300), owned: a.owner_id === user.id, catalog: a.visibility === 'public' });
+      }
+    } catch {
+      // idem
+    }
+  }
+  if (workflowCard()) {
+    const own = listWorkflows(user.id);
+    if (own.length) {
+      const scores = bm25(
+        words(need),
+        own.map((w) => words(`${w.name} ${w.description}`)),
+      );
+      own
+        .map((w, i) => ({ w, s: scores[i] }))
+        .filter((x) => x.s > 0)
+        .sort((a, b) => b.s - a.s)
+        .slice(0, 3)
+        .forEach(({ w }) => out.push({ kind: 'workflow', id: w.id, name: w.name, description: w.description.slice(0, 300), owned: true, catalog: false }));
+    }
+  }
+  return out;
+}
+
+function candidateLine(c: Candidate): string {
+  const right = c.owned ? 'le vôtre' : c.catalog ? 'catalogue' : 'partagé avec vous : utilisable tel quel, pas adaptable';
+  const what = c.kind === 'app' ? 'application' : c.kind === 'agent' ? 'agent IA' : 'workflow';
+  return `- [${c.kind}:${c.id}] ${c.name} (${what}, ${right}) : ${c.description.replace(/\s+/g, ' ').trim() || '(sans description)'}`;
+}
+
+// ------------------------------------------------------------------ Scénarios
+
+export interface ScenarioComponent {
+  kind: ComponentKind;
+  action: 'reuse' | 'adapt' | 'create';
+  /** Outil existant (reuse, adapt). */
+  ref?: string;
+  name: string;
+  role: string;
+}
+
+export interface Scenario {
+  id: string;
+  title: string;
+  summary: string;
+  components: ScenarioComponent[];
+  exchanges: string;
+  /** Indice de confiance (0 à 100) : probabilité que le scénario couvre le besoin. */
+  confidence: number;
+  covers: string[];
+  notCovered: string[];
+  aiReason: string;
+  /** Demande de création, écrite comme par l'utilisateur. */
+  request: string;
+  /** Niveau de sobriété calculé par la Forge (1 : rien à créer … 6 : solution). */
+  level: number;
+  /** Plusieurs composants qui s'échangent des données : une solution. */
+  solution: boolean;
+  /** Un agent IA consomme de l'IA à chaque utilisation. */
+  usesAi: boolean;
+  /** Choisissable directement ; sinon, il faut justifier. */
+  choosable: boolean;
+}
+
+export interface Proposal {
+  scenarios: Scenario[];
+  recommended: string;
+  why: string;
+  aiNeed: { needed: boolean; reason: string; checks: { question: string; answer: string; pointsToAi: boolean }[] };
+  /** Seuil appliqué. */
+  threshold: number;
+  /** Scénarios écartés par la Forge (agent alors que l'IA n'est pas nécessaire, outil inconnu…), pour information. */
+  dropped: { title: string; reason: string }[];
+  justificationReview?: { accepted: boolean; reason: string };
+}
+
+export const LEVELS: Record<number, string> = {
+  1: 'Rien à créer',
+  2: 'Adapter un outil existant',
+  3: 'Un seul outil, sans IA',
+  4: "Un outil qui réutilise l'existant",
+  5: 'Un nouvel agent IA',
+  6: 'Une solution',
+};
+
+/**
+ * Niveau de sobriété d'un scénario, calculé d'après ses composants :
+ * - solution : au moins deux composants à créer ou adapter, ou une application et un workflow ensemble ;
+ * - sinon 5 avec un nouvel agent, 4 si l'on réutilise un agent ou un workflow à côté de ce qu'on crée, 3 si l'on crée
+ *   une application ou un workflow, 2 si l'on adapte, 1 si l'on réutilise seulement.
+ */
+export function scenarioLevel(components: ScenarioComponent[]): { level: number; solution: boolean } {
+  const owned = components.filter((c) => c.action !== 'reuse');
+  const kinds = new Set(components.map((c) => c.kind));
+  const solution = owned.length >= 2 || (kinds.has('app') && kinds.has('workflow'));
+  if (solution) return { level: 6, solution };
+  if (owned.some((c) => c.kind === 'agent' && c.action === 'create')) return { level: 5, solution };
+  if (owned.length && components.some((c) => c.action === 'reuse' && (c.kind === 'agent' || c.kind === 'workflow'))) return { level: 4, solution };
+  if (owned.some((c) => c.action === 'create')) return { level: 3, solution };
+  if (owned.some((c) => c.action === 'adapt')) return { level: 2, solution };
+  return { level: 1, solution };
+}
+
+/**
+ * Scénarios choisissables : ceux qui répondent au besoin (indice ≥ seuil ; à défaut, le meilleur indice), et parmi eux
+ * les plus sobres (plus petit niveau).
+ */
+export function markChoosable(scenarios: Scenario[], threshold: number): Scenario[] {
+  if (!scenarios.length) return scenarios;
+  let eligible = scenarios.filter((s) => s.confidence >= threshold);
+  if (!eligible.length) {
+    const best = Math.max(...scenarios.map((s) => s.confidence));
+    eligible = scenarios.filter((s) => s.confidence === best);
+  }
+  const min = Math.min(...eligible.map((s) => s.level));
+  const ok = new Set(eligible.filter((s) => s.level === min).map((s) => s.id));
+  return scenarios.map((s) => ({ ...s, choosable: ok.has(s.id) }));
+}
+
+// ------------------------------------------------------------------ Conversation
+
 export interface TriageMessage {
   role: 'user' | 'assistant';
   text: string;
-  /** Message de l'IA : question qui départage, ou explication de sa recommandation. */
-  kind?: 'question' | 'decision';
-  /** Réponses proposées à une question. */
-  choices?: string[];
+  /** Message de l'IA : série de questions, ou proposition de scénarios. Message de l'utilisateur : justification. */
+  kind?: 'questions' | 'proposal' | 'justification';
+  /** Série de questions (choix proposés). */
+  questions?: { question: string; choices: string[] }[];
+  /** Justification : scénario visé. */
+  scenario?: string;
   /** Fichiers joints au premier message. */
   files?: string[];
-}
-
-export interface TriageScore {
-  cardId: string;
-  /** Adéquation au besoin, de 0 à 100. */
-  score: number;
-  pros: string[];
-  cons: string[];
-}
-
-export interface TriageDecision {
-  cardId: string;
-  /** Pourquoi ce type plutôt qu'un autre, en langage simple. */
-  why: string;
-  /** Récapitulatif du besoin, repris comme demande de création. */
-  summary: string;
-  /** Note de chaque type proposé, la recommandation d'abord. */
-  scores: TriageScore[];
-  /** Besoin qui gagnerait à combiner plusieurs types : ce qu'il faudrait faire ensuite. */
-  mixed?: string;
 }
 
 type TriageStatus = 'idle' | 'working' | 'error';
@@ -124,12 +317,14 @@ interface Row {
   files: string;
   profiles: string;
   decision: string | null;
+  brief: string | null;
+  candidates: string | null;
   status: TriageStatus;
   log: string | null;
   error: string | null;
 }
 
-const COLUMNS = 'id, user_id, messages, files, profiles, decision, status, log, error';
+const COLUMNS = 'id, user_id, messages, files, profiles, decision, brief, candidates, status, log, error';
 
 function triageDir(id: string) {
   return resolve(dataDir(), 'triage', id);
@@ -145,14 +340,14 @@ function ownTriage(id: string, user: User): Row {
   return r;
 }
 
+function proposalOf(r: Row): Proposal | null {
+  const p = json.parse<Proposal | null>(r.decision, null);
+  return p && Array.isArray(p.scenarios) ? p : null;
+}
+
 export function triageState(id: string, user: User) {
   const r = ownTriage(id, user);
-  const decision = json.parse<TriageDecision | null>(r.decision, null);
-  const cards = choices();
-  const rank = (id: string) => {
-    const i = decision?.scores.findIndex((s) => s.cardId === id) ?? -1;
-    return i < 0 ? 99 : i;
-  };
+  const candidates = json.parse<Candidate[]>(r.candidates, []);
   return {
     id: r.id,
     messages: json.parse<TriageMessage[]>(r.messages, []),
@@ -161,11 +356,12 @@ export function triageState(id: string, user: User) {
     error: r.status === 'error' ? r.error : null,
     log: json.parse<ProgressStep[]>(r.log, []),
     now: Date.now(),
-    decision,
-    /** Types proposés à la fin : dans l'ordre des notes (la recommandation d'abord). */
-    options: decision
-      ? [...cards].sort((a, b) => rank(a.id) - rank(b.id)).map((c) => ({ id: c.id, kind: c.kind, title: c.title, icon: c.icon }))
-      : [],
+    brief: json.parse<Brief | null>(r.brief, null),
+    sections: BRIEF_SECTIONS,
+    levels: LEVELS,
+    proposal: proposalOf(r),
+    /** Outils existants proposés à l'IA (noms affichés dans les scénarios). */
+    candidates: candidates.map((c) => ({ kind: c.kind, id: c.id, name: c.name, owned: c.owned, catalog: c.catalog })),
   };
 }
 
@@ -197,7 +393,7 @@ function startTurn(id: string, user: User, firstTurn: boolean) {
 export function createTriage(user: User, message: string, files: SampleFile[]) {
   const text = checkMessage(message);
   const cards = choices();
-  if (cards.length < 2) throw new UserError('Un seul type de création est proposé : il n’y a rien à choisir.');
+  if (!cards.length) throw new UserError("Aucun type de création n'est ouvert.");
   const cfg = getAppConfig().uploads;
   if (files.length > cfg.maxFiles) throw new UserError(`Vous pouvez joindre au maximum ${cfg.maxFiles} fichiers.`);
   const accepted = [...new Set(cards.flatMap((c) => c.acceptedFiles))];
@@ -232,12 +428,25 @@ export function createTriage(user: User, message: string, files: SampleFile[]) {
   return triageState(id, user);
 }
 
-export function sendTriageMessage(id: string, user: User, message: string) {
+/**
+ * Message de l'utilisateur : réponse, précision, ou justification d'un scénario plus lourd (`scenario`). Il rouvre la
+ * proposition : l'IA la revoit avec cette information.
+ */
+export function sendTriageMessage(id: string, user: User, message: string, opts: { scenario?: string } = {}) {
   const r = ownTriage(id, user);
   if (r.status === 'working') throw new UserError("Patientez : l'IA analyse déjà votre besoin.", 409);
   const text = checkMessage(message);
-  const messages = [...json.parse<TriageMessage[]>(r.messages, []), { role: 'user' as const, text }];
-  // Un nouveau message rouvre la recommandation : l'IA la revoit avec cette précision.
+  let entry: TriageMessage = { role: 'user', text };
+  if (opts.scenario) {
+    const proposal = proposalOf(r);
+    const target = proposal?.scenarios.find((s) => s.id === opts.scenario);
+    if (!target) throw new UserError('Scénario introuvable : la proposition a peut-être changé.', 409);
+    if (target.choosable) throw new UserError('Ce scénario se choisit directement, sans justification.', 400);
+    if (text.length < 15) throw new UserError('Expliquez en une phrase au moins pourquoi les scénarios plus simples ne conviennent pas.');
+    entry = { role: 'user', kind: 'justification', scenario: target.title, text };
+    audit(user.id, 'triage.justification', 'triage', id, { scenario: target.title, level: target.level });
+  }
+  const messages = [...json.parse<TriageMessage[]>(r.messages, []), entry];
   run('UPDATE triage_sessions SET messages = ?, decision = NULL WHERE id = ?', [JSON.stringify(messages), id]);
   startTurn(id, user, false);
   return triageState(id, user);
@@ -250,18 +459,49 @@ function checkMessage(message: string): string {
   return text;
 }
 
+const ComponentSchema = z.object({
+  kind: z.enum(['app', 'workflow', 'agent']),
+  action: z.enum(['reuse', 'adapt', 'create']),
+  ref: z.string().optional().nullable(),
+  name: z.string().default(''),
+  role: z.string().default(''),
+});
+
 const ReplySchema = z.object({
-  status: z.enum(['question', 'decision']),
+  status: z.enum(['questions', 'proposal', 'question', 'decision']).transform((s) => (s === 'question' ? 'questions' : s === 'decision' ? 'proposal' : s)),
+  brief: z.unknown().optional(),
+  questions: z.array(z.object({ question: z.string(), choices: z.array(z.string()).default([]) })).default([]),
+  /** Ancienne forme (une seule question). */
   question: z.string().optional(),
   choices: z.array(z.string()).default([]),
-  summary: z.string().optional(),
-  scores: z
-    .array(z.object({ card: z.string(), score: z.coerce.number(), pros: z.array(z.string()).default([]), cons: z.array(z.string()).default([]) }))
+  ai_need: z
+    .object({
+      needed: z.boolean().default(false),
+      reason: z.string().default(''),
+      checks: z.array(z.object({ question: z.string(), answer: z.string().default(''), points_to_ai: z.boolean().default(false) })).default([]),
+    })
+    .optional(),
+  scenarios: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        title: z.string().default(''),
+        summary: z.string().default(''),
+        components: z.array(ComponentSchema).default([]),
+        exchanges: z.string().default(''),
+        confidence: z.coerce.number().default(0),
+        covers: z.array(z.string()).default([]),
+        not_covered: z.array(z.string()).default([]),
+        ai_reason: z.string().default(''),
+        request: z.string().default(''),
+      }),
+    )
     .default([]),
-  card: z.string().optional(),
+  recommended: z.string().optional(),
   why: z.string().optional(),
-  mixed: z.string().optional(),
+  justification_review: z.object({ accepted: z.boolean(), reason: z.string().default('') }).optional(),
 });
+type Reply = z.infer<typeof ReplySchema>;
 
 /** Description courte d'un fichier déposé, pour le journal. */
 function fileLine(p: FileProfile): string {
@@ -273,12 +513,100 @@ function fileLine(p: FileProfile): string {
   return sheets.length ? `${p.fileName} : ${sheets.join(', ')}` : p.fileName;
 }
 
+/** Composants possibles : selon ce qui est ouvert (workflows, agents). */
+function openKinds(): Set<ComponentKind> {
+  const kinds = new Set<ComponentKind>();
+  if (choices().some((c) => c.kind === 'tool')) kinds.add('app');
+  if (workflowCard()) kinds.add('workflow');
+  if (agentCard()) kinds.add('agent');
+  return kinds;
+}
+
+/**
+ * Proposition vérifiée par la Forge : composants permis et outils existants pris dans la liste fermée, agents écartés si
+ * l'IA n'est pas nécessaire, niveau de sobriété calculé, scénarios choisissables marqués.
+ */
+export function checkProposal(reply: Reply, candidates: Candidate[], threshold: number): Proposal {
+  const kinds = openKinds();
+  const aiNeed = {
+    needed: reply.ai_need?.needed ?? false,
+    reason: reply.ai_need?.reason.trim() ?? '',
+    checks: (reply.ai_need?.checks ?? []).slice(0, 6).map((c) => ({ question: c.question.trim(), answer: c.answer.trim(), pointsToAi: c.points_to_ai })),
+  };
+  const dropped: Proposal['dropped'] = [];
+  const scenarios: Scenario[] = [];
+  reply.scenarios.slice(0, 4).forEach((s, i) => {
+    const title = s.title.trim() || `Scénario ${i + 1}`;
+    const reject = (reason: string) => dropped.push({ title, reason });
+    const components: ScenarioComponent[] = [];
+    for (const c of s.components.slice(0, 5)) {
+      if (!kinds.has(c.kind)) return reject(c.kind === 'agent' ? 'les agents IA ne sont pas ouverts' : c.kind === 'workflow' ? 'les workflows ne sont pas ouverts' : 'les applications ne sont pas ouvertes');
+      if (c.action !== 'create') {
+        const ref = c.ref?.trim() ?? '';
+        const known = candidates.find((k) => k.kind === c.kind && k.id === ref);
+        if (!known) return reject(`outil existant inconnu (« ${c.name || ref || '?'} »)`);
+        if (c.action === 'adapt' && !known.owned && !known.catalog) return reject(`« ${known.name} » vous est partagé : il s'utilise tel quel, sans adaptation`);
+        if (c.action === 'adapt' && c.kind === 'workflow' && !known.owned) return reject(`le workflow « ${known.name} » n'est pas le vôtre`);
+        components.push({ kind: c.kind, action: c.action, ref: known.id, name: known.name, role: c.role.trim().slice(0, 300) });
+      } else components.push({ kind: c.kind, action: 'create', name: c.name.trim().slice(0, 80) || (c.kind === 'app' ? 'Application' : c.kind === 'workflow' ? 'Workflow' : 'Agent IA'), role: c.role.trim().slice(0, 300) });
+    }
+    if (components.length !== Math.min(s.components.length, 5)) return;
+    if (!components.length) return reject('aucun composant');
+    const usesAi = components.some((c) => c.kind === 'agent');
+    if (usesAi && !aiNeed.needed) return reject("l'IA n'est pas nécessaire pour ce besoin : des règles suffisent");
+    const request = s.request.trim();
+    if (components.some((c) => c.action !== 'reuse') && request.length < 10) return reject('demande de création manquante');
+    const { level, solution } = scenarioLevel(components);
+    scenarios.push({
+      id: `s${scenarios.length + 1}`,
+      title: title.slice(0, 120),
+      summary: s.summary.trim().slice(0, 800),
+      components,
+      exchanges: s.exchanges.trim().slice(0, 600),
+      confidence: Math.max(0, Math.min(100, Math.round(s.confidence))),
+      covers: s.covers.map((x) => x.trim()).filter(Boolean).slice(0, 5),
+      notCovered: s.not_covered.map((x) => x.trim()).filter(Boolean).slice(0, 5),
+      aiReason: usesAi ? s.ai_reason.trim().slice(0, 600) : '',
+      request: request.slice(0, 4000),
+      level,
+      solution,
+      usesAi,
+      choosable: false,
+    });
+    // L'identifiant d'origine sert à retrouver la recommandation.
+    (scenarios.at(-1) as Scenario & { origin?: string }).origin = s.id ?? '';
+  });
+  // Du plus sobre au plus lourd (puis par indice décroissant).
+  const ordered = markChoosable(
+    scenarios.sort((a, b) => a.level - b.level || b.confidence - a.confidence).map((s, i) => ({ ...s, id: `s${i + 1}` })),
+    threshold,
+  );
+  const originOf = (s: Scenario) => (s as Scenario & { origin?: string }).origin;
+  const named = ordered.find((s) => originOf(s) === reply.recommended && s.choosable);
+  const recommended = named ?? ordered.filter((s) => s.choosable).sort((a, b) => b.confidence - a.confidence)[0];
+  return {
+    scenarios: ordered.map((s) => {
+      const { origin: _o, ...rest } = s as Scenario & { origin?: string };
+      return rest;
+    }),
+    recommended: recommended?.id ?? '',
+    why: reply.why?.trim().slice(0, 1200) ?? '',
+    aiNeed,
+    threshold,
+    dropped,
+    ...(reply.justification_review ? { justificationReview: { accepted: reply.justification_review.accepted, reason: reply.justification_review.reason.trim().slice(0, 600) } } : {}),
+  };
+}
+
 async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
   const r = getRow(id)!;
   const messages = json.parse<TriageMessage[]>(r.messages, []);
   const profiles = json.parse<FileProfile[]>(r.profiles, []);
-  const asked = messages.filter((m) => m.kind === 'question').length;
+  const rounds = messages.filter((m) => m.kind === 'questions').length;
   const cards = choices();
+  const previous = json.parse<Brief | null>(r.brief, null);
+  const last = messages.at(-1);
+  const justification = last?.kind === 'justification';
 
   let log: ProgressStep[] = [];
   const save = () => run('UPDATE triage_sessions SET log = ? WHERE id = ?', [JSON.stringify(log), id]);
@@ -292,78 +620,87 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
     save();
   };
 
-  step(firstTurn ? 'Prise en compte de votre demande' : 'Prise en compte de votre réponse');
+  step(firstTurn ? 'Prise en compte de votre demande' : justification ? 'Prise en compte de votre justification' : 'Prise en compte de votre réponse');
   done(firstTurn && profiles.length ? [`${plural(profiles.length, 'fichier')} joint${profiles.length > 1 ? 's' : ''}`] : undefined);
   if (firstTurn && profiles.length) {
     step('Analyse de vos fichiers');
     done(profiles.map(fileLine));
   }
 
-  const provider = await providerForUser(user.id, 'light');
-  const req = buildTriageRequest({ userId: user.id, cards, messages, profiles, mustDecide: asked >= TRIAGE_MAX_QUESTIONS });
+  // Outils existants proches du besoin : relus à chaque tour (le besoin se précise).
+  step("Recherche de ce qui existe déjà");
+  const need = messages.filter((m) => m.role === 'user').map((m) => m.text).join('\n');
+  const candidates = await gatherCandidates(user, need);
+  run('UPDATE triage_sessions SET candidates = ? WHERE id = ?', [JSON.stringify(candidates), id]);
+  done(candidates.length ? candidates.map((c) => `${c.kind === 'app' ? 'Application' : c.kind === 'agent' ? 'Agent IA' : 'Workflow'} : ${c.name}`) : ['Aucun outil proche']);
+
+  const provider = await providerForUser(user.id, 'analysis');
+  const threshold = confidenceThreshold();
+  const req = buildTriageRequest({
+    userId: user.id,
+    cards,
+    messages,
+    profiles,
+    mustPropose: rounds >= TRIAGE_MAX_ROUNDS,
+    brief: previous,
+    candidates,
+    threshold,
+    justification,
+  });
   step("Réflexion de l'IA sur votre besoin", estimate('analyze', provider.model));
-  // Avancement d'après la réponse reçue au fil de l'eau : chaque partie annonce l'étape suivante.
-  let phase = 'think' as 'think' | 'summary' | 'scores' | 'question';
+  let phase = 'think' as 'think' | 'questions' | 'scenarios';
   req.onText = (text) => {
-    if (phase === 'think' && /"status"\s*:\s*"question"/.test(text)) {
-      phase = 'question';
-      step('Question pour préciser votre besoin');
-    } else if (phase === 'think' && text.includes('"summary"')) {
-      phase = 'summary';
-      step('Récapitulatif du besoin');
-    }
-    if ((phase === 'think' || phase === 'summary') && text.includes('"scores"')) {
-      phase = 'scores';
-      step('Ma recommandation');
+    if (phase === 'think' && /"status"\s*:\s*"questions?"/.test(text)) {
+      phase = 'questions';
+      step('Questions pour préciser votre besoin');
+    } else if (phase === 'think' && text.includes('"scenarios"')) {
+      phase = 'scenarios';
+      step('Scénarios, du plus sobre au plus lourd');
     }
   };
 
-  let reply: z.infer<typeof ReplySchema>;
+  let reply: Reply;
   try {
     const res = await callLlm(provider, req, undefined, user.id);
     reply = ReplySchema.parse(parseJsonObject(res.text));
   } catch (e) {
     if (e instanceof z.ZodError || e instanceof SyntaxError || (e instanceof Error && e.message.startsWith('Aucun objet JSON')))
-      throw new UserError("Le modèle d'IA a répondu dans un format inattendu. Renvoyez votre message ; si le problème persiste, choisissez un autre modèle dans vos préférences.");
+      throw new UserError("Le modèle d'IA a répondu dans un format inattendu. Renvoyez votre message.");
     throw new UserError(llmUserMessage(e, 'analyser votre besoin'));
   }
+  const brief = mergeBrief(previous ?? emptyBrief(), reply.brief);
 
-  if (reply.status === 'question' && reply.question && asked < TRIAGE_MAX_QUESTIONS) {
-    if (phase !== 'question') step('Question pour préciser votre besoin');
-    done();
-    messages.push({ role: 'assistant', kind: 'question', text: reply.question.trim(), choices: reply.choices.map((c) => c.trim()).filter(Boolean).slice(0, 5) });
-    run("UPDATE triage_sessions SET messages = ?, status = 'idle' WHERE id = ?", [JSON.stringify(messages), id]);
+  const questions = (reply.questions.length ? reply.questions : reply.question ? [{ question: reply.question, choices: reply.choices }] : [])
+    .map((q) => ({ question: q.question.trim(), choices: q.choices.map((c) => c.trim()).filter(Boolean).slice(0, 5) }))
+    .filter((q) => q.question)
+    .slice(0, TRIAGE_MAX_QUESTIONS);
+  if (reply.status === 'questions' && questions.length && rounds < TRIAGE_MAX_ROUNDS && !justification) {
+    if (phase !== 'questions') step('Questions pour préciser votre besoin');
+    done([plural(questions.length, 'question')]);
+    messages.push({ role: 'assistant', kind: 'questions', text: questions.length > 1 ? 'Quelques questions pour bien comprendre votre besoin :' : questions[0].question, questions });
+    run("UPDATE triage_sessions SET messages = ?, brief = ?, status = 'idle' WHERE id = ?", [JSON.stringify(messages), JSON.stringify(brief), id]);
+    audit(user.id, 'triage.questions', 'triage', id, { questions: questions.length });
     return;
   }
 
-  // Notes : types connus seulement, bornées ; la recommandation est le type désigné, à défaut le mieux noté.
-  const scores = reply.scores
-    .filter((s, i, all) => cards.some((c) => c.id === s.card) && all.findIndex((x) => x.card === s.card) === i)
-    .map((s) => ({
-      cardId: s.card,
-      score: Math.max(0, Math.min(100, Math.round(s.score))),
-      pros: s.pros.map((p) => p.trim()).filter(Boolean).slice(0, 4),
-      cons: s.cons.map((c) => c.trim()).filter(Boolean).slice(0, 4),
-    }));
-  const best = [...scores].sort((a, b) => b.score - a.score)[0];
-  const card = cards.find((c) => c.id === reply.card) ?? cards.find((c) => c.id === best?.cardId);
-  if (!card || !reply.summary?.trim() || !reply.why?.trim())
-    throw new UserError("Le modèle d'IA n'a pas su conclure. Renvoyez votre message, ou choisissez directement le type de création.");
-  scores.sort((a, b) => Number(b.cardId === card.id) - Number(a.cardId === card.id) || b.score - a.score);
-  if (phase === 'think') step('Récapitulatif du besoin');
-  if (phase !== 'scores') step('Ma recommandation');
-  done([`${card.title}${scores[0]?.cardId === card.id ? ` : ${scores[0].score}/100` : ''}`]);
-
-  const decision: TriageDecision = {
-    cardId: card.id,
-    why: reply.why.trim(),
-    summary: reply.summary.trim().slice(0, 4000),
-    scores,
-    ...(reply.mixed?.trim() ? { mixed: reply.mixed.trim() } : {}),
-  };
-  messages.push({ role: 'assistant', kind: 'decision', text: decision.why });
-  run("UPDATE triage_sessions SET messages = ?, decision = ?, status = 'idle' WHERE id = ?", [JSON.stringify(messages), JSON.stringify(decision), id]);
-  audit(user.id, 'triage.decision', 'triage', id, { card: card.id, scores: scores.map((s) => `${s.cardId}:${s.score}`) });
+  if (phase !== 'scenarios') step('Scénarios, du plus sobre au plus lourd');
+  const proposal = checkProposal(reply, candidates, threshold);
+  if (!proposal.scenarios.length || !proposal.recommended)
+    throw new UserError("Le modèle d'IA n'a pas su proposer de scénario réalisable. Renvoyez votre message avec une précision, ou choisissez directement le type de création.");
+  const rec = proposal.scenarios.find((s) => s.id === proposal.recommended)!;
+  done([...proposal.scenarios.map((s) => `${s.title} : ${s.confidence}/100${s.choosable ? '' : ' (à justifier)'}`), ...proposal.dropped.map((d) => `Écarté : ${d.title} (${d.reason})`)]);
+  const text = proposal.justificationReview
+    ? `${proposal.justificationReview.accepted ? 'Votre justification change la proposition' : 'Votre justification ne change pas la proposition'} : ${proposal.justificationReview.reason}`
+    : proposal.why || rec.summary;
+  messages.push({ role: 'assistant', kind: 'proposal', text });
+  run("UPDATE triage_sessions SET messages = ?, decision = ?, brief = ?, status = 'idle' WHERE id = ?", [JSON.stringify(messages), JSON.stringify(proposal), JSON.stringify(brief), id]);
+  audit(user.id, 'triage.proposal', 'triage', id, {
+    recommended: rec.title,
+    scenarios: proposal.scenarios.map((s) => `${s.level}:${s.confidence}${s.choosable ? '' : ':locked'}`),
+    ai: proposal.aiNeed.needed,
+    dropped: proposal.dropped.length,
+    ...(proposal.justificationReview ? { justification: proposal.justificationReview.accepted } : {}),
+  });
 }
 
 // ------------------------------------------------------------------ Passage à la création
@@ -376,22 +713,109 @@ function filesFor(r: Row, accepted: string[]): SampleFile[] {
     .map((f) => ({ name: f.name, data: readFileSync(f.path) }));
 }
 
-/** Crée l'application ou le workflow choisi, avec le récapitulatif comme demande : la conversation de création démarre aussitôt. */
-export function createFromTriage(id: string, user: User, cardId: string): { kind: 'tool' | 'workflow' | 'agent'; id: string } {
+export type CreatedFromTriage =
+  | { kind: 'tool' | 'workflow' | 'agent'; id: string }
+  | { kind: 'open'; url: string }
+  | { kind: 'solution'; id: string };
+
+/** Composants réutilisés tels quels, cités dans la demande de création pour que la fabrique s'en serve. */
+function reuseNote(s: Scenario): string {
+  const reused = s.components.filter((c) => c.action === 'reuse');
+  if (!reused.length) return '';
+  const lines = reused.map((c) => `- ${c.kind === 'agent' ? "l'agent IA" : c.kind === 'workflow' ? 'le workflow' : "l'application"} existant « ${c.name} » (identifiant ${c.ref}) : ${c.role}`);
+  return `\n\nÀ réutiliser tel quel :\n${lines.join('\n')}`;
+}
+
+/** Point d'extension : création d'une solution (lot 3, server/src/solutions). */
+let solutionFactory: ((triageId: string, user: User, scenario: Scenario, brief: Brief | null, files: SampleFile[]) => string) | null = null;
+export function registerSolutionFactory(f: typeof solutionFactory) {
+  solutionFactory = f;
+}
+
+/**
+ * Lance le scénario choisi : il doit être choisissable (le plus sobre qui répond au besoin, ou rendu choisissable par
+ * une justification). Un seul composant : la création part comme avant, avec la demande du scénario et les fichiers ;
+ * rien à créer : on ouvre l'outil existant ; plusieurs composants : une solution.
+ */
+export function createFromTriage(id: string, user: User, scenarioId: string): CreatedFromTriage {
   const r = ownTriage(id, user);
-  const decision = json.parse<TriageDecision | null>(r.decision, null);
-  if (r.status === 'working' || !decision) throw new UserError("Attendez la recommandation de l'IA avant de lancer la création.", 409);
-  const card = choices().find((c) => c.id === cardId);
-  if (!card) throw new UserError('Type de création inconnu', 404);
-  const files = filesFor(r, card.acceptedFiles);
-  const created =
-    card.kind === 'workflow'
-      ? { kind: 'workflow' as const, id: createFromDescription(user, decision.summary, files) }
-      : card.kind === 'agent'
-        ? { kind: 'agent' as const, id: createAgentDraft(user, decision.summary, files) }
-        : { kind: 'tool' as const, id: createSession({ user, cardId: card.id, description: decision.summary, files }) };
-  audit(user.id, 'triage.create-from', 'triage', id, { card: card.id, recommended: decision.cardId, created: created.id });
+  const proposal = proposalOf(r);
+  if (r.status === 'working' || !proposal) throw new UserError("Attendez la proposition de l'IA avant de lancer la création.", 409);
+  const s = proposal.scenarios.find((x) => x.id === scenarioId);
+  if (!s) throw new UserError('Scénario introuvable', 404);
+  if (!s.choosable) throw new UserError('Un scénario plus sobre répond à votre besoin : justifiez ce choix pour que l’assistant le réexamine.', 403, 'justify');
+  const brief = json.parse<Brief | null>(r.brief, null);
+  let created: CreatedFromTriage;
+  if (s.solution) {
+    if (!solutionFactory) throw new UserError("Les solutions ne sont pas encore ouvertes : choisissez un scénario à un seul composant.", 503);
+    created = { kind: 'solution', id: solutionFactory(id, user, s, brief, filesFor(r, acceptedForAll())) };
+  } else {
+    created = createSingle(r, user, s);
+  }
+  audit(user.id, 'triage.create-from', 'triage', id, { scenario: s.title, level: s.level, created: 'id' in created ? created.id : created.url });
   return created;
+}
+
+function acceptedForAll(): string[] {
+  return [...new Set(choices().flatMap((c) => c.acceptedFiles))];
+}
+
+function appCard(): CreationCard {
+  const card = choices().find((c) => c.kind === 'tool');
+  if (!card) throw new UserError("Les applications ne sont pas ouvertes.", 503);
+  return card;
+}
+
+function createSingle(r: Row, user: User, s: Scenario): CreatedFromTriage {
+  const owned = s.components.filter((c) => c.action !== 'reuse');
+  if (!owned.length) {
+    const c = s.components[0];
+    if (c.kind === 'app') {
+      const t = getTool(c.ref!);
+      if (!t || !canView(t, user)) throw new UserError('Outil introuvable', 404);
+      return { kind: 'open', url: `/outils/${t.id}` };
+    }
+    if (c.kind === 'agent') {
+      const a = getAgent(c.ref!);
+      if (!a || !canUseAgent(a, user)) throw new UserError('Agent introuvable', 404);
+      return { kind: 'open', url: `/studio/${a.id}` };
+    }
+    return { kind: 'open', url: `/workflows/${c.ref}` };
+  }
+  const c = owned[0];
+  const request = `${s.request}${reuseNote(s)}`;
+  if (c.kind === 'app') {
+    if (c.action === 'adapt') {
+      const t = getTool(c.ref!);
+      if (!t || !canView(t, user)) throw new UserError('Outil introuvable', 404);
+      const mine = t.owner_id === user.id;
+      if (!mine && t.visibility !== 'public') throw new UserError("Seuls vos outils et ceux du catalogue s'adaptent.", 403);
+      return { kind: 'tool', id: createSession({ user, cardId: t.card_id, description: request, files: filesFor(r, appCard().acceptedFiles), baseToolId: t.id, mode: mine ? 'version' : 'duplicate' }) };
+    }
+    const card = appCard();
+    return { kind: 'tool', id: createSession({ user, cardId: card.id, description: request, files: filesFor(r, card.acceptedFiles) }) };
+  }
+  if (c.kind === 'workflow') {
+    const files = filesFor(r, acceptedExtensions());
+    if (c.action === 'adapt') {
+      sendAssistantMessage(c.ref!, user, request, files);
+      return { kind: 'workflow', id: c.ref! };
+    }
+    return { kind: 'workflow', id: createFromDescription(user, request, files) };
+  }
+  const card = choices().find((x) => x.kind === 'agent');
+  const files = filesFor(r, card?.acceptedFiles ?? []);
+  if (c.action === 'adapt') {
+    const a = getAgent(c.ref!);
+    if (a && canEditAgent(a, user)) {
+      const draft = draftForAgent(a.id, user);
+      sendDraftMessage(draft, user, request, files);
+      return { kind: 'agent', id: draft };
+    }
+    // Agent du catalogue : un nouvel agent, inspiré de celui-ci.
+    return { kind: 'agent', id: createAgentDraft(user, `${request}\n\nS'inspirer de l'agent du catalogue « ${c.name} » (identifiant ${c.ref}).`, files) };
+  }
+  return { kind: 'agent', id: createAgentDraft(user, request, files) };
 }
 
 /** Filet de bascule : la demande d'application (réponses et fichiers compris) devient la première demande d'un workflow. */
@@ -406,7 +830,24 @@ export function sessionToWorkflow(sessionId: string, user: User): { id: string }
 
 // ------------------------------------------------------------------ Consigne
 
-export function buildTriageRequest(args: { userId?: number; cards: CreationCard[]; messages: TriageMessage[]; profiles: FileProfile[]; mustDecide: boolean }): LlmRequest {
+function exchangeLine(m: TriageMessage): string {
+  if (m.role === 'user') return m.kind === 'justification' ? `Justification (pour le scénario « ${m.scenario} ») : ${m.text}` : `Utilisateur : ${m.text}`;
+  if (m.kind === 'questions' && m.questions?.length)
+    return m.questions.map((q) => `Assistant : ${q.question}${q.choices.length ? ` (réponses proposées : ${q.choices.join(' / ')})` : ''}`).join('\n');
+  return `Assistant : ${m.text}`;
+}
+
+export function buildTriageRequest(args: {
+  userId?: number;
+  cards: CreationCard[];
+  messages: TriageMessage[];
+  profiles: FileProfile[];
+  mustPropose: boolean;
+  brief?: Brief | null;
+  candidates?: Candidate[];
+  threshold?: number;
+  justification?: boolean;
+}): LlmRequest {
   // Textes : prompts/triage.yaml.
   const types = args.cards.map((c) => {
     const scope = scopeOf(c, args.userId);
@@ -419,9 +860,17 @@ export function buildTriageRequest(args: { userId?: number; cards: CreationCard[
       cadre: scope ? scope.replace(/^/gm, '    ') : '',
     });
   });
-  const system = renderPrompt('triage', 'system', { types: types.join('\n'), questions_max: TRIAGE_MAX_QUESTIONS, doit_decider: args.mustDecide });
+  const system = renderPrompt('triage', 'system', {
+    types: types.join('\n'),
+    questions_max: TRIAGE_MAX_QUESTIONS,
+    doit_proposer: args.mustPropose,
+    seuil: args.threshold ?? confidenceThreshold(),
+    justification: Boolean(args.justification),
+  });
   const user = renderPrompt('triage', 'user', {
-    echange: args.messages.map((m) => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} : ${m.text}${m.choices?.length ? ` (réponses proposées : ${m.choices.join(' / ')})` : ''}`).join('\n'),
+    cahier: briefText(args.brief ?? null),
+    existants: (args.candidates ?? []).map(candidateLine).join('\n'),
+    echange: args.messages.map(exchangeLine).join('\n'),
     donnees: buildDataBlock(args.profiles),
   });
   return { purpose: 'triage', system, messages: [{ role: 'user', content: user }], json: true, temperature: 0.1 };

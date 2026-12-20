@@ -386,33 +386,108 @@ export class MockProvider implements LlmProvider {
   }
 
   /** Orientation simulée : une question qui départage, puis une recommandation d'après les mots de l'utilisateur. */
+  /**
+   * Assistant de conception simulé (ADR-004) : cahier du besoin, série de questions tant que le besoin est vague, test de
+   * nécessité de l'IA, puis scénarios du plus sobre au plus lourd. Indices tirés des mots de l'échange :
+   * écran (saisi, formulaire…) et traitement automatique (chaque mois, dossier…) ensemble → solution ; documents variés
+   * (factures de plusieurs fournisseurs, texte libre, « ils changent ») → IA nécessaire ; « [[mock:reutiliser]] » →
+   * scénario « rien à créer » sur le premier outil existant ; une justification qui parle de formats qui changent est acceptée.
+   */
   private triage(system: string, user: string): string {
     const cards = [...system.matchAll(/- Identifiant : (\S+)\n {2}Nature : (\w+)/g)].map(([, id, kind]) => ({ id, kind }));
     const echange = section(user, 'Échange');
-    const said = echange.split('\n').filter((l) => l.startsWith('Utilisateur : ')).join('\n');
-    const asked = echange.split('\n').filter((l) => l.startsWith('Assistant : ')).length;
-    const workflow = WORKFLOW_HINT.test(said) || /tout seul|sans écran|dossier/i.test(said);
-    const tool = /écran|saisi|formulaire|calculat|consulter|imprim|graphique|une personne/i.test(said);
-    if (!workflow && !tool && asked === 0 && !system.includes('réponds maintenant'))
-      return JSON.stringify({
-        status: 'question',
-        question: 'Quelqu’un utilisera-t-il un écran pour saisir ou consulter, ou le traitement doit-il simplement produire des fichiers ?',
-        choices: ['Une personne utilise un écran', 'Il doit produire des fichiers tout seul'],
-      });
-    const pick = cards.find((c) => c.kind === (workflow && !tool ? 'workflow' : 'application')) ?? cards[0];
+    const lines = echange.split('\n');
+    // Réponses à une série de questions (« question → réponse ») : seule la réponse compte.
+    const said = lines
+      .filter((l) => l.startsWith('Utilisateur : ') || l.startsWith('Justification') || l.includes(' → '))
+      .map((l) => (l.includes(' → ') ? l.slice(l.lastIndexOf(' → ') + 3) : l))
+      .join('\n');
+    const asked = lines.filter((l) => l.startsWith('Assistant : ')).length;
+    const justification = lines.filter((l) => l.startsWith('Justification')).at(-1) ?? '';
+    const existing = [...section(user, 'Outils existants \\(réutilisables\\)').matchAll(/^- \[(app|workflow|agent):([^\]]+)\] ([^(]+?) \(/gm)].map(([, kind, id, name]) => ({ kind, id, name: name.trim() }));
+    const batch = WORKFLOW_HINT.test(said) || /tout seul|sans écran|dossier|chaque nuit|planifi/i.test(said);
+    const screen = /écran|saisi|formulaire|calculat|consulter|imprim|graphique|une personne/i.test(said);
+    const accepted = /changent|différent|varié/i.test(justification);
+    const ai = /plusieurs fournisseurs|nombreux fournisseurs|mises? en page|texte libre|courriers?|ils changent|\[\[mock:ia\]\]/i.test(said) || accepted;
+    const hasApp = cards.some((c) => c.kind === 'application');
+    const hasWorkflow = cards.some((c) => c.kind === 'workflow');
+    const hasAgent = cards.some((c) => c.kind === 'agent');
     const first = said.split('\n')[0]?.replace(/^Utilisateur : /, '') ?? '';
-    // Champs dans l'ordre demandé : récapitulatif, notes, recommandation.
+    const brief = {
+      utilisateurs: { state: screen ? 'clair' : 'hypothese', text: screen ? 'Une personne utilise un écran (simulation).' : 'Le demandeur (simulation).' },
+      declencheur: { state: batch ? 'clair' : 'a_preciser', text: batch ? 'Un traitement régulier ou l’arrivée de fichiers (simulation).' : '' },
+      donnees: { state: 'clair', text: first.slice(0, 200) },
+      regles: { state: 'hypothese', text: 'Règles décrites par l’utilisateur (simulation).' },
+      resultats: { state: 'hypothese', text: 'Un résultat à consulter ou un fichier (simulation).' },
+      volumes: { state: 'a_preciser', text: '' },
+      cas_particuliers: { state: 'a_preciser', text: '' },
+      acces: { state: 'hypothese', text: 'Le demandeur seulement (simulation).' },
+    };
+    if (!batch && !screen && asked === 0 && !system.includes('réponds maintenant'))
+      return JSON.stringify({
+        status: 'questions',
+        brief,
+        questions: [
+          {
+            question: 'Quelqu’un utilisera-t-il un écran pour saisir ou consulter, ou le traitement doit-il simplement produire des fichiers ?',
+            choices: ['Une personne utilise un écran', 'Il doit produire des fichiers tout seul'],
+          },
+          { question: 'Les fichiers ont-ils toujours les mêmes colonnes ?', choices: ['Oui, toujours les mêmes', 'Non, ils changent'] },
+        ],
+      });
+    const component = (kind: string, action = 'create', name = '', role = '', ref = '') => ({ kind, action, ref, name, role });
+    const single = screen || !hasWorkflow ? component('app', 'create', 'Application', 'Un écran pour saisir et consulter (simulation)') : component('workflow', 'create', 'Workflow', 'Traite les fichiers sans écran (simulation)');
+    const both = screen && batch && hasApp && hasWorkflow;
+    const scenarios: Record<string, unknown>[] = [];
+    if (/\[\[mock:reutiliser\]\]/.test(said) && existing[0])
+      scenarios.push({ title: `Utiliser « ${existing[0].name} »`, summary: 'Un outil existant fait déjà cela (simulation).', components: [component(existing[0].kind, 'reuse', existing[0].name, 'Répond déjà au besoin', existing[0].id)], exchanges: '', confidence: 82, covers: ['Le besoin principal'], not_covered: [], ai_reason: '', request: '' });
+    scenarios.push({
+      title: single.kind === 'app' ? 'Une application seule' : 'Un workflow seul',
+      summary: 'Le plus simple, sans IA à l’usage (simulation).',
+      components: [single],
+      exchanges: '',
+      confidence: both ? 40 : ai ? (accepted ? 35 : 50) : 85,
+      covers: ['Le traitement décrit'],
+      not_covered: both ? ['Le traitement automatique et l’écran ensemble'] : ai ? ['Les documents aux formats variés'] : [],
+      ai_reason: '',
+      request: `Je voudrais : ${first}`,
+    });
+    if (hasAgent)
+      scenarios.push({
+        title: 'Avec un agent IA',
+        summary: 'Un agent lit les documents variés (simulation).',
+        components: [single, component('agent', 'create', 'Agent de lecture', 'Lit les documents aux mises en page différentes')],
+        exchanges: 'L’agent rend des champs structurés au composant (simulation).',
+        confidence: ai ? 86 : 70,
+        covers: ['Le traitement décrit', 'Les documents variés'],
+        not_covered: [],
+        ai_reason: 'Les documents viennent d’émetteurs différents, aux mises en page variées (simulation).',
+        request: `Je voudrais : ${first} (avec un agent qui lit les documents)`,
+      });
+    if (both)
+      scenarios.push({
+        title: 'Une application et un workflow',
+        summary: 'Une application pour saisir, un workflow pour traiter (simulation).',
+        components: [component('app', 'create', 'Application de saisie', 'Saisie et consultation'), component('workflow', 'create', 'Traitement', 'Traitement automatique')],
+        exchanges: 'L’application dépose les demandes dans un espace de la solution, le workflow les traite (simulation).',
+        confidence: 88,
+        covers: ['La saisie', 'Le traitement automatique'],
+        not_covered: [],
+        ai_reason: '',
+        request: `Je voudrais : ${first}`,
+      });
     return JSON.stringify({
-      status: 'decision',
-      summary: `Je voudrais : ${first}`,
-      scores: cards.map((c) => ({
-        card: c.id,
-        score: c.id === pick?.id ? 85 : 30,
-        pros: [c.kind === 'workflow' ? 'Enchaîne des étapes sur des fichiers (simulation)' : 'Un écran pour saisir ou consulter (simulation)'],
-        cons: c.id === pick?.id ? [] : ['Correspond moins à ce que vous décrivez (simulation)'],
-      })),
-      card: pick?.id ?? '',
-      why: pick?.kind === 'workflow' ? 'Votre traitement enchaîne des étapes sur des fichiers, sans écran à utiliser (simulation).' : 'Vous avez besoin d’un écran pour saisir ou consulter (simulation).',
+      status: 'proposal',
+      brief,
+      ai_need: {
+        needed: ai,
+        reason: ai ? 'Les documents ont des mises en page différentes : des règles ne suffisent pas (simulation).' : 'Les données ont toujours la même structure : des règles suffisent (simulation).',
+        checks: [{ question: 'Les fichiers ont-ils toujours la même structure ?', answer: ai ? 'Non' : 'Oui', points_to_ai: ai }],
+      },
+      scenarios: scenarios.map((x, i) => ({ id: `s${i + 1}`, ...x })),
+      recommended: 's1',
+      why: 'La réponse la plus simple qui couvre votre besoin (simulation).',
+      ...(justification ? { justification_review: { accepted, reason: accepted ? 'Des formats qui changent demandent une lecture souple (simulation).' : 'Cela ne change pas le besoin (simulation).' } } : {}),
     });
   }
 

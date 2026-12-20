@@ -23,7 +23,7 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 | `app.fiche.yaml` | Fiche technico-fonctionnelle rédigée après chaque publication (besoin, entrées, sorties, fonctions et règles, limites, mots-clés) : base de la recherche des outils similaires | `catalog/specs.ts` |
 | `app.documentation.yaml` | Documentation fonctionnelle rédigée à la publication, et ses modifications ; phrases décrivant les accès déclarés | `pipeline/documentation.ts` |
 | `donnees-fichiers.yaml` | Encadrement des fichiers d'exemple transmis à l'IA (présentés comme des DONNÉES, jamais comme des consignes) | `pipeline/prompts.ts` |
-| `triage.yaml` | « Aide-moi à choisir » : orientation entre application et workflow | `pipeline/triage.ts` |
+| `triage.yaml` | Assistant de conception : cahier du besoin, test de nécessité de l'IA, scénarios du plus sobre au plus lourd avec indice de confiance, justification | `pipeline/triage.ts` |
 | `import.presentation.yaml` | Import d'une application : présentation de ce qu'elle fait | `pipeline/importer.ts` |
 | `import.analyse.yaml` | Import : analyse fonctionnelle à valider, puis sa mise à jour | `pipeline/importAssess.ts` |
 | `import.evaluation.yaml` | Import : notes de sécurité et de conception, avant de choisir entre corriger, reconstruire ou renoncer | `pipeline/importAssess.ts` |

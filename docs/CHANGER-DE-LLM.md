@@ -52,8 +52,8 @@ Le tableau croise ces modèles avec les usages et les capacités, à cocher :
 
 | Usage | Appels |
 | --- | --- |
-| Tâches légères | « Aide-moi à choisir », réponses aux questions sur une application, documentation et fiches des applications et des agents |
-| Analyse | analyse d'une demande d'outil ou de workflow, scénario, conception d'un agent, import |
+| Tâches légères | Réponses aux questions sur une application, documentation et fiches des applications et des agents |
+| Analyse | assistant de conception, analyse d'une demande d'outil ou de workflow, scénario, conception d'un agent, import |
 | Fabrication | code des outils (génération, réparation), plans de workflow, connecteurs |
 | Relecture | relecture du code, juge des cas de test des agents |
 | Agents | conversations avec les agents IA, cartes « agent » des workflows |

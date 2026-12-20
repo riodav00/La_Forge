@@ -466,7 +466,7 @@ CREATE TABLE IF NOT EXISTS workflow_attachments (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- « Aide-moi à choisir » : courte conversation qui oriente vers un outil ou un workflow (pipeline/triage.ts).
+-- Assistant de conception (ADR-004, ancien « Aide-moi à choisir ») : cahier du besoin et scénarios (pipeline/triage.ts).
 -- Fichiers déposés sous data/triage/<id>/, repris par la création puis purgés après 24 h.
 CREATE TABLE IF NOT EXISTS triage_sessions (
   id TEXT PRIMARY KEY,
@@ -474,7 +474,9 @@ CREATE TABLE IF NOT EXISTS triage_sessions (
   messages TEXT NOT NULL DEFAULT '[]',      -- JSON : échange (rôle, texte, choix proposés)
   files TEXT NOT NULL DEFAULT '[]',         -- JSON : [{name, path}]
   profiles TEXT NOT NULL DEFAULT '[]',      -- JSON : profils des fichiers (pipeline/profile.ts)
-  decision TEXT,                            -- JSON : carte recommandée, raisons, notes, récapitulatif
+  decision TEXT,                            -- JSON : proposition (scénarios vérifiés par la Forge, test de nécessité de l'IA)
+  brief TEXT,                               -- JSON : cahier du besoin (8 sections, état de chacune)
+  candidates TEXT,                          -- JSON : outils existants proposés à l'IA (liste fermée des réutilisables)
   status TEXT NOT NULL DEFAULT 'idle',      -- idle | working | error
   log TEXT,                                 -- JSON : avancement (pipeline/progress.ts)
   error TEXT,
@@ -586,7 +588,10 @@ function migrate(d: DatabaseSync): void {
   }
   // Appels de connecteurs faits par une exécution de workflow (ADR-002).
   if (!columns('connector_calls').includes('workflow_run_id')) d.exec('ALTER TABLE connector_calls ADD COLUMN workflow_run_id INTEGER');
-  // « Aide-moi à choisir » en tâche de fond : état et avancement.
+  // Assistant de conception en tâche de fond : état et avancement.
+  if (!columns('triage_sessions').includes('brief'))
+    d.exec(`ALTER TABLE triage_sessions ADD COLUMN brief TEXT;
+            ALTER TABLE triage_sessions ADD COLUMN candidates TEXT;`);
   if (!columns('triage_sessions').includes('status'))
     d.exec(`ALTER TABLE triage_sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'idle';
             ALTER TABLE triage_sessions ADD COLUMN log TEXT;
