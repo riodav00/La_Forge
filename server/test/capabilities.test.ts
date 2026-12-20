@@ -324,7 +324,7 @@ describe('contexte utilisateur conservé par la Forge', () => {
       const { allowedCapabilities } = await import('../src/core/capabilities.ts');
       const allowed = allowedCapabilities(loadSkillFromDisk('html-app'));
       // Impression et messages n'ont pas d'interrupteur général : ils ne dépendent que du skill.
-      expect(allowed).toEqual(['settings', 'connector', 'print', 'dialogs']);
+      expect(allowed).toEqual(['settings', 'connector', 'print', 'dialogs', 'workflow']);
       expect(caps(await check(pack(doc(GOOD), CAPS), allowed)).verdict).toBe('fail');
     } finally {
       setAppConfig({ capabilities: before });

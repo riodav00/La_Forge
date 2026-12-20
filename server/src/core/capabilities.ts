@@ -23,7 +23,7 @@ import { sha256 } from './dependencies.ts';
 import type { Skill } from './skills.ts';
 
 /** Capacités qu'un skill (et la plateforme) peut autoriser. */
-export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage', 'agent'] as const;
+export const CAPABILITY_KINDS = ['local-folder', 'settings', 'connector', 'print', 'dialogs', 'storage', 'agent', 'workflow'] as const;
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
 
 export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
@@ -34,6 +34,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   dialogs: 'messages et questions affichés par la Forge',
   storage: 'espaces de stockage conservés par la Forge (données et fichiers)',
   agent: 'agents IA (conversation affichée par la Forge, tâches)',
+  workflow: 'workflows lancés par l\'application (avec les droits de son utilisateur)',
 };
 
 /** Capacités sans interrupteur général : sans accès à des données, elles ne dépendent que du skill. */
@@ -42,6 +43,7 @@ const ALWAYS_PERMITTED: readonly CapabilityKind[] = ['print', 'dialogs'];
 /** Extensions que l'hôte accepte d'ÉCRIRE dans un dossier (jamais d'exécutable, de script ni de page web) : mêmes règles pour les workflows. */
 export { WRITE_EXTENSIONS } from '../workflows/plan.ts';
 import { WRITE_EXTENSIONS } from '../workflows/plan.ts';
+import { workflowSettings } from '../workflows/settings.ts';
 
 const ext = z
   .string()
@@ -95,9 +97,12 @@ export const CapabilitiesSchema = z
     stores: z.array(StoreSchema).max(6).optional(),
     /** Agents du Studio utilisés par l'outil (forge.agent('id')), par leur identifiant (ADR-003). */
     agents: z.array(z.string().regex(/^[A-Za-z0-9_-]{6,40}$/, 'identifiant d\'agent invalide')).max(5).optional(),
+    /** Workflows lancés par l'outil (forge.workflow('id')), par leur identifiant (ADR-004, lot 2). */
+    workflows: z.array(z.string().regex(/^[A-Za-z0-9_-]{6,40}$/, 'identifiant de workflow invalide')).max(5).optional(),
   })
   .superRefine((c, ctx) => {
     if (c.agents && new Set(c.agents).size !== c.agents.length) ctx.addIssue({ code: 'custom', message: 'agents en double' });
+    if (c.workflows && new Set(c.workflows).size !== c.workflows.length) ctx.addIssue({ code: 'custom', message: 'workflows en double' });
     if (new Set(c.connectors).size !== c.connectors.length) ctx.addIssue({ code: 'custom', message: 'opérations de connecteurs en double' });
     const ids = c.slots.map((s) => s.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: 'identifiants d\'emplacements en double' });
@@ -123,7 +128,7 @@ export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 export const NO_CAPABILITIES: Capabilities = { slots: [], settings: false, connectors: [] };
 
 export function isEmpty(c: Capabilities | undefined | null): boolean {
-  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs && !c.stores?.length && !c.agents?.length);
+  return !c || (!c.slots.length && !c.settings && !c.connectors?.length && !c.print && !c.dialogs && !c.stores?.length && !c.agents?.length && !c.workflows?.length);
 }
 
 /** Forme canonique (ordre des clés fixe) : sert à l'empreinte et à l'insertion dans l'outil. */
@@ -137,6 +142,7 @@ export function canonical(c: Capabilities): Capabilities {
     ...(c.dialogs ? { dialogs: true } : {}),
     ...(c.stores?.length ? { stores: c.stores.map(canonicalStore) } : {}),
     ...(c.agents?.length ? { agents: [...c.agents].sort() } : {}),
+    ...(c.workflows?.length ? { workflows: [...c.workflows].sort() } : {}),
   };
 }
 
@@ -182,6 +188,7 @@ export function usedKinds(c: Capabilities): CapabilityKind[] {
   if (c.dialogs) out.add('dialogs');
   if (c.stores?.length) out.add('storage');
   if (c.agents?.length) out.add('agent');
+  if (c.workflows?.length) out.add('workflow');
   return [...out];
 }
 
@@ -250,7 +257,9 @@ export function allowedCapabilities(skill: Pick<Skill, 'capabilities'> | undefin
             ? platform.storage
             : k === 'agent'
               ? studioOpen()
-              : platform.connectors,
+              : k === 'workflow'
+                ? workflowSettings().enabled
+                : platform.connectors,
   );
 }
 

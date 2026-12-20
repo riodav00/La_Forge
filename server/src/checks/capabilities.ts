@@ -14,6 +14,7 @@ import { acceptedSdkVersion, acceptedWatchVersion, SDK_MIN_VERSION } from '../co
 import type { HtmlFacts } from './static.ts';
 import type { CheckResult, Finding } from './types.ts';
 import { agentBrief } from '../studio/lookup.ts';
+import { one } from '../core/db.ts';
 
 /** Règle par défaut, si la politique en base est antérieure à la règle (elle reste exécutée, bloquante). */
 export const CAPS_RULE: ResolvedRule = {
@@ -26,7 +27,7 @@ export const CAPS_RULE: ResolvedRule = {
 };
 
 const SLOT_METHODS: Record<string, 'read' | 'write'> = { 'forge.files': 'read', 'forge.save': 'write' };
-const OTHER_METHODS = new Set(['forge.ready', 'forge.slot']);
+const OTHER_METHODS = new Set(['forge.ready', 'forge.slot', 'forge.solution.settings']);
 const SETTINGS_METHODS = new Set(['forge.settings.get', 'forge.settings.set']);
 const DIALOG_METHODS = new Set(['forge.notify', 'forge.confirm']);
 /** Espaces de stockage : forge.data('id') (données), forge.store('id') (fichiers). */
@@ -68,9 +69,16 @@ export function capabilityCheck(
         findings.push({ message: `SDK de la Forge version ${version} : les messages demandent la version ${SDK_MIN_VERSION.dialogs} ou plus (republier l'outil)`, location });
       if (caps.agents?.length && version < SDK_MIN_VERSION.agents)
         findings.push({ message: `SDK de la Forge version ${version} : les agents demandent la version ${SDK_MIN_VERSION.agents} ou plus (republier l'outil)`, location });
+      if (caps.workflows?.length && version < SDK_MIN_VERSION.workflows)
+        findings.push({ message: `SDK de la Forge version ${version} : les workflows demandent la version ${SDK_MIN_VERSION.workflows} ou plus (republier l'outil)`, location });
       if (caps.stores?.length && version < SDK_MIN_VERSION.stores)
         findings.push({ message: `SDK de la Forge version ${version} : les espaces de stockage demandent la version ${SDK_MIN_VERSION.stores} ou plus (republier l'outil)`, location });
     }
+  }
+  for (const id of caps.workflows ?? []) {
+    const w = one<{ name: string; archived_at: string | null }>('SELECT name, archived_at FROM workflows WHERE id = ?', [id]);
+    if (!w) findings.push({ message: `Workflow « ${id} » inconnu` });
+    else if (w.archived_at) findings.push({ message: `Workflow « ${w.name} » archivé` });
   }
   for (const id of caps.agents ?? []) {
     const a = agentBrief(id);
@@ -86,12 +94,12 @@ export function capabilityCheck(
     declared || facts.sdkScripts.length
       ? facts.forgeUses
       : facts.forgeUses.filter(
-          (u) => u.kind === 'call' && (u.path in SLOT_METHODS || u.path in STORE_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call' || u.path === 'forge.agent'),
+          (u) => u.kind === 'call' && (u.path in SLOT_METHODS || u.path in STORE_METHODS || SETTINGS_METHODS.has(u.path) || DIALOG_METHODS.has(u.path) || u.path === 'forge.call' || u.path === 'forge.agent' || u.path === 'forge.workflow'),
         );
   for (const u of uses) {
     if (u.kind === 'indirect') {
       findings.push({
-        message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.data('…'), forge.store('…'), forge.confirm('…'), forge.notify('…') ou forge.agent('…') directement`,
+        message: `Usage indirect de forge (${u.path}) : appeler forge.files('…'), forge.save('…', …), forge.call('…', …), forge.settings, forge.data('…'), forge.store('…'), forge.confirm('…'), forge.notify('…'), forge.agent('…') ou forge.workflow('…') directement`,
         location: u.line,
       });
       continue;
@@ -123,6 +131,9 @@ export function capabilityCheck(
     } else if (u.path === 'forge.agent') {
       if (typeof u.slot !== 'string') findings.push({ message: "forge.agent() doit recevoir l'identifiant de l'agent écrit en toutes lettres (ex. forge.agent('a1b2c3d4e5'))", location: u.line });
       else if (!(caps.agents ?? []).includes(u.slot)) findings.push({ message: `forge.agent('${u.slot}') : agent non déclaré dans le manifeste ("agents")`, location: u.line });
+    } else if (u.path === 'forge.workflow') {
+      if (typeof u.slot !== 'string') findings.push({ message: "forge.workflow() doit recevoir l'identifiant du workflow écrit en toutes lettres (ex. forge.workflow('a1b2c3d4e5'))", location: u.line });
+      else if (!(caps.workflows ?? []).includes(u.slot)) findings.push({ message: `forge.workflow('${u.slot}') : workflow non déclaré dans le manifeste ("workflows")`, location: u.line });
     } else if (DIALOG_METHODS.has(u.path)) {
       if (!caps.dialogs) findings.push({ message: `${u.path}() : messages non déclarés dans le manifeste ("dialogs": true)`, location: u.line });
     } else if (!OTHER_METHODS.has(u.path)) {

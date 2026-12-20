@@ -76,7 +76,68 @@ export function ToolSidePanel({ host, config, onReloadTool }: { host: ForgeHost;
       <p className="aide volet-acces-intro">L'outil n'accède qu'à ce qui est listé ici.</p>
       {host.stores && <StoresSection host={host} onReloadTool={onReloadTool} />}
       <AccessSection host={host} config={config} />
+      {host.workflowInfos.length > 0 && <WorkflowsSection host={host} />}
     </aside>
+  );
+}
+
+// ------------------------------------------------------------------ Workflows lancés par l'outil (ADR-004, lot 2)
+
+/**
+ * Workflows que l'outil lance, avec les droits de l'utilisateur : dossiers utilisés (les siens s'il en choisit, sinon
+ * ceux de l'auteur quand ils lui sont ouverts) et ce que le workflow modifie.
+ */
+function WorkflowsSection({ host }: { host: ForgeHost }) {
+  const [error, setError] = useState<string | null>(null);
+  const bind = async (wf: string, loc: string, rootId: string | null) => {
+    setError(null);
+    try {
+      await host.bindWorkflowLocation(wf, loc, rootId);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <section className="volet-section">
+      <h4>Workflows</h4>
+      {host.workflowInfos.map((w) => (
+        <div key={w.id} className="acces-ligne acces-workflow">
+          <span className="badge info">Workflow</span>
+          <span className="acces-libelle">
+            {w.name}
+            <span className="aide">
+              {' '}
+              · {w.mode === 'simulation' ? 'essai : simulation, rien n’est écrit' : 'exécuté par la Forge avec vos droits'}
+              {w.writes.length > 0 && w.mode === 'real' ? ` · ${w.writes.join(' ; ')} (avec votre accord)` : ''}
+            </span>
+          </span>
+          {w.locations.length > 0 && (
+            <ul className="acces-herites">
+              {w.locations.map((l) => (
+                <li key={l.id} className={l.problem ? 'a-faire' : ''}>
+                  {l.label} :{' '}
+                  {l.problem ? <strong>{l.problem}</strong> : <>{l.root?.label}{l.folder ? ` / ${l.folder}` : ''}{l.personal ? ' (votre dossier)' : w.owner ? '' : " (dossier de l'auteur)"}</>}
+                  <select
+                    className="petit"
+                    aria-label={`Dossier pour « ${l.label} »`}
+                    value={l.personal || w.owner ? (l.root?.id ?? '') : ''}
+                    onChange={(e) => void bind(w.id, l.id, e.target.value || null)}
+                  >
+                    <option value="">{w.owner ? 'Choisir un dossier…' : "Dossier de l'auteur"}</option>
+                    {w.roots
+                      .filter((r) => (l.access === 'read' ? r.access !== 'write' : l.access === 'write' ? r.access !== 'read' : r.access === 'read_write'))
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>{r.label}</option>
+                      ))}
+                  </select>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+      {error && <div className="message erreur">{error}</div>}
+    </section>
   );
 }
 

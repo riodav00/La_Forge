@@ -77,3 +77,9 @@ l'échange et l'audit (`triage.justification`).
 Les appels sont journalisés (`purpose = triage`) et passent par l'usage « Analyse des demandes » (choix du modèle).
 Échanges et fichiers sont purgés après 24 h. Audit : `triage.create`, `triage.questions`, `triage.proposal`,
 `triage.justification`, `triage.create-from`.
+
+## Lancer un workflow depuis une application
+
+Une application lance un workflow de son concepteur avec `forge.workflow('id').run(valeurs)` (SDK 9). L'exécution
+tourne avec les droits de l'utilisateur. La Forge affiche le suivi, puis prévient l'utilisateur à la fin d'un
+traitement long. Détails : [CAPACITES.md](CAPACITES.md#workflows-lancés-par-lapplication-sdk-9-adr-004).

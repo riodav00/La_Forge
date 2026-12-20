@@ -182,19 +182,48 @@ function bindingProblem(loc: Location, root: FileRoot | null, userId: number): s
   return null;
 }
 
-/** État de chaque emplacement du plan pour ce workflow (liaisons de son auteur). */
-export function workflowBindings(workflowId: string, plan: Pick<Plan, 'locations'>, ownerId: number): BindingInfo[] {
+/**
+ * État de chaque emplacement du plan pour ce workflow : liaisons de son auteur, remplacées par les dossiers personnels
+ * de l'utilisateur s'il en a choisi (workflow lancé depuis une application, ADR-004 lot 2). Les droits sont ceux de
+ * `userId` : un dossier de l'auteur qui ne lui est pas ouvert n'est pas utilisable.
+ */
+export function workflowBindings(workflowId: string, plan: Pick<Plan, 'locations'>, userId: number): BindingInfo[] {
   const rows = all<{ location_id: string; root_id: string; folder: string }>('SELECT location_id, root_id, folder FROM workflow_bindings WHERE workflow_id = ?', [workflowId]);
+  const own = all<{ location_id: string; root_id: string; folder: string }>(
+    'SELECT location_id, root_id, folder FROM workflow_user_bindings WHERE workflow_id = ? AND user_id = ?',
+    [workflowId, userId],
+  );
   return plan.locations.map((loc) => {
-    const b = rows.find((r) => r.location_id === loc.id);
+    const b = own.find((r) => r.location_id === loc.id) ?? rows.find((r) => r.location_id === loc.id);
     const root = b ? fileRoot(b.root_id) : null;
     return {
       location: loc,
       root: root ? { id: root.id, label: root.label, path: root.path, access: root.access } : null,
       folder: b?.folder ?? '',
-      problem: bindingProblem(loc, root, ownerId),
+      problem: bindingProblem(loc, root, userId),
     };
   });
+}
+
+/** Dossier personnel (rootId null : retour au dossier de l'auteur) d'un utilisateur qui lance le workflow depuis une application. */
+export function bindPersonalLocation(workflowId: string, plan: Pick<Plan, 'locations'>, user: User, locationId: string, rootId: string | null, folder = ''): BindingInfo {
+  const loc = plan.locations.find((l) => l.id === locationId);
+  if (!loc) throw new UserError(`Emplacement « ${locationId} » absent de ce workflow.`, 404);
+  if (rootId === null) {
+    run('DELETE FROM workflow_user_bindings WHERE workflow_id = ? AND user_id = ? AND location_id = ?', [workflowId, user.id, locationId]);
+  } else {
+    const root = fileRoot(rootId);
+    if (!root || !rootAllowed(root, user.id)) throw new UserError('Dossier introuvable ou non ouvert à votre compte.', 404);
+    const problem = bindingProblem(loc, root, user.id);
+    if (problem) throw new UserError(problem, 400);
+    const clean = relativeSegments(folder, 'Sous-dossier').join('/');
+    run(
+      `INSERT INTO workflow_user_bindings (workflow_id, user_id, location_id, root_id, folder) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (workflow_id, user_id, location_id) DO UPDATE SET root_id = excluded.root_id, folder = excluded.folder, updated_at = datetime('now')`,
+      [workflowId, user.id, locationId, rootId, clean],
+    );
+  }
+  return workflowBindings(workflowId, plan, user.id).find((b) => b.location.id === locationId)!;
 }
 
 /** Relie (ou délie, rootId null) un emplacement. Le dossier doit être ouvert à l'auteur et compatible avec l'emplacement. */

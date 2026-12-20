@@ -29,13 +29,15 @@ variables:
   interdit_dossier: vrai si l'opération ne peut pas servir dans un outil qui lit un dossier
   agents: vrai si des agents du Studio peuvent être intégrés à l'outil
   liste_agents: agents disponibles, un par ligne (identifiant, nom, usages, description, forme du résultat)
+  workflows: vrai si l'outil peut lancer des workflows de son auteur
+  liste_workflows: workflows disponibles, un par ligne (identifiant, nom, entrées, résultats, description)
 texts:
   doc: |-
     ## Accès facultatifs fournis par la Forge (objet global « forge »)
     La plateforme peut embarquer un petit SDK qui relie l'outil à l'utilisateur. Ne le déclare dans le manifeste QUE si
     la demande validée en a besoin (sinon, n'utilise pas « forge » et ne mets pas "capabilities" dans le manifeste).
     Ne définis jamais toi-même d'objet « forge » et ne recopie pas le SDK : la plateforme l'insère.
-    Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false{{#if avec_operations}}, "connectors": ["connecteur.operation", ...]{{/if}}{{#if impression}}, "print": true|false{{/if}}{{#if messages}}, "dialogs": true|false{{/if}}{{#if stockage}}, "stores": [...]{{/if}}{{#if agents}}, "agents": ["identifiant", ...]{{/if}}}
+    Déclaration dans le manifeste : "capabilities": {"slots": [...], "settings": true|false{{#if avec_operations}}, "connectors": ["connecteur.operation", ...]{{/if}}{{#if impression}}, "print": true|false{{/if}}{{#if messages}}, "dialogs": true|false{{/if}}{{#if stockage}}, "stores": [...]{{/if}}{{#if agents}}, "agents": ["identifiant", ...]{{/if}}{{#if workflows}}, "workflows": ["identifiant", ...]{{/if}}}
     {{#if dossiers}}- Dossier à LIRE (l'utilisateur choisit lui-même le dossier, sur son poste ou un lecteur réseau) :
       {"id": "entree", "kind": "local-folder", "label": "Dossier des factures à traiter", "access": "read", "accept": [".xlsx", ".csv"]}
       → const fichiers = await forge.files('entree');  // tableau de File : fichiers du dossier (premier niveau), filtrés par accept
@@ -117,11 +119,23 @@ texts:
       Appelle-la depuis un clic, avec un indicateur d'attente (jusqu'à plusieurs minutes) et un try/catch (message à afficher tel quel).
       N'enregistre jamais d'échange avec un agent dans un espace commun modifiable par tous (contrôle bloquant).
       Hors de la Forge (outil téléchargé), les agents sont indisponibles : affiche-le clairement.
+    {{/if}}{{#if workflows}}- Workflows de la Forge (traitements automatiques : dossiers, services, calculs) : déclare chaque workflow lancé
+      dans "workflows" (son identifiant), UNIQUEMENT si la demande validée dit que l'application lance ce traitement. Workflows disponibles :
+    {{liste_workflows}}
+      La Forge exécute le workflow avec les droits de l'utilisateur (ses dossiers, ses connexions) et affiche elle-même le suivi.
+      → const r = await forge.workflow('identifiant').run({ mois: '2026-01' });   // valeurs des entrées du workflow (JSON simple)
+        r.status : 'success' | 'failure' | 'cancelled' | 'timeout' | 'error' | 'running' ; r.message : explication en cas d'échec
+        r.outputs : [{ label, value }] (résultats du workflow) ; r.runId : numéro de l'exécution
+      Traitement long : la Forge n'attend pas, r.status vaut 'running' et l'utilisateur est prévenu à la fin. Affiche « Traitement
+        lancé, vous serez prévenu à la fin » ; pour relire le résultat plus tard : await forge.workflow('identifiant').status(r.runId).
+      Appelle-le depuis un clic, avec un indicateur d'attente et un try/catch (message à afficher tel quel). L'outil ne lit
+      jamais les fichiers du workflow : il n'en reçoit que les résultats (outputs).
     {{/if}}Règles d'usage (contrôlées automatiquement) :
     - Appelle toujours forge.files('id'), forge.save('id', …), forge.call('connecteur.operation', …), forge.settings.get()/set(),
     {{#if stockage}}  forge.data('id'), forge.store('id'),
     {{/if}}{{#if messages}}  forge.notify('…'), forge.confirm('…')
     {{/if}}{{#if agents}}  forge.agent('identifiant')
+    {{/if}}{{#if workflows}}  forge.workflow('identifiant')
     {{/if}}  DIRECTEMENT, avec l'identifiant écrit
       en toutes lettres : pas de copie de forge ou de ses fonctions dans une variable, pas de forge[...], pas de window.forge.
     - Appelle forge.files et forge.save depuis un clic de l'utilisateur (bouton), dans un try/catch avec un message clair en français.

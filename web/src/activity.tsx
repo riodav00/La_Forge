@@ -177,6 +177,35 @@ interface ScheduleAlert {
 }
 
 const ALERTS_SEEN = 'forge:avis-planification';
+const APP_RUNS_SEEN = 'forge:avis-workflows-applications';
+
+/** Traitement long lancé depuis une application, terminé (GET /api/workflows/app-alerts). */
+interface AppRunAlert {
+  runId: number;
+  workflowId: string;
+  name: string;
+  toolId: string | null;
+  toolName: string | null;
+  status: string;
+  at: string;
+}
+
+/** Fins de traitements pas encore annoncées ; au premier passage dans ce navigateur, les existantes sont seulement mémorisées. */
+function unseenAppRuns(alerts: AppRunAlert[]): AppRunAlert[] {
+  let seen: number[] | null = null;
+  try {
+    seen = JSON.parse(localStorage.getItem(APP_RUNS_SEEN) ?? 'null');
+  } catch {
+    seen = null;
+  }
+  const fresh = seen ? alerts.filter((a) => !seen!.includes(a.runId)) : [];
+  try {
+    localStorage.setItem(APP_RUNS_SEEN, JSON.stringify(alerts.map((a) => a.runId)));
+  } catch {
+    // stockage du navigateur indisponible : l'avis pourra revenir
+  }
+  return fresh;
+}
 
 /** Avis pas encore montrés ; au premier passage dans ce navigateur, les avis existants sont seulement mémorisés. */
 function unseenAlerts(alerts: ScheduleAlert[]): ScheduleAlert[] {
@@ -225,11 +254,13 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
     let list: DraftSummary[];
     let flowList: FlowActivity[];
     let alerts: ScheduleAlert[];
+    let appRuns: AppRunAlert[];
     try {
-      [list, flowList, alerts] = await Promise.all([
+      [list, flowList, alerts, appRuns] = await Promise.all([
         api<DraftSummary[]>('/api/sessions'),
         api<FlowActivity[]>('/api/workflows/assistant/activity').catch(() => []),
         api<{ alerts: ScheduleAlert[] }>('/api/workflows/schedule-alerts').then((r) => r.alerts, () => []),
+        api<{ alerts: AppRunAlert[] }>('/api/workflows/app-alerts').then((r) => r.alerts, () => []),
       ]);
     } catch {
       return;
@@ -275,6 +306,19 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
       };
       if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-plan-${a.workflowId}-${a.at}`, where.current.open);
       setToasts((t) => [...t.filter((x) => x.href !== toast.href), { key: `plan-${a.workflowId}-${a.at}`, ...toast }]);
+    }
+    // Traitements longs lancés depuis une application : la Forge prévient à la fin.
+    for (const a of unseenAppRuns(appRuns)) {
+      const ok = a.status === 'success';
+      const toast = {
+        title: a.name,
+        text: `Le traitement lancé depuis ${a.toolName ? `« ${a.toolName} »` : 'une application'} est ${ok ? 'terminé' : a.status === 'cancelled' ? 'arrêté' : 'en échec'}${ok ? ' : rouvrez l’application pour voir le résultat.' : '.'}`,
+        href: a.toolId ? `/outils/${a.toolId}` : `/workflows/${a.workflowId}`,
+        link: a.toolId ? 'Ouvrir l’application' : 'Ouvrir le workflow',
+        tone: ok ? 'published' : 'blocking',
+      };
+      if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-app-run-${a.runId}`, where.current.open);
+      setToasts((t) => [...t.filter((x) => x.key !== `app-run-${a.runId}`), { key: `app-run-${a.runId}`, ...toast }]);
     }
     setDrafts(list);
     setFlows(flowList);

@@ -17,6 +17,7 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
   if (!allowed.length) return '';
   const operations = allowed.includes('connector') ? (ctx.allowedOperations ?? []) : [];
   const agents = allowed.includes('agent') ? (ctx.allowedAgents ?? []) : [];
+  const workflows = allowed.includes('workflow') ? (ctx.allowedWorkflows ?? []) : [];
   // Texte : prompts/app.capacites.yaml (« doc »).
   return renderPrompt('app.capacites', 'doc', {
     dossiers: allowed.includes('local-folder'),
@@ -28,6 +29,13 @@ export function capabilitiesDoc(ctx: GenerationContext): string {
     operations: operations.map((ref) => operationPromptDoc(ref)).join('\n'),
     agents: agents.length > 0,
     liste_agents: agents.map((a) => `    - '${a.id}' : ${oneLine(a.name, 80)} (${[a.usages.structured ? 'résultat structuré : forge.agent(…).run, résultat r.data' : 'forge.agent(…).run rend un texte r.text', a.usages.conversation ? 'conversation : forge.agent(…).chat' : 'pas de conversation (chat refusé)'].join(' ; ')})${a.description ? ' — ' + oneLine(a.description, 200) : ''}${a.usages.structured && a.output ? ' ; résultat data : ' + JSON.stringify(a.output) : ''}`).join('\n'),
+    workflows: workflows.length > 0,
+    liste_workflows: workflows
+      .map(
+        (w) =>
+          `    - '${w.id}' : ${oneLine(w.name, 80)} (entrées : ${w.inputs.length ? w.inputs.map((i) => `${i.name} (${i.type}${i.required ? ', obligatoire' : ''}) : ${oneLine(i.label, 60)}`).join(', ') : 'aucune'} ; résultats : ${w.outputs.length ? w.outputs.map((o) => `« ${oneLine(o, 60)} »`).join(', ') : 'aucun'}${w.writes ? ' ; enregistre ou modifie des données' : ''})${w.description ? ' — ' + oneLine(w.description, 200) : ''}`,
+      )
+      .join('\n'),
   });
 }
 

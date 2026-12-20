@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { assertEmbeddable, sha256 } from './dependencies.ts';
 
 export const SDK_ATTR = 'data-forge-sdk';
-export const SDK_VERSION = '8';
+export const SDK_VERSION = '9';
 
 let cached: { content: string; sha256: string } | undefined;
 
@@ -53,7 +53,7 @@ export function acceptedWatchVersion(hash: string): number | null {
 let previous: Map<string, number> | undefined;
 
 /** Version du SDK qui a introduit chaque capacité : un outil plus ancien qui la déclare doit être republié. */
-export const SDK_MIN_VERSION = { connectors: 2, dialogs: 3, stores: 4, agents: 6 } as const;
+export const SDK_MIN_VERSION = { connectors: 2, dialogs: 3, stores: 4, agents: 6, workflows: 9 } as const;
 
 /**
  * Versions antérieures encore acceptées dans les outils publiés (empreinte → version) : un outil packagé avec le SDK 1
@@ -70,6 +70,7 @@ export function acceptedSdkVersion(hash: string): number | null {
     [readSdk('forge-sdk-5.js').sha256, 5],
     [readSdk('forge-sdk-6.js').sha256, 6],
     [readSdk('forge-sdk-7.js').sha256, 7],
+    [readSdk('forge-sdk-8.js').sha256, 8],
   ]);
   return previous.get(hash) ?? null;
 }

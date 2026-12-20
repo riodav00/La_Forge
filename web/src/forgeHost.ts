@@ -38,6 +38,8 @@ export interface Capabilities {
   stores?: StoreDecl[];
   /** Agents du Studio (forge.agent) : tâche, ou conversation dessinée par la Forge au-dessus de l'outil. */
   agents?: string[];
+  /** Workflows lancés par l'outil (forge.workflow), ADR-004 lot 2. */
+  workflows?: string[];
 }
 
 /** Emplacement réservé par l'outil pour une conversation, dans le repère de son iframe. */
@@ -84,11 +86,53 @@ export interface AgentNeeds {
 }
 
 /** Message ou question de l'outil, en attente de réponse de l'utilisateur. */
+/** Workflow déclaré par l'outil, décrit pour cet utilisateur (GET …/workflows/:wf). */
+export interface AppWorkflowInfo {
+  id: string;
+  name: string;
+  description: string;
+  inputs: { name: string; label: string; type: string; required: boolean }[];
+  mode: 'real' | 'simulation';
+  owner: boolean;
+  locations: { id: string; label: string; access: string; root: { id: string; label: string } | null; folder: string; personal: boolean; problem: string | null }[];
+  roots: { id: string; label: string; access: string }[];
+  writes: string[];
+  typicalMs: number | null;
+  longMs: number;
+}
+
+/** Exécution lancée par l'outil, suivie par la Forge (bandeau au-dessus de l'outil). */
+export interface AppRunView {
+  key: string;
+  workflowId: string;
+  name: string;
+  runId: number;
+  status: string;
+  message: string | null;
+  stepCount: number;
+  startedAt: number;
+  /** Traitement long : l'outil n'attend plus, l'utilisateur sera prévenu à la fin. */
+  background: boolean;
+  simulation: boolean;
+}
+
+interface AppRunState {
+  runId: number;
+  status: string;
+  message: string | null;
+  outputs: { label: string; value: unknown }[];
+  stepCount: number;
+  durationMs: number | null;
+  simulation: boolean;
+}
+
 export interface ToolDialog {
   kind: 'notify' | 'confirm';
   message: string;
   ok: string;
   cancel: string;
+  /** Question posée par la Forge elle-même (accord avant un lancement), pas par l'outil. */
+  forge?: boolean;
 }
 
 /** Bac à sable de l'iframe : celui de la politique, plus allow-modals si l'outil déclare l'impression. */
@@ -298,6 +342,11 @@ export class ForgeHost {
   /** Conversations ouvertes par l'outil (au plus 3), par poignée. */
   readonly chats = new Map<number, AgentChat>();
   agentInfos: AgentInfo[] = [];
+  /** Workflows déclarés, décrits pour cet utilisateur ; exécutions suivies (les plus récentes d'abord). */
+  workflowInfos: AppWorkflowInfo[] = [];
+  runs: AppRunView[] = [];
+  /** Workflows dont l'utilisateur a accepté les modifications (une fois par ouverture de l'outil). */
+  private readonly writesAccepted = new Set<string>();
 
   constructor(
     readonly cfg: HostConfig,
@@ -311,6 +360,157 @@ export class ForgeHost {
     void this.describeOperations();
     void this.refreshStores().catch(() => undefined);
     void this.describeAgents();
+    void this.describeWorkflows();
+  }
+
+  // ---------------------------------------------------------------- Workflows (ADR-004, lot 2)
+
+  private workflowBase(workflow: unknown): string {
+    const id = String(workflow ?? '');
+    if (!(this.cfg.capabilities.workflows ?? []).includes(id)) throw new HostError(`Workflow « ${id} » non déclaré par cet outil.`);
+    const base = this.cfg.toolId ? `/api/tools/${this.cfg.toolId}` : this.cfg.sessionId ? `/api/sessions/${this.cfg.sessionId}` : null;
+    if (!base) throw new HostError('Workflow indisponible dans ce contexte.');
+    return `${base}/workflows/${encodeURIComponent(id)}`;
+  }
+
+  private versionQuery(): string {
+    return this.cfg.toolId && this.cfg.version ? `?version=${this.cfg.version}` : '';
+  }
+
+  /** Relit la description des workflows (dossiers à régler pour cet utilisateur). */
+  async describeWorkflows() {
+    const ids = this.cfg.capabilities.workflows ?? [];
+    if (!ids.length) return;
+    const infos: AppWorkflowInfo[] = [];
+    for (const id of ids) {
+      try {
+        infos.push(await api<AppWorkflowInfo>(`${this.workflowBase(id)}${this.versionQuery()}`));
+      } catch {
+        // workflow indisponible : le lancement dira pourquoi
+      }
+    }
+    this.workflowInfos = infos;
+    await this.refreshConnections().catch(() => undefined);
+    if (!this.disposed) this.onChange();
+  }
+
+  /** Dossier choisi par l'utilisateur pour un emplacement du workflow (null : celui de l'auteur). */
+  async bindWorkflowLocation(workflowId: string, location: string, rootId: string | null, folder = '') {
+    const info = await api<AppWorkflowInfo>(`${this.workflowBase(workflowId)}/locations/${encodeURIComponent(location)}${this.versionQuery()}`, {
+      method: 'PUT',
+      body: { rootId, folder },
+    });
+    this.workflowInfos = this.workflowInfos.map((w) => (w.id === workflowId ? info : w));
+    if (!this.disposed) this.onChange();
+  }
+
+  private runResult(r: AppRunState) {
+    return { status: r.status, message: r.message, outputs: r.outputs, runId: r.runId, ...(r.simulation ? { simulation: true } : {}) };
+  }
+
+  private trackRun(view: AppRunView, r: AppRunState) {
+    view.status = r.status;
+    view.message = r.message;
+    view.stepCount = r.stepCount;
+    if (!this.disposed) this.onChange();
+  }
+
+  /** Arrêt demandé depuis le bandeau de suivi. */
+  async stopRun(key: string) {
+    const v = this.runs.find((x) => x.key === key);
+    if (!v || v.status !== 'running') return;
+    const r = await api<AppRunState>(`${this.workflowBase(v.workflowId)}/runs/${v.runId}/stop${this.versionQuery()}`, { body: {} });
+    this.trackRun(v, r);
+  }
+
+  dismissRun(key: string) {
+    this.runs = this.runs.filter((x) => x.key !== key);
+    if (!this.disposed) this.onChange();
+  }
+
+  /**
+   * Lancement demandé par l'outil : dossiers vérifiés, accord de l'utilisateur pour ce que le workflow modifie, suivi
+   * affiché par la Forge. Un traitement long continue sans l'outil : il reçoit { status: 'running', runId }.
+   */
+  private async workflowRun(payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { workflow?: unknown; inputs?: unknown };
+    const base = this.workflowBase(p.workflow);
+    const id = String(p.workflow);
+    const info = await api<AppWorkflowInfo>(`${base}${this.versionQuery()}`);
+    this.workflowInfos = [...this.workflowInfos.filter((w) => w.id !== id), info];
+    const missing = info.locations.filter((l) => l.problem);
+    if (missing.length) {
+      if (!this.disposed) this.onChange();
+      throw new HostError(`Dossiers à choisir avant de lancer « ${info.name} » : ${missing.map((l) => l.label).join(', ')}. Ouvrez le panneau « Accès et données ».`);
+    }
+    if (info.writes.length && info.mode === 'real' && !this.writesAccepted.has(id)) {
+      if (this.dialog) throw new HostError('Un message de cet outil est déjà affiché.');
+      this.dialog = {
+        kind: 'confirm',
+        message: `L'outil lance le workflow « ${info.name} », avec vos droits. Il ${info.writes.join(' ; ')}. Lancer ?`,
+        ok: 'Lancer',
+        cancel: 'Annuler',
+        forge: true,
+      };
+      if (!this.disposed) this.onChange();
+      const ok = await new Promise<boolean>((resolve) => (this.dialogResolve = resolve));
+      if (!ok) throw new HostError('Lancement annulé par l’utilisateur.');
+      this.writesAccepted.add(id);
+    }
+    const inputs = p.inputs && typeof p.inputs === 'object' && !Array.isArray(p.inputs) ? p.inputs : {};
+    const first = await api<AppRunState>(`${base}/runs`, { body: { inputs, ...this.versionBody() } });
+    const view: AppRunView = {
+      key: `${id}-${first.runId}`,
+      workflowId: id,
+      name: info.name,
+      runId: first.runId,
+      status: first.status,
+      message: first.message,
+      stepCount: first.stepCount,
+      startedAt: Date.now(),
+      background: false,
+      simulation: first.simulation,
+    };
+    this.runs = [view, ...this.runs].slice(0, 5);
+    if (!this.disposed) this.onChange();
+    let r = first;
+    while (r.status === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (this.disposed) return { status: 'running', runId: r.runId, message: null, outputs: [] };
+      r = await api<AppRunState>(`${base}/runs/${r.runId}${this.versionQuery()}`);
+      this.trackRun(view, r);
+      if (r.status === 'running' && !view.background && Date.now() - view.startedAt > info.longMs) {
+        // Traitement long : l'outil reprend la main, la Forge garde le suivi et prévient à la fin.
+        view.background = true;
+        void this.followInBackground(view, base);
+        return { status: 'running', runId: r.runId, message: 'Traitement long : la Forge vous prévient à la fin.', outputs: [] };
+      }
+    }
+    return this.runResult(r);
+  }
+
+  private async followInBackground(view: AppRunView, base: string) {
+    while (!this.disposed && view.status === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      try {
+        this.trackRun(view, await api<AppRunState>(`${base}/runs/${view.runId}${this.versionQuery()}`));
+      } catch {
+        return;
+      }
+    }
+  }
+
+  /** Paramètres de la solution dont l'outil publié fait partie (null hors solution ou pendant l'essai). */
+  private async solutionSettings(): Promise<unknown> {
+    if (!this.cfg.toolId) return null;
+    return (await api<{ settings: unknown }>(`/api/tools/${this.cfg.toolId}/solution-settings${this.versionQuery()}`)).settings ?? null;
+  }
+
+  private async workflowStatus(payload: unknown): Promise<unknown> {
+    const p = (payload ?? {}) as { workflow?: unknown; runId?: unknown };
+    const runId = Number(p.runId);
+    if (!Number.isInteger(runId) || runId < 1) throw new HostError('Numéro d’exécution invalide.');
+    return this.runResult(await api<AppRunState>(`${this.workflowBase(p.workflow)}/runs/${runId}${this.versionQuery()}`));
   }
 
   private async describeAgents() {
@@ -456,6 +656,8 @@ export class ForgeHost {
     }
     // Espace à remplir : seulement pour qui peut le remplir (le concepteur, pour un espace commun qu'il gère).
     n += this.storeInfos.filter((s) => s.pending && s.canWrite).length;
+    // Dossiers à choisir pour les workflows que l'outil lance.
+    for (const w of this.workflowInfos) n += w.locations.filter((l) => l.problem).length;
     return n;
   }
 
@@ -848,6 +1050,12 @@ export class ForgeHost {
         return this.chatMove(payload);
       case 'agent.chat.close':
         return this.chatClose(payload);
+      case 'workflow.run':
+        return this.workflowRun(payload);
+      case 'workflow.status':
+        return this.workflowStatus(payload);
+      case 'solution.settings':
+        return this.solutionSettings();
       case 'notify':
         return this.ask('notify', payload).then(() => null);
       case 'confirm':

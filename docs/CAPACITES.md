@@ -170,10 +170,35 @@ const doc = forge.store('documentation');                    // espace de fichie
 const liste = await doc.list();                              // [{ name, size, type, updatedAt }]
 const pdf = await doc.read('guide.pdf');                     // File
 await doc.write('export.csv', texte);                        // remplace le fichier du même nom
+const r = await forge.workflow('id').run({ mois: '2026-01' }); // SDK 9, "workflows" : { status, outputs, message, runId }
+const r2 = await forge.workflow('id').status(r.runId);       // relit une exécution (traitement long)
 ```
 
-SDK version 5 (`forge-sdk.js`). Les versions 1 à 4 (`forge-sdk-1.js` … `forge-sdk-4.js`) restent acceptées par
-empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3, espaces 4).
+### Workflows lancés par l'application (SDK 9, ADR-004)
+
+Une application peut lancer un workflow de son concepteur (`"workflows": ["id"]` dans le manifeste, capacité
+`workflow` du skill, ouverte quand les workflows sont activés). Routes : `server/src/http/appWorkflowRoutes.ts`,
+règles : `server/src/workflows/appRuns.ts`.
+
+- **Droits de l'utilisateur.** L'exécution tourne avec les droits de celui qui utilise l'application : ses connexions,
+  ses quotas, et ses dossiers. Pour chaque emplacement, il prend le dossier de l'auteur s'il lui est ouvert, ou choisit
+  le sien dans le panneau « Accès et données » (table `workflow_user_bindings`, propre à lui). Hors de l'application,
+  le workflow reste réservé à son auteur.
+- **Accord.** Si le workflow enregistre des fichiers ou modifie un service, la Forge demande l'accord de l'utilisateur
+  au premier lancement de chaque ouverture de l'outil (« Question de la Forge »).
+- **Suivi.** La Forge affiche un bandeau au bas de l'outil : étapes, durée, arrêt. L'outil n'en voit rien ; il reçoit
+  le résultat : statut, message et `outputs` (étapes « output » du plan).
+- **Traitement long** (au-delà de 60 s) : l'outil reprend la main avec `{ status: 'running', runId }`. La Forge garde le
+  suivi. À la fin, elle prévient l'utilisateur par un avis dans la page ou une notification du navigateur, avec un lien
+  vers l'application (`GET /api/workflows/app-alerts`).
+- **Essai** (demande en cours) : le workflow tourne en **simulation**, rien n'est écrit.
+- **Contrôles** : `forge.workflow('…')` avec l'identifiant écrit en toutes lettres, déclaré, connu et non archivé ; SDK 9
+  au moins. Le serveur vérifie à chaque appel que le workflow est déclaré par la version de l'outil et appartient à son
+  concepteur.
+
+SDK version 9 (`forge-sdk.js`). Les versions 1 à 8 (`forge-sdk-1.js` … `forge-sdk-8.js`) restent acceptées par
+empreinte. Chaque capacité exige la version qui l'a introduite (`SDK_MIN_VERSION` : connecteurs 2, messages 3, espaces 4,
+agents 6, workflows 9).
 
 La version 5 ajoute l'enregistrement groupé, `putMany` et `replaceAll` (route `POST …/records/batch`). L'enregistrement
 se fait en une seule transaction, tout ou rien : si un élément est refusé, rien n'est modifié, pas même le vidage de

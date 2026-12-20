@@ -34,6 +34,7 @@ variables:
   sans_conservation: vrai si ni les réglages ni les espaces de stockage ne sont ouverts
   services: opérations de connecteurs ouvertes, « libellé (connecteur) » séparés par « ; »
   agents: agents du Studio que l'utilisateur peut intégrer (nom, mode et description), séparés par « ; »
+  workflows: workflows de l'auteur que l'application peut lancer (nom, entrées, description), séparés par « ; »
   besoin: demande de l'utilisateur
   reponses: réponses déjà données, une par ligne « - question → réponse » ; vide sinon
   outil_existant: résumé de l'outil existant à adapter (nouvelle version) ; vide sinon
@@ -165,6 +166,10 @@ texts:
     faire appel à un agent IA de la Forge, qui comprend et rédige (résumer, reformuler, répondre, classer) :
     {{agents}}. Quand la demande parle d'un assistant, d'une IA qui rédige ou résume, ou cite un de ces agents, l'outil
     l'intègre (le plan dit lequel et à quoi il sert) ; ce n'est jamais hors cadre
+  possibilite_workflows: >-
+    lancer un workflow de l'auteur depuis un bouton (traitement automatique exécuté par la Forge avec les droits de
+    l'utilisateur, résultats rendus à l'application) : {{workflows}}. Quand la demande parle de lancer un de ces
+    traitements depuis l'application, l'outil l'intègre (le plan dit lequel et avec quelles valeurs) ; ce n'est jamais hors cadre
   # Ajouté aux possibilités du cadrage seulement (pas d'« Aide-moi à choisir ») quand le stockage est ouvert.
   consigne_stockage: >-
     pour chaque espace de stockage, le plan dit ce qu'il contient, s'il est propre à chaque utilisateur ou commun, et

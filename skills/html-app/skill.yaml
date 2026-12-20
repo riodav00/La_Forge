@@ -7,7 +7,7 @@ description: >-
 contract: none
 # Capacités que ces outils peuvent déclarer (docs/CAPACITES.md) : dossiers choisis par l'utilisateur, réglages conservés,
 # connecteurs du catalogue (docs/CONNECTEURS.md), impression, messages et questions affichés par la Forge.
-capabilities: [local-folder, settings, connector, print, dialogs, storage, agent]
+capabilities: [local-folder, settings, connector, print, dialogs, storage, agent, workflow]
 
 scope: |
   Peut : lire un ou plusieurs fichiers Excel (.xlsx, .xls) ou CSV déposés par l'utilisateur ; fusionner, dédoublonner,

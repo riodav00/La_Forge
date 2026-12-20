@@ -512,6 +512,17 @@ CREATE TABLE IF NOT EXISTS file_root_access (
   group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE
 );
 -- Emplacement d'un workflow relié à une racine (et à un sous-dossier de celle-ci), par son auteur.
+-- Dossiers personnels d'un utilisateur pour un workflow qu'il lance depuis une application sans en être l'auteur
+-- (ADR-004, lot 2) : ils remplacent, pour lui seul, ceux de l'auteur. Ses droits sur le dossier sont revérifiés au lancement.
+CREATE TABLE IF NOT EXISTS workflow_user_bindings (
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  location_id TEXT NOT NULL,
+  root_id TEXT NOT NULL REFERENCES file_roots(id),
+  folder TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (workflow_id, user_id, location_id)
+);
 CREATE TABLE IF NOT EXISTS workflow_bindings (
   workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
   location_id TEXT NOT NULL,
@@ -621,6 +632,8 @@ function migrate(d: DatabaseSync): void {
   if (!columns('llm_calls').includes('agent_channel')) d.exec('ALTER TABLE llm_calls ADD COLUMN agent_channel TEXT;');
   // Origine d'une exécution : manual (bouton), schedule (planification), files (arrivée de fichiers), api (Rundeck…).
   if (!columns('workflow_runs').includes('origin')) d.exec("ALTER TABLE workflow_runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'");
+  // Exécution lancée depuis une application (origin 'app', ADR-004 lot 2) : l'outil d'où elle part.
+  if (!columns('workflow_runs').includes('tool_id')) d.exec('ALTER TABLE workflow_runs ADD COLUMN tool_id TEXT');
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);

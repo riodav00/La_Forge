@@ -1,4 +1,4 @@
-/* La Forge : SDK des capacités, version 5. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
+/* La Forge : SDK des capacités, version 9. Embarqué par la plateforme, vérifié par empreinte : ne pas modifier.
  * L'outil n'accède à rien lui-même : chaque demande est transmise à l'hôte (l'interface de la Forge), qui la
  * vérifie contre la déclaration de l'outil lue côté serveur. Sans hôte, repli sur le choix de fichiers et le
  * téléchargement : l'outil fonctionne partout, sans aucun accès supplémentaire.
@@ -13,7 +13,11 @@
  * Version 7 : documents confiés à un agent (forge.agent(id).run(paramètres, { files })) : PDF, images, Office, texte,
  * transmis tels quels par la Forge au modèle (5 fichiers, 10 Mo chacun au plus).
  * Version 8 : fichiers produits par un agent (interpréteur de code), contrôlés par la Forge et remis à l'outil en File :
- * run() rend { text, data, files, notices } (notices : avis de la Forge, données masquées avant l'agent) ; « Envoyer à l'application » d'une conversation transmet aussi ses fichiers. */
+ * run() rend { text, data, files, notices } (notices : avis de la Forge, données masquées avant l'agent) ; « Envoyer à l'application » d'une conversation transmet aussi ses fichiers.
+ * Version 9 : workflows lancés par l'application (forge.workflow(id).run(valeurs)), avec les droits de l'utilisateur
+ * (ses dossiers, ses connexions). La Forge affiche le suivi ; un traitement long continue sans l'application, qui
+ * reçoit alors { status: 'running', runId } et peut relire l'exécution (status(runId)).
+ * forge.solution.settings() : paramètres de la solution dont l'application fait partie (objet, ou null hors solution). */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -27,6 +31,7 @@
   var operations = Array.isArray(caps.connectors) ? caps.connectors : [];
   var stores = Array.isArray(caps.stores) ? caps.stores : [];
   var agents = Array.isArray(caps.agents) ? caps.agents : [];
+  var workflows = Array.isArray(caps.workflows) ? caps.workflows : [];
   var chats = new Map();
   var chatSeq = 0;
   var MAX_RECORD = 4 * 1024 * 1024;
@@ -98,7 +103,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 8 }, 4000).then(
+        ? send('hello', { sdk: 9 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -548,8 +553,52 @@
     });
   }
 
+  /**
+   * Workflow déclaré par l'outil ("workflows": ["id"]), exécuté par la Forge avec les droits de l'utilisateur.
+   * run(valeurs) : lance l'exécution ; rend { status, outputs, message, runId } à la fin, ou { status: 'running', runId }
+   * si le traitement est long (la Forge prévient l'utilisateur à la fin). status(runId) : relit une exécution.
+   */
+  function workflow(id) {
+    if (workflows.indexOf(id) < 0) throw new Error('Workflow « ' + id + ' » non déclaré.');
+    var hostedOnly = function () {
+      return fail('Ce workflow est exécuté par la Forge : ouvrez l\'outil dans la Forge pour le lancer.');
+    };
+    return Object.freeze({
+      id: id,
+      run: function (values) {
+        var text;
+        try {
+          text = JSON.stringify(values === undefined ? {} : values);
+        } catch (e) {
+          return fail('Valeurs invalides : un objet simple est attendu.');
+        }
+        if (text.length > MAX_INPUT) return fail('Valeurs trop volumineuses.');
+        return ready().then(function (mode) {
+          if (!mode.hosted) return hostedOnly();
+          return send('workflow.run', { workflow: id, inputs: JSON.parse(text) }, 3600000);
+        });
+      },
+      status: function (runId) {
+        if (typeof runId !== 'number') return fail('Numéro d\'exécution attendu.');
+        return ready().then(function (mode) {
+          if (!mode.hosted) return hostedOnly();
+          return send('workflow.status', { workflow: id, runId: runId }, 30000);
+        });
+      }
+    });
+  }
+
+  /** Paramètres de la solution (lecture seule) : réglés par son concepteur, communs à tous ses composants. */
+  var solution = Object.freeze({
+    settings: function () {
+      return ready().then(function (mode) {
+        return mode.hosted ? send('solution.settings', {}, 30000) : null;
+      });
+    }
+  });
+
   var forge = Object.freeze({
-    version: 7,
+    version: 9,
     ready: ready,
     slot: function (id) {
       var s = findSlot(id);
@@ -586,7 +635,9 @@
     confirm: confirm,
     data: data,
     store: store,
-    agent: agent
+    agent: agent,
+    workflow: workflow,
+    solution: solution
   });
 
   Object.defineProperty(window, 'forge', { value: forge, writable: false, configurable: false, enumerable: false });

@@ -3,6 +3,7 @@
  * Le noyau ne connaît que cette interface : ajouter un module = ajouter un dossier modules/<id>/index.ts
  * exportant par défaut un GeneratorModule. Aucune modification du noyau n'est nécessaire.
  */
+import type { AppWorkflowBrief } from '../workflows/appRuns.ts';
 import { z } from 'zod';
 import type { DependenciesDoc, DependencyEntry } from '../core/dependencies.ts';
 import type { PolicyDoc, RuleSet, Severity } from '../core/policy.ts';
@@ -79,6 +80,8 @@ export interface GenerationContext {
   allowedOperations?: string[];
   /** Agents du Studio que l'outil peut intégrer (les siens et ceux du catalogue), si la capacité « agent » est ouverte. */
   allowedAgents?: { id: string; name: string; description: string; usages: { conversation: boolean; structured: boolean }; output?: Record<string, unknown> }[];
+  /** Workflows de l'auteur que l'outil peut lancer (forge.workflow), si la capacité « workflow » est ouverte (ADR-004). */
+  allowedWorkflows?: AppWorkflowBrief[];
   /**
    * Diagnostic technique relevé par la Forge (core/toolErrors.ts), déjà délimité comme DONNÉES : erreurs de la version
    * à modifier avec la ligne en cause, appels aux services en échec, échanges précédents de la conversation.

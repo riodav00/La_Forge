@@ -131,12 +131,14 @@ export function runLimits(plan: Plan, operations: readonly string[], user: User)
 }
 
 /** D'où vient une exécution : bouton, planification de la Forge, arrivée de fichiers, appel externe (Rundeck). */
-export type RunOrigin = 'manual' | 'schedule' | 'files' | 'api';
+export type RunOrigin = 'manual' | 'schedule' | 'files' | 'api' | 'app';
 
 export interface StartOptions {
   mode: RunMode;
   inputs?: Record<string, unknown>;
   origin?: RunOrigin;
+  /** Application d'où part l'exécution (origin 'app'). */
+  toolId?: string;
 }
 
 export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User, opts: StartOptions): number {
@@ -168,16 +170,17 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
   const agents = planAgents(plan);
 
   const runId = Number(
-    run(`INSERT INTO workflow_runs (workflow_id, version, user_id, mode, status, inputs, origin) VALUES (?, ?, ?, ?, 'running', ?, ?)`, [
+    run(`INSERT INTO workflow_runs (workflow_id, version, user_id, mode, status, inputs, origin, tool_id) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`, [
       w.id,
       version,
       user.id,
       opts.mode,
       JSON.stringify(inputs),
       opts.origin ?? 'manual',
+      opts.toolId ?? null,
     ]).lastInsertRowid,
   );
-  audit(user.id, 'workflow.run', 'workflow', w.id, { runId, version, mode: opts.mode, origin: opts.origin ?? 'manual' });
+  audit(user.id, 'workflow.run', 'workflow', w.id, { runId, version, mode: opts.mode, origin: opts.origin ?? 'manual', ...(opts.toolId ? { tool: opts.toolId } : {}) });
 
   const started = Date.now();
   const child = fork(RUNNER, [], {
@@ -363,6 +366,7 @@ export function stopAllRuns(): void {
 
 export interface RunRow {
   origin?: RunOrigin;
+  tool_id?: string | null;
   id: number;
   workflow_id: string;
   version: number;

@@ -1,4 +1,5 @@
 /** Prompts du noyau : cadrage (clarification + reformulation), délimitation des données, relecture. */
+import { workflowsForAuthor } from '../workflows/appRuns.ts';
 import { randomBytes } from 'node:crypto';
 import { allowedCapabilities } from '../core/capabilities.ts';
 import { allowedOperations, describeOperation } from '../core/connectors.ts';
@@ -46,7 +47,19 @@ export function toolPossibilities(skill: Skill, userId?: number): string[] {
     ...(caps.includes('storage') ? [text('possibilite_stockage')] : []),
     ...(services.length ? [text('possibilite_services', { services: services.join(' ; ') })] : []),
     ...agentPossibility(caps.includes('agent') && userId !== undefined ? userId : null),
+    ...workflowPossibility(caps.includes('workflow') && userId !== undefined ? userId : null),
   ];
+}
+
+/** Workflows de l'auteur que l'application peut lancer (ADR-004, lot 2). */
+function workflowPossibility(userId: number | null): string[] {
+  if (userId === null) return [];
+  const flows = workflowsForAuthor(userId);
+  if (!flows.length) return [];
+  const list = flows
+    .map((w) => `« ${oneLine(w.name, 80)} »${w.inputs.length ? ` (entrées : ${w.inputs.map((i) => oneLine(i.label, 40)).join(', ')})` : ''}${w.description ? ' : ' + oneLine(w.description, 160) : ''}`)
+    .join(' ; ');
+  return [renderPrompt('app.cadrage', 'possibilite_workflows', { workflows: list })];
 }
 
 /** Texte saisi par un concepteur d'agent : une ligne, tronquée, sans balisage (il entre dans la consigne de l'IA). */

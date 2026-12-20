@@ -3,6 +3,7 @@
  * cadrage → clarification → reformulation → génération → contrôles (+ boucle de correction) → aperçu → publication.
  * Indépendant du type d'outil : toute la partie spécifique est déléguée au module générateur.
  */
+import { workflowsForAuthor } from '../workflows/appRuns.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
@@ -1175,6 +1176,7 @@ async function generate(id: string): Promise<void> {
     allowedCapabilities: allowedCapabilities(skill),
     allowedOperations: allowedOperations(skill),
     allowedAgents: allowedCapabilities(skill).includes('agent') ? agentsForAuthor(s.user_id) : [],
+    allowedWorkflows: allowedCapabilities(skill).includes('workflow') ? workflowsForAuthor(s.user_id) : [],
     // Modification : erreurs relevées sur la version de départ, services en échec, échanges précédents.
     diagnostics: baseSource ? diagnosticsFor(s) || undefined : undefined,
   };
@@ -1567,6 +1569,7 @@ async function importRepair(id: string): Promise<void> {
     allowedCapabilities: allowedCapabilities(skill),
     allowedOperations: allowedOperations(skill),
     allowedAgents: allowedCapabilities(skill).includes('agent') ? agentsForAuthor(s.user_id) : [],
+    allowedWorkflows: allowedCapabilities(skill).includes('workflow') ? workflowsForAuthor(s.user_id) : [],
   };
   resetLog(id);
 

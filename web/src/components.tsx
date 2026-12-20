@@ -197,7 +197,7 @@ export function ToolFrame({
   }, [reportKey]);
   const [, setTick] = useState(0);
   const caps = host?.capabilities;
-  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length || caps.agents?.length));
+  const hasCaps = Boolean(caps && (caps.slots.length || caps.settings || caps.connectors?.length || caps.print || caps.dialogs || caps.stores?.length || caps.agents?.length || caps.workflows?.length));
   const hostKey = host ? `${host.userId}|${host.scope}|${host.capHash}|${host.toolId ?? ''}|${host.version ?? ''}|${host.sessionId ?? ''}` : '';
   // Un nouvel hôte seulement si l'outil, sa version ou ses capacités changent (hostKey résume la configuration).
   const forgeHost = useMemo(() => (host && hasCaps ? new ForgeHost(host, () => setTick((t) => t + 1)) : null), [hostKey, hasCaps]);
@@ -232,6 +232,7 @@ export function ToolFrame({
         {[...forgeHost.chats.values()].map((c) => (
           <AgentChatOverlay key={c.handle} chat={c} frame={frame.current} onSend={(v) => forgeHost.sendResult(c.handle, v)} />
         ))}
+        {forgeHost.runs.length > 0 && <WorkflowRunsBand host={forgeHost} />}
         {forgeHost.dialog && <ToolDialogBox dialog={forgeHost.dialog} toolName={title} onAnswer={(v) => forgeHost.answer(v)} />}
       </div>
       <ToolSidePanel host={forgeHost} config={host} onReloadTool={() => setReload((n) => n + 1)} />
@@ -260,6 +261,55 @@ function AgentChatOverlay({ chat, frame, onSend }: { chat: AgentChat; frame: HTM
   );
 }
 
+const RUN_STATUS: Record<string, string> = {
+  running: 'en cours',
+  success: 'terminé',
+  failure: 'en échec',
+  cancelled: 'arrêté',
+  timeout: 'durée dépassée',
+  error: 'erreur',
+};
+
+/**
+ * Suivi des workflows lancés par l'outil (ADR-004, lot 2), dessiné par la Forge au bas de l'outil : l'outil ne le voit
+ * pas. Un traitement long continue après que l'outil a repris la main ; la Forge prévient à la fin.
+ */
+function WorkflowRunsBand({ host }: { host: ForgeHost }) {
+  const [, tick] = useState(0);
+  const running = host.runs.some((r) => r.status === 'running');
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+  return (
+    <div className="suivi-workflows" role="status" aria-live="polite">
+      {host.runs.map((r) => {
+        const s = Math.round((Date.now() - r.startedAt) / 1000);
+        const done = r.status !== 'running';
+        return (
+          <div key={r.key} className={`suivi-workflow ${done ? (r.status === 'success' ? 'ok' : 'ko') : 'en-cours'}`}>
+            {!done && <span className="spinner petit" aria-hidden />}
+            <span>
+              Workflow <strong>« {r.name} »</strong> {RUN_STATUS[r.status] ?? r.status}
+              {r.simulation ? ' (essai : simulation, rien n’est écrit)' : ''}
+              {!done && ` · ${r.stepCount} étape${r.stepCount > 1 ? 's' : ''} · ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}`}
+              {!done && r.background && ' · vous serez prévenu à la fin'}
+              {done && r.message && <span className="aide"> — {r.message}</span>}
+            </span>
+            <span className="espace" />
+            {!done ? (
+              <button className="btn petit lien" onClick={() => void host.stopRun(r.key)}>Arrêter</button>
+            ) : (
+              <button className="btn icone petit" aria-label="Fermer" onClick={() => host.dismissRun(r.key)}>×</button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * Message ou question d'un outil, affiché par la Forge : le texte (jamais du HTML) est clairement attribué à l'outil,
  * pour qu'on ne le confonde pas avec un message de la Forge ou du navigateur.
@@ -279,7 +329,7 @@ function ToolDialogBox({ dialog, toolName, onAnswer }: { dialog: ToolDialog; too
     <div className="dialogue-outil-fond">
       <div className="dialogue-outil" role="alertdialog" aria-modal="true" aria-labelledby="dialogue-outil-titre" aria-describedby="dialogue-outil-texte">
         <div className="dialogue-outil-titre" id="dialogue-outil-titre">
-          {question ? 'Question' : 'Message'} de l'outil « {toolName} »
+          {dialog.forge ? 'Question de la Forge' : `${question ? 'Question' : 'Message'} de l'outil « ${toolName} »`}
         </div>
         <p className="dialogue-outil-texte" id="dialogue-outil-texte">{dialog.message}</p>
         <div className="actions">
