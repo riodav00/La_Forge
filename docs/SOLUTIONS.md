@@ -180,3 +180,25 @@ alors l'arbitrage, signalé sur le dossier et par un avis. Les autres composants
 
 Limite : en mode piloté, les conversations ne sont pas verrouillées. L'utilisateur peut y écrire, ce qui revient à
 reprendre la main sur ce composant.
+
+## Essais d'assemblage et mise en service (lot 5)
+
+Les essais se lancent à la fin d'une fabrication pilotée. On peut aussi les lancer depuis l'onglet « Essais ». Code :
+`server/src/solutions/assembly.ts`. Ils n'utilisent **pas d'IA**. Un écart (rouge) bloque la mise en service ; un
+point « à surveiller » (orange) la laisse possible.
+
+| Vérification | Écart (bloquant) | À surveiller |
+| --- | --- | --- |
+| Chaque composant est prêt et utilisable | non fabriqué ; quarantaine, retrait, archive (la sécurité prime sur la version épinglée) | — |
+| Chaque application déclare les workflows de la solution | workflow non déclaré | aucun lancement lisible dans le code |
+| Chaque lancement `forge.workflow('id').run({…})` donne les entrées obligatoires | entrée obligatoire absente (et non couverte par un paramètre de la solution ou une valeur par défaut) | — |
+| Chaque workflow, à sa version épinglée, passe ses contrôles | plan non conforme | — |
+| Chaque workflow s'exécute en simulation (aucune écriture) | — | simulation en échec, par exemple des dossiers à relier |
+| Chaque application déclare les agents de la solution | — | agent non déclaré (il peut servir à un workflow) |
+| Chaque agent a passé ses contrôles | — | contrôles non joués ou incomplets |
+
+Pour une simulation, chaque entrée reçoit dans l'ordre : le paramètre de la solution de même nom, sinon la valeur par
+défaut, sinon un exemple.
+
+**Mise en service.** Elle demande des essais sans écart. Elle fige une version (`solution_versions`) et passe la
+solution « en service ». Plus tard, « Publier une nouvelle version » fige une nouvelle version après de nouveaux essais.

@@ -9,6 +9,9 @@ import { buildApp } from '../src/http/server.ts';
 import { loadModules } from '../src/modules/registry.ts';
 import { pendingTriage } from '../src/pipeline/triage.ts';
 import { pendingPilot } from '../src/solutions/pilot.ts';
+import { pendingAssembly } from '../src/solutions/assembly.ts';
+import { packageHtml } from '../src/packaging/html.ts';
+import { currentPolicy } from '../src/core/policy.ts';
 import { migrateStudio } from '../src/studio/store.ts';
 
 async function session(username: string) {
@@ -57,6 +60,41 @@ describe("Pilotage par l'architecte", () => {
     expect(v.piloted).toBe(false);
     expect(v.status).toBe('testing');
     expect(log.some((t: string) => t.startsWith("L'architecte a publié « Application de saisie »"))).toBe(true);
+
+    // Essais d'assemblage, lancés à la fin de la fabrication : l'application simulée ne déclare pas le workflow.
+    await pendingAssembly(id);
+    v = (await as('GET', `/api/solutions/${id}`)).json();
+    const [flow, app] = v.components;
+    expect(v.tests.ok).toBe(false);
+    expect(v.tests.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: 'error', detail: expect.stringContaining("L'application ne déclare pas le workflow « Traitement »") }),
+        expect.objectContaining({ label: 'Simulation de « Traitement »', status: 'warning', detail: expect.stringContaining('Emplacements à relier') }),
+      ]),
+    );
+    expect((await as('POST', `/api/solutions/${id}/publish`, {})).statusCode).toBe(409);
+
+    // Application corrigée (même version épinglée) : déclaration et lancement avec les entrées obligatoires.
+    const plan = (await as('GET', `/api/workflows/${flow.ref}?version=${flow.pinnedVersion}`)).json().plan;
+    const required = (plan.trigger.inputs as { name: string; required: boolean }[]).filter((i) => i.required).map((i) => i.name);
+    const call = `forge.workflow('${flow.ref}').run({ ${required.map((n) => `${n}: 'x'`).join(', ')} })`;
+    const html = packageHtml(`<!doctype html><html lang="fr"><head><title>A</title></head><body><button id="b">Go</button><script>\ndocument.getElementById('b').onclick = async () => { await ${call}; };\n</script></body></html>`, [], currentPolicy().content, 'test', { slots: [], settings: false, connectors: [], workflows: [flow.ref] });
+    run('UPDATE tool_versions SET content = ? WHERE tool_id = ? AND version = ?', [html, app.ref, app.pinnedVersion]);
+    v = (await as('POST', `/api/solutions/${id}/tests`, {})).json();
+    expect(v.testsRunning).toBe(true);
+    await pendingAssembly(id);
+    v = (await as('GET', `/api/solutions/${id}`)).json();
+    expect(v.tests.ok, JSON.stringify(v.tests.checks)).toBe(true);
+    v = (await as('POST', `/api/solutions/${id}/publish`, { comment: 'Première mise en service' })).json();
+    expect(v).toMatchObject({ status: 'active', versions: [expect.objectContaining({ version: 1, comment: 'Première mise en service' })] });
+
+    // La sécurité prime sur l'épinglage : application en quarantaine → écart bloquant.
+    run("UPDATE tools SET status = 'quarantined' WHERE id = ?", [app.ref]);
+    await as('POST', `/api/solutions/${id}/tests`, {});
+    await pendingAssembly(id);
+    v = (await as('GET', `/api/solutions/${id}`)).json();
+    expect(v.tests.checks).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'error', detail: expect.stringContaining('quarantaine') })]));
+    run("UPDATE tools SET status = 'published' WHERE id = ?", [app.ref]);
   });
 
   it("remonte ce que le cahier ne tranche pas ; l'arbitrage relance le pilotage", async () => {

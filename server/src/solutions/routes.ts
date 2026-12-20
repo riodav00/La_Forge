@@ -2,6 +2,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../http/common.ts';
+import { publishSolution, startAssembly } from './assembly.ts';
 import { arbitrate, pilotAlerts, pilotOf, startPilot, stopPilot } from './pilot.ts';
 import { buildComponent, dissolve, listSolutions, removeComponent, renameSolution, saveParams, shareSolution, snapshot, solutionView } from './solutions.ts';
 
@@ -82,6 +83,21 @@ export function solutionRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const body = z.object({ comment: z.string().trim().min(1).max(300) }).parse(req.body ?? {});
     snapshot(id, user, body.comment);
+    return solutionView(id, user);
+  });
+
+  app.post('/api/solutions/:id/tests', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    startAssembly(id, user);
+    return solutionView(id, user);
+  });
+
+  app.post('/api/solutions/:id/publish', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    const body = z.object({ comment: z.string().trim().max(300).default('') }).parse(req.body ?? {});
+    publishSolution(id, user, body.comment);
     return solutionView(id, user);
   });
 

@@ -459,6 +459,8 @@ export interface Solution {
   costs: { buildUsd: number; calls: number; budgetUsd: number | null } | null;
   results: { runId: number; workflowId: string; name: string; status: string; outputs: { label: string; value: unknown }[]; at: string }[];
   piloted: boolean;
+  tests: { at: string; ok: boolean; checks: { label: string; status: 'ok' | 'warning' | 'error'; detail: string; component?: number }[] } | null;
+  testsRunning: boolean;
   dissolvable: boolean;
   files: string[];
   createdAt: string;

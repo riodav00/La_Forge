@@ -538,6 +538,8 @@ export function solutionView(id: string, user: User) {
     costs: mine ? costs(fresh, list) : null,
     results: recentResults(list, user),
     piloted: Boolean(fresh.piloted),
+    tests: json.parse<unknown>(fresh.tests, null),
+    testsRunning: assemblyState(fresh.id),
     dissolvable: mine && fresh.status !== 'dissolved' && shouldDissolve(list),
     files: json.parse<{ name: string }[]>(fresh.files, []).map((f) => f.name),
     acceptedFiles: { app: acceptedFilesFor('app'), workflow: acceptedFilesFor('workflow'), agent: acceptedFilesFor('agent') },
@@ -554,6 +556,12 @@ export function renameSolution(id: string, user: User, name: string, description
 }
 
 // ------------------------------------------------------------------ Branchements
+
+/** Branché par les essais d'assemblage (lot 5) : essais en cours. */
+let assemblyState: (id: string) => boolean = () => false;
+export function registerAssemblyState(f: typeof assemblyState) {
+  assemblyState = f;
+}
 
 registerSolutionFactory((triageId, user, scenario, brief, files, proposal) => createSolution(triageId, user, scenario, brief, files, proposal));
 registerSolutionSettings(settingsForTool);

@@ -61,7 +61,7 @@ export function SolutionPage() {
     void load();
   }, [load]);
   // Fabrication en cours : relue régulièrement (les fabriques tournent sur le serveur).
-  const active = (s?.piloted || s?.components.some((c) => c.status === 'building')) ?? false;
+  const active = (s?.piloted || s?.testsRunning || s?.components.some((c) => c.status === 'building')) ?? false;
   useEffect(() => {
     if (!active) return;
     const t = setInterval(() => void load(), 4000);
@@ -115,7 +115,7 @@ export function SolutionPage() {
       {tab === 'avancement' && <Progress s={s} busy={busy} act={act} />}
       {tab === 'besoin' && <Need s={s} />}
       {tab === 'architecture' && <Architecture s={s} />}
-      {tab === 'essais' && <Tests s={s} />}
+      {tab === 'essais' && <Tests s={s} busy={busy} act={act} />}
       {tab === 'couts' && <Costs s={s} />}
       {tab === 'reglages' && s.mine && <Settings s={s} busy={busy} act={act} />}
     </div>
@@ -129,7 +129,7 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
       <div className="composant-entete">
         <CardIcon id={CARD[c.kind]} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="etiquette">{KIND[c.kind]} · {ACTION[c.action]}</div>
+          <div className="etiquette">{KIND[c.kind]} · {c.status === 'ready' && c.action === 'create' ? 'créé pour la solution' : ACTION[c.action]}</div>
           <strong>{c.name}</strong>
           <div className="aide">{c.role}</div>
         </div>
@@ -299,13 +299,54 @@ function Architecture({ s }: { s: Solution }) {
   );
 }
 
-function Tests({ s }: { s: Solution }) {
+const CHECK: Record<'ok' | 'warning' | 'error', [string, string]> = { ok: ['Réussi', 'published'], warning: ['À surveiller', 'warning'], error: ['Écart', 'blocking'] };
+
+/** Essais d'assemblage (sans IA) et mise en service. */
+function Tests({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
+  const [comment, setComment] = useState('');
+  const allReady = s.components.every((c) => c.status === 'ready');
+  const t = s.tests;
   return (
     <div className="carte">
-      <p className="aide">
-        Les essais d'assemblage vérifient que les composants s'accordent : entrées et résultats des workflows, agents déclarés,
-        dossiers et droits. {s.components.every((c) => c.status === 'ready') ? '' : 'Ils se lancent quand tous les composants sont prêts.'}
+      <p className="aide" style={{ marginTop: 0 }}>
+        Les essais vérifient, sans IA, que les composants s'accordent : chacun est prêt et utilisable (la sécurité prime sur la version épinglée), chaque
+        application déclare les workflows qu'elle lance et leur donne les entrées obligatoires, chaque workflow passe ses contrôles et s'exécute en simulation,
+        chaque agent a passé ses contrôles.
       </p>
+      {s.testsRunning ? (
+        <Spinner text="Essais en cours…" />
+      ) : t ? (
+        <>
+          <p>
+            <strong>{t.ok ? 'Aucun écart bloquant.' : 'Des écarts sont à corriger.'}</strong> <span className="aide">Essais du {formatDate(t.at)}</span>
+          </p>
+          <ul className="essais-solution">
+            {t.checks.map((c, i) => (
+              <li key={i} className={c.status}>
+                <span className={`badge ${CHECK[c.status][1]}`}>{CHECK[c.status][0]}</span> <strong>{c.label}</strong>
+                <div className="aide">{c.detail}</div>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="aide">{allReady ? 'Aucun essai pour le moment.' : 'Ils se lancent quand tous les composants sont prêts.'}</p>
+      )}
+      {s.mine && s.status !== 'dissolved' && (
+        <div className="actions">
+          <button className="btn secondaire" disabled={busy || s.testsRunning || !allReady} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/tests`, { body: {} }))}>
+            {t ? 'Relancer les essais' : 'Lancer les essais'}
+          </button>
+          {t?.ok && !s.testsRunning && (
+            <>
+              <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={s.status === 'active' ? 'Ce qui change' : 'Mise en service'} aria-label="Commentaire de version" />
+              <button className="btn" disabled={busy} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/publish`, { body: { comment } }))}>
+                {s.status === 'active' ? 'Publier une nouvelle version' : 'Mettre en service'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
