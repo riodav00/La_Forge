@@ -83,3 +83,59 @@ Les appels sont journalisés (`purpose = triage`) et passent par l'usage « Anal
 Une application lance un workflow de son concepteur avec `forge.workflow('id').run(valeurs)` (SDK 9). L'exécution
 tourne avec les droits de l'utilisateur. La Forge affiche le suivi, puis prévient l'utilisateur à la fin d'un
 traitement long. Détails : [CAPACITES.md](CAPACITES.md#workflows-lancés-par-lapplication-sdk-9-adr-004).
+
+## Solutions
+
+Une solution est créée quand le scénario retenu relie plusieurs composants qui s'échangent des données : par exemple
+une application et un workflow, ou un workflow et le nouvel agent qu'il sollicite. Code : `server/src/solutions/`.
+Page : « Dossier » (`/solutions/:id`, `web/src/pages/SolutionPage.tsx`). Les solutions apparaissent aussi en tête de
+« Mes outils ».
+
+### Modèle
+
+| Table | Contenu |
+| --- | --- |
+| `solutions` | nom, description, statut (`building`, `testing`, `active`, `dissolved`), cahier du besoin, architecture (scénario, échanges, nécessité de l'IA), paramètres, enveloppe, version courante, partage |
+| `solution_components` | type, action (réutiliser, adapter, créer), rôle, demande transmise à la fabrique, objet relié, fabrication en cours, **version épinglée**, état |
+| `solution_versions` | composants et versions épinglées, paramètres, commentaire |
+| `solution_shares` | personnes avec qui la solution est partagée |
+| `solution_events` | journal (onglet « Avancement ») |
+
+Les composants restent des **objets normaux** (outils, workflows, agents). Chacun s'ouvre dans sa propre page et peut
+appartenir à plusieurs solutions.
+
+### Fabrication
+
+L'ordre est fixe : workflows et agents d'abord, applications ensuite. Une application déclare les identifiants des
+composants qu'elle utilise : sa demande les reçoit (« lancer le workflow « … » (identifiant …) avec forge.workflow »).
+« Fabriquer » lance la fabrique habituelle du composant :
+
+- une demande d'outil (ou une nouvelle version, ou une copie adaptée d'un outil du catalogue) ;
+- la conversation d'un workflow ;
+- la conception d'un agent (ou un nouvel agent inspiré d'un agent du catalogue).
+
+L'état est relu dans la fabrique (`syncComponents`). Un composant est **prêt** dans trois cas : une application est
+publiée depuis sa demande, un workflow a un plan vérifié, un agent est créé. Il est alors épinglé à sa version. Le
+pilotage automatique par l'architecte est décrit plus bas (lot 4).
+
+### Épinglage, paramètres, partage
+
+- **Épinglage.** Une application de la solution lance la version **épinglée** de son workflow, pas la dernière. Une
+  version plus récente est signalée (« version N disponible »). La montée de version se fait par une analyse d'impact.
+  La sécurité prime : un composant en quarantaine, retiré ou archivé n'est plus utilisable, quelle que soit sa version.
+- **Paramètres.** Ils sont communs à la solution. Les applications les lisent avec `forge.solution.settings()`. Un
+  workflow lancé par une application de la solution reçoit les paramètres dont le nom correspond à une de ses entrées,
+  quand l'application ne donne pas de valeur.
+- **Partage.** On partage la solution entière. Ses applications et ses agents deviennent utilisables par les personnes
+  choisies, chacune avec ses propres droits. Une solution dissoute ne partage plus rien
+  (`server/src/core/solutionAccess.ts`).
+- **Résultats.** Les dernières exécutions lancées depuis les applications de la solution s'affichent dans le dossier,
+  avec leurs résultats.
+- **Dissolution.** Une solution réduite à un composant est proposée à la dissolution. Les composants restent, chacun
+  avec ses propres réglages et son propre partage.
+
+Limites actuelles :
+
+- l'épinglage s'applique aux workflows lancés par une application ;
+- un agent sollicité par une application utilise sa version courante (la montée de version le signale) ;
+- les espaces de stockage restent ceux des applications ; les résultats d'exécution servent d'espace de la solution.

@@ -5,6 +5,7 @@ import { LoginPage } from './pages/LoginPage.tsx';
 import { CatalogPage } from './pages/CatalogPage.tsx';
 import { StorePage } from './pages/StorePage.tsx';
 import { NewToolPage } from './pages/NewToolPage.tsx';
+import { SolutionPage } from './pages/SolutionPage.tsx';
 import { TriagePage } from './pages/TriagePage.tsx';
 import { ImportToolPage } from './pages/ImportToolPage.tsx';
 import { SessionPage } from './pages/SessionPage.tsx';
@@ -135,6 +136,7 @@ export function App() {
           <Route path="/studio" element={<Navigate to="/?type=agents" replace />} />
           <Route path="/studio/:id" element={<StudioPage />} />
           <Route path="/studio/assistant/:draftId" element={<StudioPage />} />
+          <Route path="/solutions/:id" element={<SolutionPage />} />
           <Route path="/admin/*" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/" />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

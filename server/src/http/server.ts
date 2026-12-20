@@ -26,6 +26,7 @@ import { userRoutes } from './userRoutes.ts';
 import { workflowRoutes } from './workflowRoutes.ts';
 import { studioRoutes } from '../studio/routes.ts';
 import { appWorkflowRoutes } from './appWorkflowRoutes.ts';
+import { solutionRoutes } from '../solutions/routes.ts';
 import { scheduleRoutes } from './scheduleRoutes.ts';
 
 /** Application principale : API + interface (web/dist si construite). */
@@ -61,6 +62,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Studio (ADR-003) : routes toujours déclarées, inactives tant que l'administration ne l'ouvre pas.
   studioRoutes(app);
   appWorkflowRoutes(app);
+  solutionRoutes(app);
 
   const dist = resolve(ROOT, 'web', 'dist');
   if (existsSync(dist)) {

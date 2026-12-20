@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, type Measure, type ToolSummary } from '../api.ts';
+import { api, type Measure, type ToolSummary, type SolutionSummary } from '../api.ts';
+import { SOLUTION_STATUS } from './SolutionPage.tsx';
 import { useApp } from '../App.tsx';
 import { ErrorMsg, formatDate, formatTokens, formatUsd, Spinner, STATUS_LABEL, VISIBILITY_LABEL } from '../components.tsx';
 import { CardIcon, IconApp, IconCheck, IconChevronDown, IconGrid, IconList, IconStore, IconLeaf, IconPlus, IconUpload, IconWorkflow } from '../icons.tsx';
@@ -110,6 +111,7 @@ export function CatalogPage() {
   const [tools, setTools] = useState<ListedTool[] | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowItem[] | null>(null);
   const [agents, setAgents] = useState<ListedAgent[] | null>(null);
+  const [solutions, setSolutions] = useState<SolutionSummary[] | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>((location.state as { info?: string } | null)?.info ?? null);
@@ -194,6 +196,7 @@ export function CatalogPage() {
       (e) => setError(e.message),
     );
     api<{ workflows: WorkflowItem[] }>('/api/workflows?archived=all').then((r) => setWorkflows(r.workflows), (e) => setError(e.message));
+    api<SolutionSummary[]>('/api/solutions').then((l) => setSolutions(l.filter((s) => s.status !== 'dissolved')), () => setSolutions([]));
     api<{ enabled: boolean }>('/api/studio/status').then((r) => setStudioOpen(r.enabled), () => setStudioOpen(false));
     // Agents : seulement si le Studio est ouvert par l'administration (sinon la liste reste vide).
     api<{ agents: AgentSummary[] }>('/api/studio/agents?archived=1').then(
@@ -297,6 +300,20 @@ export function CatalogPage() {
       </div>
       <ErrorMsg error={error} />
       {info && <div className="message ok">{info}</div>}
+      {solutions && solutions.length > 0 && !q && (
+        <section className="bande-solutions">
+          <h2>Solutions</h2>
+          <div className="grille-solutions">
+            {solutions.map((s) => (
+              <Link key={s.id} to={`/solutions/${s.id}`} className="carte carte-solution">
+                <div className="etiquette">Solution · {SOLUTION_STATUS[s.status]}{s.mine ? '' : ' · partagée avec vous'}</div>
+                <strong>{s.name}</strong>
+                <div className="aide">{s.components} composants · {s.description}</div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
       {showDrafts && <DraftList drafts={drafts!} onChange={refreshDrafts} />}
       {showDrafts && rows.length > 0 && <h2>Applications publiées, workflows et agents</h2>}
       {loading ? (

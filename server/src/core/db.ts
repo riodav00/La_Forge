@@ -512,6 +512,67 @@ CREATE TABLE IF NOT EXISTS file_root_access (
   group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE
 );
 -- Emplacement d'un workflow relié à une racine (et à un sous-dossier de celle-ci), par son auteur.
+-- Solutions (ADR-004, lot 3) : un tout cohérent qui relie des composants restés des objets normaux (outils, workflows,
+-- agents), épinglés à une version. Un composant peut appartenir à plusieurs solutions.
+CREATE TABLE IF NOT EXISTS solutions (
+  id TEXT PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'building',  -- building | testing | active | dissolved
+  brief TEXT,                               -- JSON : cahier du besoin (assistant de conception)
+  architecture TEXT,                        -- JSON : scénario retenu, échanges, contrats
+  params TEXT NOT NULL DEFAULT '[]',        -- JSON : paramètres de la solution [{ name, label, value }]
+  budget_usd REAL,                          -- enveloppe annoncée (fabrication)
+  current_version INTEGER NOT NULL DEFAULT 0,
+  visibility TEXT NOT NULL DEFAULT 'private', -- private | shared
+  triage_id TEXT,
+  files TEXT,                               -- JSON : fichiers d'exemple [{ name, path }]
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS solution_components (
+  id INTEGER PRIMARY KEY,
+  solution_id TEXT NOT NULL REFERENCES solutions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,                       -- app | workflow | agent
+  action TEXT NOT NULL,                     -- reuse | adapt | create
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  request TEXT NOT NULL DEFAULT '',         -- demande transmise à la fabrique
+  ref_id TEXT,                              -- outil, workflow ou agent (une fois connu)
+  draft_id TEXT,                            -- demande d'outil ou conversation de conception d'agent en cours
+  pinned_version INTEGER,                   -- version épinglée dans la solution
+  status TEXT NOT NULL DEFAULT 'planned',   -- planned | building | waiting | ready | failed
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_solution_components_ref ON solution_components(kind, ref_id);
+CREATE TABLE IF NOT EXISTS solution_versions (
+  solution_id TEXT NOT NULL REFERENCES solutions(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  components TEXT NOT NULL,                 -- JSON : [{ kind, ref, version, name }]
+  params TEXT NOT NULL,
+  comment TEXT,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (solution_id, version)
+);
+CREATE TABLE IF NOT EXISTS solution_shares (
+  solution_id TEXT NOT NULL REFERENCES solutions(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE
+);
+-- Journal de la solution (onglet « Avancement ») : fabrication, décisions, essais, signaux.
+CREATE TABLE IF NOT EXISTS solution_events (
+  id INTEGER PRIMARY KEY,
+  solution_id TEXT NOT NULL REFERENCES solutions(id) ON DELETE CASCADE,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  data TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_solution_events ON solution_events(solution_id, id);
+
 -- Dossiers personnels d'un utilisateur pour un workflow qu'il lance depuis une application sans en être l'auteur
 -- (ADR-004, lot 2) : ils remplacent, pour lui seul, ceux de l'auteur. Ses droits sur le dossier sont revérifiés au lancement.
 CREATE TABLE IF NOT EXISTS workflow_user_bindings (
@@ -634,6 +695,8 @@ function migrate(d: DatabaseSync): void {
   if (!columns('workflow_runs').includes('origin')) d.exec("ALTER TABLE workflow_runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'");
   // Exécution lancée depuis une application (origin 'app', ADR-004 lot 2) : l'outil d'où elle part.
   if (!columns('workflow_runs').includes('tool_id')) d.exec('ALTER TABLE workflow_runs ADD COLUMN tool_id TEXT');
+  // Appels de l'architecte d'une solution (pilotage, ADR-004 lot 4) : coût de la solution.
+  if (!columns('llm_calls').includes('solution_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN solution_id TEXT');
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);

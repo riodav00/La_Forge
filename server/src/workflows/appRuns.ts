@@ -31,16 +31,27 @@ export interface AppWorkflowContext {
   mode: RunMode;
 }
 
-/** Workflow déclaré par l'application, à son concepteur, avec son plan courant. */
-export function appWorkflow(ctx: AppWorkflowContext, workflowId: string): { w: WorkflowRow; version: number; plan: NonNullable<ReturnType<typeof workflowPlan>> } {
+/**
+ * Branché par les solutions (lot 3) : version épinglée du workflow dans la solution de l'application, et paramètres de
+ * la solution (valeurs de lancement manquantes).
+ */
+let pinFor: (toolId: string | null, workflowId: string) => { version: number | null; params: Record<string, unknown> } = () => ({ version: null, params: {} });
+export function registerWorkflowPin(f: typeof pinFor) {
+  pinFor = f;
+}
+
+/** Workflow déclaré par l'application, à son concepteur, avec son plan (version épinglée par la solution, sinon courante). */
+export function appWorkflow(ctx: AppWorkflowContext, workflowId: string): { w: WorkflowRow; version: number; plan: NonNullable<ReturnType<typeof workflowPlan>>; params: Record<string, unknown> } {
   if (!ctx.workflows.includes(workflowId)) throw new UserError(`Workflow « ${workflowId} » non déclaré par cette application.`, 403, 'undeclared');
   const w = one<WorkflowRow>('SELECT * FROM workflows WHERE id = ?', [workflowId]);
   if (!w) throw new UserError('Workflow introuvable.', 404);
   if (w.owner_id !== ctx.ownerId) throw new UserError("Ce workflow n'appartient pas au concepteur de l'application.", 403);
   if (w.archived_at) throw new UserError(`Le workflow « ${w.name} » est archivé : l'application ne peut plus le lancer.`, 409);
-  const plan = workflowPlan(w.id, w.current_version);
+  const pin = pinFor(ctx.toolId, w.id);
+  const version = pin.version ?? w.current_version;
+  const plan = workflowPlan(w.id, version);
   if (!plan) throw new UserError(`Le workflow « ${w.name} » n'a pas de plan exécutable.`, 409);
-  return { w, version: w.current_version, plan };
+  return { w, version, plan, params: pin.params };
 }
 
 /** Workflow que l'application d'un auteur peut lancer : entrées et résultats, pour la fabrication et le cadrage. */
@@ -132,8 +143,11 @@ export function describeAppWorkflow(ctx: AppWorkflowContext, workflowId: string,
 }
 
 export function startAppRun(ctx: AppWorkflowContext, workflowId: string, user: User, inputs: Record<string, unknown>): number {
-  const { w, version, plan } = appWorkflow(ctx, workflowId);
-  return startRun(w, version, plan, user, { mode: ctx.mode, inputs, origin: 'app', toolId: ctx.toolId ?? undefined });
+  const { w, version, plan, params } = appWorkflow(ctx, workflowId);
+  // Paramètres de la solution : ils complètent les valeurs que l'application ne donne pas (mêmes noms que les entrées).
+  const names = new Set((plan.trigger.inputs ?? []).map((i) => i.name));
+  const fromSolution = Object.fromEntries(Object.entries(params).filter(([k]) => names.has(k) && inputs[k] === undefined));
+  return startRun(w, version, plan, user, { mode: ctx.mode, inputs: { ...fromSolution, ...inputs }, origin: 'app', toolId: ctx.toolId ?? undefined });
 }
 
 /** Exécution lancée par cet utilisateur depuis une application, pour ce workflow. */

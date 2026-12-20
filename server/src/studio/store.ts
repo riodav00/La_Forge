@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import type { User } from '../core/auth.ts';
 import { userGroups } from '../core/auth.ts';
+import { sharedThroughSolution } from '../core/solutionAccess.ts';
 import { seal, unseal } from '../core/crypto.ts';
 import { all, getDb, json, one, run, tx } from '../core/db.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
@@ -118,6 +119,7 @@ export function canUseAgent(a: AgentRow, user: User): boolean {
   if (user.role === 'admin' || a.owner_id === user.id) return true;
   if (a.archived) return false;
   if (a.visibility === 'public') return true;
+  if (sharedThroughSolution('agent', a.id, user.id)) return true;
   if (a.visibility !== 'shared') return false;
   const groups = userGroups(user.id);
   return Boolean(

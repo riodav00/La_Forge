@@ -727,7 +727,7 @@ function reuseNote(s: Scenario): string {
 }
 
 /** Point d'extension : création d'une solution (lot 3, server/src/solutions). */
-let solutionFactory: ((triageId: string, user: User, scenario: Scenario, brief: Brief | null, files: SampleFile[]) => string) | null = null;
+let solutionFactory: ((triageId: string, user: User, scenario: Scenario, brief: Brief | null, files: SampleFile[], proposal: Proposal) => string) | null = null;
 export function registerSolutionFactory(f: typeof solutionFactory) {
   solutionFactory = f;
 }
@@ -748,7 +748,7 @@ export function createFromTriage(id: string, user: User, scenarioId: string): Cr
   let created: CreatedFromTriage;
   if (s.solution) {
     if (!solutionFactory) throw new UserError("Les solutions ne sont pas encore ouvertes : choisissez un scénario à un seul composant.", 503);
-    created = { kind: 'solution', id: solutionFactory(id, user, s, brief, filesFor(r, acceptedForAll())) };
+    created = { kind: 'solution', id: solutionFactory(id, user, s, brief, filesFor(r, acceptedForAll()), proposal) };
   } else {
     created = createSingle(r, user, s);
   }
@@ -768,8 +768,23 @@ function appCard(): CreationCard {
 
 function createSingle(r: Row, user: User, s: Scenario): CreatedFromTriage {
   const owned = s.components.filter((c) => c.action !== 'reuse');
-  if (!owned.length) {
-    const c = s.components[0];
+  return launchComponent(user, owned[0] ?? s.components[0], `${s.request}${reuseNote(s)}`, (accepted) => filesFor(r, accepted));
+}
+
+/** Fichiers d'exemple acceptés par un type de composant. */
+export function acceptedFilesFor(kind: ComponentKind): string[] {
+  if (kind === 'app') return choices().find((c) => c.kind === 'tool')?.acceptedFiles ?? [];
+  if (kind === 'workflow') return acceptedExtensions();
+  return choices().find((x) => x.kind === 'agent')?.acceptedFiles ?? [];
+}
+
+/**
+ * Lance la fabrique d'un composant avec la demande donnée : réutiliser (ouvrir l'existant), adapter (nouvelle version
+ * du sien, copie d'un composant du catalogue) ou créer. Sert au lancement d'un scénario à un composant et à la
+ * fabrication des composants d'une solution. Les fichiers sont filtrés selon le type (filesFor(extensions)).
+ */
+export function launchComponent(user: User, c: ScenarioComponent, request: string, filesFor: (accepted: string[]) => SampleFile[]): CreatedFromTriage {
+  if (c.action === 'reuse') {
     if (c.kind === 'app') {
       const t = getTool(c.ref!);
       if (!t || !canView(t, user)) throw new UserError('Outil introuvable', 404);
@@ -782,29 +797,26 @@ function createSingle(r: Row, user: User, s: Scenario): CreatedFromTriage {
     }
     return { kind: 'open', url: `/workflows/${c.ref}` };
   }
-  const c = owned[0];
-  const request = `${s.request}${reuseNote(s)}`;
   if (c.kind === 'app') {
+    const card = appCard();
     if (c.action === 'adapt') {
       const t = getTool(c.ref!);
       if (!t || !canView(t, user)) throw new UserError('Outil introuvable', 404);
       const mine = t.owner_id === user.id;
       if (!mine && t.visibility !== 'public') throw new UserError("Seuls vos outils et ceux du catalogue s'adaptent.", 403);
-      return { kind: 'tool', id: createSession({ user, cardId: t.card_id, description: request, files: filesFor(r, appCard().acceptedFiles), baseToolId: t.id, mode: mine ? 'version' : 'duplicate' }) };
+      return { kind: 'tool', id: createSession({ user, cardId: t.card_id, description: request, files: filesFor(card.acceptedFiles), baseToolId: t.id, mode: mine ? 'version' : 'duplicate' }) };
     }
-    const card = appCard();
-    return { kind: 'tool', id: createSession({ user, cardId: card.id, description: request, files: filesFor(r, card.acceptedFiles) }) };
+    return { kind: 'tool', id: createSession({ user, cardId: card.id, description: request, files: filesFor(card.acceptedFiles) }) };
   }
   if (c.kind === 'workflow') {
-    const files = filesFor(r, acceptedExtensions());
+    const files = filesFor(acceptedExtensions());
     if (c.action === 'adapt') {
       sendAssistantMessage(c.ref!, user, request, files);
       return { kind: 'workflow', id: c.ref! };
     }
     return { kind: 'workflow', id: createFromDescription(user, request, files) };
   }
-  const card = choices().find((x) => x.kind === 'agent');
-  const files = filesFor(r, card?.acceptedFiles ?? []);
+  const files = filesFor(acceptedFilesFor('agent'));
   if (c.action === 'adapt') {
     const a = getAgent(c.ref!);
     if (a && canEditAgent(a, user)) {

@@ -1,5 +1,6 @@
 import { one } from '../core/db.ts';
 import { userGroups, type User } from '../core/auth.ts';
+import { sharedThroughSolution } from '../core/solutionAccess.ts';
 
 export interface ToolRow {
   id: string;
@@ -26,6 +27,8 @@ export function canView(tool: ToolRow, user: User): boolean {
   if (user.role === 'admin' || tool.owner_id === user.id) return true;
   if (tool.status !== 'published') return false;
   if (tool.visibility === 'public') return true;
+  // Partagé avec une solution qui le contient (ADR-004) : utilisable par ceux qui reçoivent la solution.
+  if (sharedThroughSolution('app', tool.id, user.id)) return true;
   if (tool.visibility !== 'shared') return false;
   const groups = userGroups(user.id);
   const placeholders = groups.length ? `OR group_id IN (${groups.map(() => '?').join(',')})` : '';

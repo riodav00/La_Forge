@@ -399,3 +399,66 @@ export interface UsageDashboard extends BudgetView {
     avoided: Measure;
   };
 }
+
+// ------------------------------------------------------------------ Solutions (ADR-004)
+
+export type SolutionComponentStatus = 'planned' | 'building' | 'waiting' | 'ready' | 'failed';
+
+export interface SolutionComponent {
+  id: number;
+  kind: ComponentKind;
+  action: 'reuse' | 'adapt' | 'create';
+  name: string;
+  role: string;
+  status: SolutionComponentStatus;
+  note: string | null;
+  ref: string | null;
+  pinnedVersion: number | null;
+  currentVersion: number | null;
+  newer: boolean;
+  available: boolean;
+  url: string | null;
+  draftUrl: string | null;
+  blockedBy: string[];
+}
+
+export interface SolutionSummary {
+  id: string;
+  name: string;
+  description: string;
+  status: 'building' | 'testing' | 'active' | 'dissolved';
+  mine: boolean;
+  components: number;
+  updatedAt: string;
+}
+
+export interface Solution {
+  id: string;
+  name: string;
+  description: string;
+  status: SolutionSummary['status'];
+  mine: boolean;
+  owner: string;
+  brief: Record<string, { state: BriefState; text: string }> | null;
+  architecture: {
+    scenario: string;
+    summary: string;
+    exchanges: string;
+    covers: string[];
+    notCovered: string[];
+    aiReason: string;
+    aiNeed: { needed: boolean; reason: string };
+    confidence: number;
+  } | null;
+  params: { name: string; label: string; value: string | number | boolean }[];
+  components: SolutionComponent[];
+  events: { id: number; at: string; kind: string; text: string }[];
+  versions: { version: number; comment: string | null; created_at: string }[];
+  sharedWith: string[];
+  costs: { buildUsd: number; calls: number; budgetUsd: number | null } | null;
+  results: { runId: number; workflowId: string; name: string; status: string; outputs: { label: string; value: unknown }[]; at: string }[];
+  dissolvable: boolean;
+  files: string[];
+  createdAt: string;
+  updatedAt: string;
+}
