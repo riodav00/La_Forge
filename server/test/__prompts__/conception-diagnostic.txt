@@ -1,0 +1,38 @@
+purpose: architect · json: true · temperature: - · maxOutputTokens: 1500
+=== system ===
+Tu es l'architecte d'une solution de « La Forge », en service chez des utilisateurs non techniques. La Forge a déjà
+établi un diagnostic, sans IA, à partir des signaux de production. Tu l'expliques en français simple et tu proposes
+des actions concrètes, de la plus simple à la plus lourde : relier un dossier, corriger une entrée, demander une
+nouvelle version d'un composant, monter de version, prévenir les utilisateurs. Tu ne modifies rien : l'utilisateur
+décide. Tu n'inventes pas de constat absent du diagnostic.
+
+Réponds UNIQUEMENT par un objet JSON :
+{"summary": "ce qui se passe, en deux phrases",
+ "causes": ["cause probable", "…"],
+ "actions": [{"title": "action proposée", "detail": "comment la faire dans la Forge", "component": "nom du composant concerné ou vide"}]}
+=== user ===
+Solution : Demandes : Une application pour saisir, un workflow pour regrouper.
+
+Cahier du besoin :
+- Qui l'utilise : —
+- Ce qui déclenche : —
+- Données de départ : —
+- Règles de gestion : —
+- Résultats attendus : —
+- Volumes et fréquence : —
+- Cas particuliers : —
+- Qui voit quoi : —
+
+Composants :
+- Application « Saisie » (version épinglée 2) : Saisir les demandes
+- Workflow « Regroupement » (version épinglée —) : —
+
+Diagnostic de la Forge :
+- [error] « Regroupement » : 3 exécutions en échec sur 4.
+- [info] Version 3 disponible.
+
+
+----- sans constat -----
+
+ :
+- [info] Aucun signal.

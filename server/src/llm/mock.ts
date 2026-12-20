@@ -142,6 +142,12 @@ export class MockProvider implements LlmProvider {
         case 'agent_design':
           return mockAgentDesign(req.system, req.messages[0].content);
         case 'architect':
+          if (req.system.includes('diagnostic'))
+            return JSON.stringify({
+              summary: 'Analyse simulée : des exécutions échouent faute de dossier relié.',
+              causes: ['Des personnes n’ont pas relié leur dossier.'],
+              actions: [{ title: 'Relier les dossiers', detail: 'Dans le volet de l’application, choisir le dossier de chaque emplacement.', component: '' }],
+            });
           return mockArchitect(req.messages[0].content);
         case 'agent_doc':
           return mockAgentDoc(all);

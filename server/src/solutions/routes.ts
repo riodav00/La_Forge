@@ -3,13 +3,40 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../http/common.ts';
 import { publishSolution, startAssembly } from './assembly.ts';
+import { adoption, analysisEstimate, analyze, diagnosis, lastAnalysis, signalAlerts, upgrade, upgradeImpact } from './life.ts';
+import { components, ownSolution } from './solutions.ts';
 import { arbitrate, pilotAlerts, pilotOf, startPilot, stopPilot } from './pilot.ts';
 import { buildComponent, dissolve, listSolutions, removeComponent, renameSolution, saveParams, shareSolution, snapshot, solutionView } from './solutions.ts';
 
 export function solutionRoutes(app: FastifyInstance) {
   app.get('/api/solutions', async (req) => listSolutions(requireUser(req)));
 
-  app.get('/api/solutions/alerts', async (req) => ({ alerts: pilotAlerts(requireUser(req)) }));
+  app.get('/api/solutions/alerts', async (req) => {
+    const user = requireUser(req);
+    return { alerts: [...pilotAlerts(user), ...signalAlerts(user)] };
+  });
+
+  /** Vie de la solution : diagnostic sans IA, adoption, dernière analyse, coût estimé d'une nouvelle analyse. */
+  app.get('/api/solutions/:id/life', async (req) => {
+    const user = requireUser(req);
+    const s = ownSolution((req.params as { id: string }).id, user);
+    const list = components(s.id);
+    return { findings: diagnosis(s, list), adoption: adoption(s, list), analysis: lastAnalysis(s.id), estimate: await analysisEstimate(s.id, user) };
+  });
+
+  app.post('/api/solutions/:id/analysis', async (req) => analyze((req.params as { id: string }).id, requireUser(req)));
+
+  app.get('/api/solutions/:id/components/:cid/upgrade', async (req) => {
+    const { id, cid } = req.params as { id: string; cid: string };
+    return upgradeImpact(id, Number(cid), requireUser(req));
+  });
+
+  app.post('/api/solutions/:id/components/:cid/upgrade', async (req) => {
+    const user = requireUser(req);
+    const { id, cid } = req.params as { id: string; cid: string };
+    const r = await upgrade(id, Number(cid), user);
+    return { upgraded: r.upgraded, impact: r.impact, solution: solutionView(id, user) };
+  });
 
   app.get('/api/solutions/pilot-of', async (req) => {
     const q = z.object({ kind: z.enum(['app', 'workflow', 'agent']), id: z.string().max(80) }).parse(req.query);

@@ -1174,6 +1174,7 @@ aside .doc-texte { max-height: none; }
 .arbitrage ul { margin: 4px 0 0; padding-left: 18px; }
 .essais-solution { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
 .essais-solution .badge { margin-right: 6px; }
+.action-proposee { border-left: 2px solid var(--bord); padding-left: 10px; margin: 8px 0; }
 
 /* Assistant de conception : cahier du besoin à côté de la conversation, scénarios */
 .conception { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; max-width: 1260px; margin: 0 auto; }

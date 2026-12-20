@@ -1,6 +1,6 @@
 # ADR-004 — Assistant de conception et solutions
 
-- **Statut** : accepté (réflexion terminée, rien n'est développé)
+- **Statut** : accepté ; lots 1 à 6 développés (voir docs/SOLUTIONS.md, section « Limites connues »)
 - **Date** : 2026-12-20
 - **Portée** : remplace « Aide-moi à choisir » par l'**assistant de conception**, et ajoute un objet, la **solution**,
   qui relie une application, un workflow et un agent IA quand le besoin l'exige vraiment. Les trois fabriques

@@ -10,12 +10,13 @@ import { CardIcon } from '../icons.tsx';
  * sa propre page ; la solution les relie, épinglés à une version.
  */
 
-type Tab = 'avancement' | 'besoin' | 'architecture' | 'essais' | 'couts' | 'reglages';
+type Tab = 'avancement' | 'besoin' | 'architecture' | 'essais' | 'vie' | 'couts' | 'reglages';
 const TABS: [Tab, string][] = [
   ['avancement', 'Avancement'],
   ['besoin', 'Besoin'],
   ['architecture', 'Architecture'],
   ['essais', 'Essais'],
+  ['vie', 'Vie'],
   ['couts', 'Coûts'],
   ['reglages', 'Réglages'],
 ];
@@ -106,7 +107,7 @@ export function SolutionPage() {
       <ErrorMsg error={error} />
 
       <nav className="onglets">
-        {TABS.filter(([t]) => t !== 'reglages' || s.mine).map(([t, label]) => (
+        {TABS.filter(([t]) => (t !== 'reglages' && t !== 'vie') || s.mine).map(([t, label]) => (
           <button key={t} className={tab === t ? 'actif' : ''} onClick={() => setTab(t)}>{label}</button>
         ))}
       </nav>
@@ -116,6 +117,7 @@ export function SolutionPage() {
       {tab === 'besoin' && <Need s={s} />}
       {tab === 'architecture' && <Architecture s={s} />}
       {tab === 'essais' && <Tests s={s} busy={busy} act={act} />}
+      {tab === 'vie' && s.mine && <Life s={s} setS={setS} />}
       {tab === 'couts' && <Costs s={s} />}
       {tab === 'reglages' && s.mine && <Settings s={s} busy={busy} act={act} />}
     </div>
@@ -347,6 +349,138 @@ function Tests({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => P
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+interface LifeView {
+  findings: { severity: 'error' | 'warning' | 'info'; text: string; component?: number; hint?: string }[];
+  adoption: { sharedWith: number; activeUsers: number; components: { component: number; name: string; kind: SolutionComponent['kind']; users: number; uses: number }[] };
+  analysis: { at: string; summary: string; causes: string[]; actions: { title: string; detail: string; component: string }[]; cost: number | null } | null;
+  estimate: { model: string; tokens: number; usd: number | null };
+}
+interface Impact {
+  component: number;
+  name: string;
+  from: number;
+  to: number;
+  changes: string[];
+  breaking: boolean;
+}
+const SEVERITY: Record<LifeView['findings'][number]['severity'], [string, string]> = { error: ['À traiter', 'blocking'], warning: ['À surveiller', 'warning'], info: ['Info', 'info'] };
+
+/** Vie de la solution : diagnostic sans IA, adoption, analyse par l'IA sur demande, montée de version. */
+function Life({ s, setS }: { s: Solution; setS: (s: Solution) => void }) {
+  const [life, setLife] = useState<LifeView | null>(null);
+  const [impact, setImpact] = useState<Impact | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => api<LifeView>(`/api/solutions/${s.id}/life`).then(setLife, (e) => setError(e.message)), [s.id]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const step = async (what: string, fn: () => Promise<void>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (!life) return error ? <ErrorMsg error={error} /> : <Spinner text="Diagnostic…" />;
+  const newer = s.components.filter((c) => c.newer);
+  return (
+    <div className="grille-dossier">
+      <div>
+        <ErrorMsg error={error} />
+        <h2 style={{ marginTop: 0 }}>Diagnostic</h2>
+        <p className="aide">Établi par la Forge, sans IA, à partir des signaux des 7 derniers jours : exécutions en échec, erreurs des applications, composants indisponibles, versions plus récentes.</p>
+        {life.findings.length === 0 ? (
+          <div className="carte"><p style={{ margin: 0 }}>Aucun signal : la solution fonctionne normalement.</p></div>
+        ) : (
+          <ul className="essais-solution carte">
+            {life.findings.map((f, i) => (
+              <li key={i}>
+                <span className={`badge ${SEVERITY[f.severity][1]}`}>{SEVERITY[f.severity][0]}</span> {f.text}
+                {f.hint && <div className="aide">{f.hint}</div>}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <h2>Analyse par l'IA</h2>
+        <div className="carte">
+          <p className="aide" style={{ marginTop: 0 }}>
+            Sur demande seulement : l'IA explique le diagnostic et propose des actions. Rien ne change sans votre accord. Coût estimé :{' '}
+            {life.estimate.usd !== null ? `≈ ${formatUsd(life.estimate.usd)}` : `≈ ${life.estimate.tokens} Tokens`} ({life.estimate.model}).
+          </p>
+          {life.analysis && (
+            <div className="analyse-solution">
+              <p><strong>{life.analysis.summary}</strong> <span className="aide">{formatDate(life.analysis.at)}{life.analysis.cost !== null ? ` · ${formatUsd(life.analysis.cost)}` : ''}</span></p>
+              {life.analysis.causes.length > 0 && <ul>{life.analysis.causes.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+              {life.analysis.actions.map((a, i) => (
+                <div key={i} className="action-proposee"><strong>{a.title}</strong>{a.component && ` · ${a.component}`}<div className="aide">{a.detail}</div></div>
+              ))}
+            </div>
+          )}
+          <div className="actions">
+            <button className="btn secondaire" disabled={!!busy} onClick={() => void step('analyse', async () => { await api(`/api/solutions/${s.id}/analysis`, { body: {} }); await load(); })}>
+              {busy === 'analyse' ? 'Analyse en cours…' : life.analysis ? 'Relancer l’analyse' : 'Analyser avec l’IA'}
+            </button>
+          </div>
+        </div>
+
+        <h2>Montées de version</h2>
+        {newer.length === 0 ? (
+          <p className="aide">Tous les composants sont à leur dernière version.</p>
+        ) : (
+          newer.map((c) => (
+            <div key={c.id} className="carte">
+              <strong>{KIND[c.kind]} « {c.name} »</strong> : version {c.currentVersion} disponible (épinglée : {c.pinnedVersion}).
+              {impact?.component === c.id ? (
+                <>
+                  <ul>{impact.changes.map((x, i) => <li key={i}>{x}</li>)}</ul>
+                  <p className={impact.breaking ? 'message attention' : 'aide'}>
+                    {impact.breaking ? 'Cette version casserait un échange de la solution : les essais le confirmeront, et la version actuelle restera épinglée.' : 'Aucun échange cassé détecté. Les essais d’assemblage seront rejoués avant de garder la nouvelle version.'}
+                  </p>
+                  <div className="actions">
+                    <button className="btn" disabled={!!busy} onClick={() => void step('montee', async () => {
+                      const r = await api<{ upgraded: boolean; solution: Solution }>(`/api/solutions/${s.id}/components/${c.id}/upgrade`, { body: {} });
+                      setS(r.solution);
+                      setImpact(null);
+                      if (!r.upgraded) setError('Montée annulée : les essais signalent des écarts (voir l’onglet « Essais »).');
+                      await load();
+                    })}>{busy === 'montee' ? 'Essais en cours…' : `Monter en version ${impact.to}`}</button>
+                  </div>
+                </>
+              ) : (
+                <div className="actions">
+                  <button className="btn secondaire petit" disabled={!!busy} onClick={() => void step('impact', async () => setImpact(await api<Impact>(`/api/solutions/${s.id}/components/${c.id}/upgrade`)))}>Analyser l’impact</button>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+      <aside>
+        <h2 style={{ marginTop: 0 }}>Adoption</h2>
+        <div className="carte">
+          <p style={{ marginTop: 0 }}>
+            <strong>{life.adoption.activeUsers}</strong> {life.adoption.activeUsers > 1 ? 'personnes utilisent' : 'personne utilise'} la solution · partagée avec {life.adoption.sharedWith} personne{life.adoption.sharedWith > 1 ? 's' : ''}.
+          </p>
+          <ul className="aide">
+            {life.adoption.components.map((c) => (
+              <li key={c.component}>
+                {c.name} : {c.users} utilisateur{c.users > 1 ? 's' : ''}
+                {c.kind !== 'app' && `, ${c.uses} ${c.kind === 'workflow' ? 'exécution' : 'conversation'}${c.uses > 1 ? 's' : ''} sur 30 jours`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </aside>
     </div>
   );
 }

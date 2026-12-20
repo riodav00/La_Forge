@@ -37,6 +37,7 @@ import { buildFragmentRequest, type Fragment } from '../src/pipeline/importRepai
 import { profileFile } from '../src/pipeline/profile.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildDataBlock, buildReviewRequest, type FileContent } from '../src/pipeline/prompts.ts';
 import { architectRequest } from '../src/solutions/pilot.ts';
+import { analysisRequest } from '../src/solutions/life.ts';
 import { buildTriageRequest, emptyBrief, type Candidate, type CreationCard } from '../src/pipeline/triage.ts';
 import { analysisPrompt, buildPrompt, buildRequest as buildWorkflowRequest, workflowContext, type WorkflowSkill } from '../src/workflows/assistant.ts';
 import type { Plan } from '../src/workflows/plan.ts';
@@ -227,6 +228,25 @@ describe("architecte d'une solution", () => {
       ],
     );
     await expect(flat(req)).toMatchFileSnapshot(golden('conception-architecte'));
+  });
+
+  it('analyse en service : diagnostic avec constats, puis sans constat', async () => {
+    const solution = {
+      name: 'Demandes',
+      description: 'Saisie et regroupement',
+      brief: JSON.stringify(emptyBrief()),
+      architecture: JSON.stringify({ summary: 'Une application pour saisir, un workflow pour regrouper.' }),
+    };
+    const list = [
+      { kind: 'app' as const, name: 'Saisie', role: 'Saisir les demandes', pinned_version: 2 },
+      { kind: 'workflow' as const, name: 'Regroupement', role: '', pinned_version: null },
+    ];
+    const a = analysisRequest(solution, list, [
+      { severity: 'error', text: '« Regroupement » : 3 exécutions en échec sur 4.' },
+      { severity: 'info', text: 'Version 3 disponible.' },
+    ]);
+    const b = analysisRequest(solution, list, []);
+    await expect(`${flat(a)}\n\n----- sans constat -----\n\n${flat(b).split('Diagnostic de la Forge')[1]}`).toMatchFileSnapshot(golden('conception-diagnostic'));
   });
 });
 

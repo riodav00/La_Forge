@@ -202,3 +202,45 @@ défaut, sinon un exemple.
 
 **Mise en service.** Elle demande des essais sans écart. Elle fige une version (`solution_versions`) et passe la
 solution « en service ». Plus tard, « Publier une nouvelle version » fige une nouvelle version après de nouveaux essais.
+
+## Vie de la solution (lot 6)
+
+L'onglet « Vie » du dossier est réservé au concepteur. Code : `server/src/solutions/life.ts`.
+
+- **Diagnostic sans IA.** La Forge relève les signaux des 7 derniers jours :
+  - exécutions en échec lancées depuis les applications de la solution, par workflow et par étape, avec le dernier
+    message et une piste (par exemple « relier leur dossier ») ;
+  - erreurs des applications, à leur version épinglée ;
+  - composants devenus indisponibles ;
+  - versions plus récentes ;
+  - contrôles d'agents incomplets.
+- **Avis.** Un nouvel échec d'une solution en service est signalé à son concepteur par un avis (`/api/solutions/alerts`,
+  type `signal`).
+- **Analyse par l'IA, sur demande seulement.** Son coût estimé s'affiche avant le lancement. Elle part du diagnostic
+  (prompt `prompts/conception.diagnostic.yaml`), explique les causes probables et propose des actions. Elle ne modifie
+  rien. Son coût est rattaché à la solution.
+- **Montée de version.** Pour un composant dont une version plus récente existe, « Analyser l'impact » compare, sans IA :
+  - pour un workflow : entrées ajoutées, devenues obligatoires ou retirées, résultats, nouveaux emplacements, contrôles
+    du plan ;
+  - pour une application : workflows déclarés ;
+  - pour un agent : forme de réponse et accès (même analyse que les agents).
+
+  La montée rejoue ensuite les essais d'assemblage. En cas d'écart, l'ancienne version reste épinglée. Si la solution
+  est en service, une nouvelle version de la solution est figée.
+- **Adoption.** L'onglet indique le nombre de personnes qui utilisent la solution et, par composant :
+  - les utilisateurs de l'application ;
+  - les exécutions des workflows sur 30 jours ;
+  - les conversations avec les agents sur 30 jours.
+
+## Limites connues
+
+- Une application lancée hors de la Forge (fichier téléchargé) ne lance pas de workflow : `forge.workflow` exige la
+  Forge.
+- L'épinglage s'applique aux workflows lancés par une application. Un agent sollicité utilise sa version courante, et la
+  montée de version d'un agent sert à suivre et à rejouer les essais.
+- En mode piloté, les conversations des fabriques restent modifiables. Écrire dans une conversation revient à reprendre
+  la main sur ce composant.
+- Les espaces de stockage restent ceux des applications. Le dossier de la solution réunit les résultats des
+  exécutions.
+- Le savoir-faire `html-app` enregistré en base avant le lot 2 doit recevoir la capacité `workflow`
+  (Administration › Savoir-faire) pour que les applications puissent lancer des workflows.

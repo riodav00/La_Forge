@@ -197,6 +197,7 @@ interface PilotAlert {
   name: string;
   component: string;
   why: string;
+  kind?: 'signal';
 }
 const PILOT_SEEN = 'forge:avis-architecte';
 
@@ -352,7 +353,8 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
     for (const a of unseenPilot(pilot)) {
       const href = `/solutions/${a.solutionId}`;
       if (where.current.pathname === href && !document.hidden) continue;
-      const toast = { title: a.name, text: `L'architecte vous demande de trancher pour « ${a.component} » : ${a.why}`, href, link: 'Ouvrir la solution', tone: 'warning' };
+      const text = a.kind === 'signal' ? `Signal de production sur « ${a.component} » : ${a.why}` : `L'architecte vous demande de trancher pour « ${a.component} » : ${a.why}`;
+      const toast = { title: a.name, text, href, link: 'Ouvrir la solution', tone: 'warning' };
       if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-pilot-${a.key}`, where.current.open);
       setToasts((t) => [...t.filter((x) => x.key !== `pilot-${a.key}`), { key: `pilot-${a.key}`, ...toast }]);
     }
