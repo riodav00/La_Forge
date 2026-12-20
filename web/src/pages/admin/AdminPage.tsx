@@ -24,7 +24,7 @@ export function AdminPage() {
     ['connecteurs', 'Connecteurs'],
     ['mcp', 'Serveurs MCP'],
     ['workflows', 'Workflows'],
-    ['studio', 'Studio'],
+    ['studio', 'Agents IA'],
     ['service-ia', 'Service IA'],
     ['utilisateurs', 'Utilisateurs'],
     ['journal', "Journal d'audit"],

@@ -73,7 +73,7 @@ export function StudioTab() {
     try {
       const trustedModels = models.split(/[\n,]/).map((m) => m.trim()).filter(Boolean);
       await api('/api/admin/studio', { method: 'PUT', body: { ...form, trustedModels } });
-      setInfo('Réglages du Studio enregistrés.');
+      setInfo('Réglages des agents IA enregistrés.');
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -83,7 +83,7 @@ export function StudioTab() {
   return (
     <div>
       <p className="aide">
-        Le Studio permet de créer des agents IA : des assistants qui raisonnent avec le modèle de l’utilisateur et agissent avec les accès ouverts par
+        La Forge permet de créer des agents IA : des assistants qui raisonnent avec le modèle de l’utilisateur et agissent avec les accès ouverts par
         la Forge (connecteurs, espaces de stockage des applications). La Forge contrôle les droits, les écritures (confirmées par l’utilisateur),
         les plafonds, la dépense et la trace. Décisions : <code>docs/ADR-003-STUDIO.md</code>.
       </p>
@@ -93,9 +93,9 @@ export function StudioTab() {
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Ouverture</h3>
         <label className="interrupteur">
-          <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Studio ouvert aux
+          <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Agents IA ouverts aux
           utilisateurs
-          <span className="aide"> — carte « Créer un agent IA », agents dans « Mes outils », intégrables aux applications (accès « Agents IA du Studio »)</span>
+          <span className="aide"> — carte « Créer un agent IA », agents dans « Mes outils », intégrables aux applications (accès « Agents IA »)</span>
         </label>
         <p className="aide">
           {data.stats.agents} agent(s), {data.stats.conversations} conversation(s), {formatUsd(data.stats.spend30d)} dépensés sur 30 jours.

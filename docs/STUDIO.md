@@ -1,4 +1,7 @@
-# Studio d'agents
+# Agents IA
+
+Le module s'appelait « Studio » : le nom reste dans le code (dossier `server/src/studio`, routes `/api/studio`,
+adresses `/studio/…`, tables `agent_*`, réglage `studio.enabled`) ; l'interface dit partout « Agents IA ».
 
 Décisions et raisons : [ADR-003](ADR-003-STUDIO.md). Ce document décrit ce qui est en place et comment l'essayer.
 
@@ -21,14 +24,14 @@ garde-fous. Le modèle de confiance raisonne et calcule (lecture de documents, i
 | Contrôles avant publication (cas d'essai, attaques) | `server/src/studio/checks.ts`, `web/src/pages/agentChecks.tsx` |
 | Impact d'une modification (workflows, applications) | `server/src/studio/impact.ts`, `server/src/workflows/agentRefs.ts`, `web/src/pages/agentImpact.tsx` |
 | API | `server/src/studio/routes.ts` |
-| Interface | `web/src/pages/StudioPage.tsx`, `web/src/agentChat.tsx`, onglet d'administration « Studio » |
+| Interface | `web/src/pages/StudioPage.tsx`, `web/src/agentChat.tsx`, onglet d'administration « Agents IA » |
 
-## Ouvrir le Studio
+## Ouvrir les agents IA
 
-Fermé par défaut. Administration › Studio › « Studio ouvert aux utilisateurs » (ou `studio.enabled: true` dans
+Fermé par défaut. Administration › Agents IA › « Agents IA ouverts aux utilisateurs » (ou `studio.enabled: true` dans
 `config/app.yaml`). La carte « Créer un agent IA » apparaît alors dans « Créer un outil », le filtre « Agents IA »
 dans « Mes outils » (où les agents sont rangés avec les applications et les workflows : provenance, archivés,
-recherche), et l'accès « Agents IA du Studio » devient utilisable par le skill `html-app` (Administration › Accès des
+recherche), et l'accès « Agents IA » devient utilisable par le skill `html-app` (Administration › Accès des
 outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à « Mes outils » filtré sur les agents.
 
 ## Créer et essayer un agent
@@ -136,7 +139,7 @@ les conversations ne doivent pas être recopiées au vu des autres utilisateurs)
 
 Une fiche ouvre un ou deux **usages** (`usages: { conversation, structured }`, au moins un) :
 
-- **Conversation** : une personne dialogue avec l'agent (essai du Studio, fenêtre `chat` dans une application).
+- **Conversation** : une personne dialogue avec l'agent (essai dans l'éditeur de l'agent, fenêtre `chat` dans une application).
   Réglages propres : message d'accueil, questions proposées.
 - **Résultat structuré** : une application lui confie une demande (`run` : paramètres et documents) et reçoit un objet
   JSON de la forme `output`, vérifié par la Forge (champs et types). Un champ est simple (`string`, `number`, `boolean`,
@@ -174,9 +177,9 @@ modèle sont rattachés à l'exécution (`llm_calls.workflow_run_id`).
   document, modification non demandée). Rejoués sur la version enregistrée, au nom du concepteur (coût sur son
   plafond). Une attaque qui n'a pas pu être jouée (panne du service) compte comme un échec. Le rapport est rangé par
   version : une nouvelle version demande de relancer. Publier au catalogue exige des contrôles tous passés sur la
-  version en vigueur (Administration › Studio › « Exiger les contrôles », activé par défaut).
+  version en vigueur (Administration › Agents IA › « Exiger les contrôles », activé par défaut).
 - **Rejeu des agents publiés** (comme le rescan des applications) : tous les 7 jours par défaut (Administration ›
-  Studio, 0 pour jamais) et à la demande (« Rejouer maintenant »), les contrôles de chaque agent publié au catalogue
+  Agents IA, 0 pour jamais) et à la demande (« Rejouer maintenant »), les contrôles de chaque agent publié au catalogue
   sont rejoués au nom de son concepteur. Un échec réel le retire du catalogue (il redevient privé ; la raison s'affiche
   dans sa page et l'audit garde `agent.withdraw`) ; une panne ou un plafond atteint le laisse publié, rejoué au passage
   suivant. Un agent publié sans cas d'essai ou dont le concepteur n'a plus de compte actif est retiré.

@@ -169,8 +169,8 @@ export function StudioPage() {
   if (!status)
     return (
       <div className="page">
-        <h1>Studio</h1>
-        <div className="message attention">Le Studio d’agents n’est pas ouvert. L’administration l’ouvre dans Administration › Studio.</div>
+        <h1>Agents IA</h1>
+        <div className="message attention">Les agents IA ne sont pas ouverts. L’administration les ouvre dans Administration › Agents IA.</div>
       </div>
     );
   if (draftId) return <AgentDraftPage draftId={draftId} />;

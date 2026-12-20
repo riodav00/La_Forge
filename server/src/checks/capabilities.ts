@@ -74,7 +74,7 @@ export function capabilityCheck(
   }
   for (const id of caps.agents ?? []) {
     const a = agentBrief(id);
-    if (!a) findings.push({ message: `Agent « ${id} » inconnu du Studio` });
+    if (!a) findings.push({ message: `Agent « ${id} » inconnu des agents IA` });
     else if (a.archived) findings.push({ message: `Agent « ${a.name} » archivé par son concepteur` });
   }
   const declared = !isEmpty(caps);

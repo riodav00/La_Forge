@@ -19,16 +19,21 @@ import { LlmConfigError } from './types.ts';
 export type ModelUse = 'light' | 'analysis' | 'build' | 'review' | 'agents' | 'agents_code';
 
 export const USE_LABEL: Record<ModelUse, string> = {
-  light: 'Tri et tâches légères',
+  light: 'Tâches légères',
   analysis: 'Analyse des demandes',
   build: 'Fabrication (code des outils, plans de workflow)',
   review: 'Relecture et contrôles',
-  agents: 'Agents du Studio',
+  agents: 'Agents IA',
   agents_code: 'Agents qui produisent des fichiers (interpréteur de code)',
 };
 
+/** Libellé d'un usage en minuscules, dans une phrase (« IA » garde sa casse). */
+function lowerLabel(u: ModelUse): string {
+  return USE_LABEL[u].split(' (')[0].replace(/^./, (c) => c.toLowerCase());
+}
+
 export const USE_HINT: Record<ModelUse, string> = {
-  light: 'Choix de la carte, documentation et fiches des outils et des agents, explications.',
+  light: "« Aide-moi à choisir » (application ou workflow), réponses aux questions sur une application, documentation et fiche des applications à leur publication et des agents à chaque version. Rien n'y est fabriqué ni décidé d'important.",
   analysis: 'Analyse d’une demande d’outil ou de workflow, questions, scénario, conception d’un agent. Décide de ce qui est faisable : un modèle trop léger refuse à tort.',
   build: 'Génération et réparation du code des outils, construction des plans de workflow, connecteurs.',
   review: 'Relecture du code produit, juge des cas de test des agents. De préférence un autre modèle que celui de la fabrication.',
@@ -100,7 +105,7 @@ export function routingProblems(defaultModel: string | null): string[] {
   const r = getRouting();
   for (const m of unavailableModels()) {
     const e = r.models.find((x) => x.model === m)!;
-    const used = e.uses.map((u) => USE_LABEL[u].split(' (')[0].toLowerCase());
+    const used = e.uses.map((u) => lowerLabel(u));
     out.push(`Le modèle « ${m} » n'est plus sur la clé de la Forge${used.length ? ` : il servait à ${used.join(', ')}` : ''}. Retirez-le, ou rouvrez-le dans LiteLLM.`);
   }
   for (const use of Object.keys(USE_LABEL) as ModelUse[]) {
@@ -263,7 +268,7 @@ export function pickModel(use: ModelUse, list: string[], open: string[] | null):
   throw new LlmConfigError(
     `Votre clé d'accès à l'IA n'ouvre pas ${list.length > 1 ? 'les modèles' : 'le modèle'} ${list.map((m) => `« ${m} »`).join(' ni ')}, ${
       list.length > 1 ? 'nécessaires' : 'nécessaire'
-    } pour : ${USE_LABEL[use].toLowerCase()}. Contactez un administrateur.`,
+    } pour : ${lowerLabel(use)}. Contactez un administrateur.`,
   );
 }
 

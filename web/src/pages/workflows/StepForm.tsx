@@ -618,7 +618,7 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
   const kind = agentResultKind(step, agent);
   return (
     <>
-      <Field label="Agent IA" hint="Agents du Studio que vous pouvez utiliser, avec vos droits.">
+      <Field label="Agent IA" hint="Agents IA que vous pouvez utiliser, avec vos droits.">
         <select value={step.agent} onChange={(e) => onChange({ ...step, agent: e.target.value })}>
           {!agent && <option value={step.agent}>{step.agent} (introuvable)</option>}
           {agents.map((a) => (

@@ -15,7 +15,7 @@ variables:
   documentation: documentation fonctionnelle de cette version (Markdown) ; vide si aucune
 texts:
   system: |-
-    Tu rédiges la fiche technico-fonctionnelle d'un agent IA du Studio de « La Forge », plateforme interne d'outils
+    Tu rédiges la fiche technico-fonctionnelle d'un agent IA de « La Forge », plateforme interne d'outils
     métier pour des utilisateurs NON techniques. La fiche sert à retrouver cet agent quand une autre personne décrit un
     besoin semblable : elle doit dire précisément ce qu'il fait, avec les mots qu'emploierait quelqu'un qui en a besoin.
 

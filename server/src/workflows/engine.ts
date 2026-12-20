@@ -368,7 +368,7 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
           if (++agentCalls > limits.maxAgentCalls)
             throw new StepFailure(`Limite atteinte : ${limits.maxAgentCalls} demandes à des agents au plus par exécution`, step.id, 'error', true);
           const agentHost = host.agent?.bind(host);
-          if (!agentHost) throw new StepFailure('Agents du Studio indisponibles pour cette exécution', step.id, 'unavailable');
+          if (!agentHost) throw new StepFailure('Agents IA indisponibles pour cette exécution', step.id, 'unavailable');
           try {
             const folder = step.files_to && step.files_folder ? asText(resolveValue(step.files_folder, scope)).trim() || null : null;
             output = await agentHost(step.agent, values, documents, step.files_to ?? null, step.result ?? null, folder);

@@ -379,7 +379,7 @@ function checkAgentStep(s: Extract<Step, { type: 'agent' }>, err: (id: string, m
   if (!Object.keys(s.input).length && !s.documents.length) err(s.id, "Transmettez à l'agent au moins un paramètre ou un document");
   if (!studioEnabled()) return err(s.id, "Le Studio d'agents n'est pas ouvert par l'administration");
   const a = agentInfo(s.agent);
-  if (!a) return err(s.id, `Agent « ${s.agent} » introuvable dans le Studio`);
+  if (!a) return err(s.id, `Agent « ${s.agent} » introuvable parmi les agents IA`);
   const kind = agentResultKind({ usages: { structured: a.structured, conversation: true } }, s.result);
   if (kind === 'files' && !s.files_to) err(s.id, "Choisissez l'emplacement où déposer les fichiers produits par l'agent");
   if (kind === 'files' && !a.interpreter)

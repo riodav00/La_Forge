@@ -33,7 +33,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKind, string> = {
   print: "impression par le navigateur",
   dialogs: 'messages et questions affichés par la Forge',
   storage: 'espaces de stockage conservés par la Forge (données et fichiers)',
-  agent: 'agents du Studio (conversation affichée par la Forge, tâches)',
+  agent: 'agents IA (conversation affichée par la Forge, tâches)',
 };
 
 /** Capacités sans interrupteur général : sans accès à des données, elles ne dépendent que du skill. */

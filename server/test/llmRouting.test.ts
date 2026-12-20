@@ -102,8 +102,8 @@ describe('modèles par usage', () => {
     expect(unavailableModels()).toEqual(['ancien']);
     expect(candidates('build', null)).toEqual(['nouveau']);
     const problems = routingProblems(null);
-    expect(problems[0]).toMatch(/« ancien » n'est plus sur la clé de la Forge : il servait à fabrication, agents du studio/);
-    expect(problems).toContainEqual(expect.stringMatching(/Aucun modèle disponible pour « Tri et tâches légères »/));
+    expect(problems[0]).toMatch(/« ancien » n'est plus sur la clé de la Forge : il servait à fabrication, agents IA/);
+    expect(problems).toContainEqual(expect.stringMatching(/Aucun modèle disponible pour « Tâches légères »/));
     expect(problems).toContainEqual(expect.stringMatching(/agents qui produisent des fichiers/));
     expect(problems.some((p) => /Fabrication/.test(p))).toBe(false);
     setUserKey(alice, 'k-alice');

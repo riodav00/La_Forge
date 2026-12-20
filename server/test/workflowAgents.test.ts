@@ -156,7 +156,7 @@ describe('étape « Confier à un agent IA »', () => {
         "L'agent « Bavard » n'utilise pas l'interpréteur de code : il ne peut pas produire de fichier (activez-le dans sa fiche)",
       ]),
     );
-    expect(errors(plan('inconnu-42'))).toContain('Agent « inconnu-42 » introuvable dans le Studio');
+    expect(errors(plan('inconnu-42'))).toContain('Agent « inconnu-42 » introuvable parmi les agents IA');
     expect(
       verifyPlan(PlanSchema.parse({ name: 'T', steps: [{ id: 'a', type: 'agent', agent: chat }] }))
         .issues.map((i) => i.message),

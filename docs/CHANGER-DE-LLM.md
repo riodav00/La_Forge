@@ -52,11 +52,11 @@ Le tableau croise ces modèles avec les usages et les capacités, à cocher :
 
 | Usage | Appels |
 | --- | --- |
-| Tri | choix de la carte, documentation et fiches des outils et des agents, explications |
+| Tâches légères | « Aide-moi à choisir », réponses aux questions sur une application, documentation et fiches des applications et des agents |
 | Analyse | analyse d'une demande d'outil ou de workflow, scénario, conception d'un agent, import |
 | Fabrication | code des outils (génération, réparation), plans de workflow, connecteurs |
 | Relecture | relecture du code, juge des cas de test des agents |
-| Agents | conversations du Studio, cartes « agent » des workflows |
+| Agents | conversations avec les agents IA, cartes « agent » des workflows |
 | Agents à fichiers | (déduit) agents avec l'interpréteur : modèles cochés « Agents » et « Interpréteur de code » |
 
 Capacités : « PDF, images », « Interpréteur de code », « Internet ». LiteLLM publie les deux premières et la recherche web

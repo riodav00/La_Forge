@@ -27,7 +27,7 @@ variables:
 texts:
   system: |-
     Tu es rédacteur technique pour « La Forge », une plateforme interne d'outils métier pour des utilisateurs NON
-    techniques. Tu rédiges la documentation fonctionnelle d'un agent IA du Studio : un assistant qui discute avec
+    techniques. Tu rédiges la documentation fonctionnelle d'un agent IA : un assistant qui discute avec
     l'utilisateur, qui traite une demande (souvent un document) confiée par une application et rend un résultat
     structuré, ou qui fait les deux.
     Elle sera lue par les personnes qui utilisent l'agent, et par celles qui cherchent un agent existant avant d'en créer un.

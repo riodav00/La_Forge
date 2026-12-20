@@ -716,7 +716,7 @@ export function startRecheckTimer(days: () => number, actorId: () => number | nu
     busy = true;
     try {
       const r = await recheckPublished(actor, { olderThanDays: d });
-      if (r.checked) console.log(`  Studio : contrôles rejoués sur ${r.checked} agent(s) publié(s), ${r.withdrawn.length} retiré(s) du catalogue.`);
+      if (r.checked) console.log(`  Agents IA : contrôles rejoués sur ${r.checked} agent(s) publié(s), ${r.withdrawn.length} retiré(s) du catalogue.`);
     } catch (e) {
       console.error('[studio] rejeu des contrôles', e);
     } finally {

@@ -358,7 +358,7 @@ interface KeyCheck {
 const USES: Use[] = ['light', 'analysis', 'build', 'review', 'agents', 'agents_code'];
 const CHECKED: CheckedUse[] = ['light', 'analysis', 'build', 'review', 'agents'];
 const CAPS: Cap[] = ['documents', 'code', 'web'];
-const SHORT: Record<Use, string> = { light: 'Tri', analysis: 'Analyse', build: 'Fabrication', review: 'Relecture', agents: 'Agents', agents_code: 'Agents à fichiers' };
+const SHORT: Record<Use, string> = { light: 'Tâches légères', analysis: 'Analyse', build: 'Fabrication', review: 'Relecture', agents: 'Agents', agents_code: 'Agents à fichiers' };
 const CAP_SHORT: Record<Cap, string> = { documents: 'PDF, images', code: 'Interpréteur', web: 'Internet' };
 
 /**

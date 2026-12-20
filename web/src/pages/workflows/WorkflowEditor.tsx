@@ -598,7 +598,7 @@ function WorkflowEditorPage() {
                         type="button"
                         className="brique"
                         disabled={!usable.length}
-                        title={usable.length ? b.help : 'Aucun agent IA du Studio ne rend de résultat structuré : créez-en un, ou ouvrez cet usage dans sa fiche.'}
+                        title={usable.length ? b.help : 'Aucun agent IA ne rend de résultat structuré : créez-en un, ou ouvrez cet usage dans sa fiche.'}
                         onClick={() => add(b.type)}
                       >
                         <Icon /> {b.label}

@@ -162,7 +162,7 @@ texts:
     coordonnées de clients) sont possibles
   possibilite_services: 'interroger, par la Forge et en lecture seule, ces services de données référencés : {{services}}'
   possibilite_agents: >-
-    faire appel à un agent IA du Studio de la Forge, qui comprend et rédige (résumer, reformuler, répondre, classer) :
+    faire appel à un agent IA de la Forge, qui comprend et rédige (résumer, reformuler, répondre, classer) :
     {{agents}}. Quand la demande parle d'un assistant, d'une IA qui rédige ou résume, ou cite un de ces agents, l'outil
     l'intègre (le plan dit lequel et à quoi il sert) ; ce n'est jamais hors cadre
   # Ajouté aux possibilités du cadrage seulement (pas d'« Aide-moi à choisir ») quand le stockage est ouvert.

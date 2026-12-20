@@ -12,7 +12,7 @@ Un workflow enchaîne des étapes (appels de connecteurs, boucles, conditions, v
 - les calculs, l'étape « Traiter » et les formats texte, JSON, CSV, Excel et PDF ;
 - l'éditeur en cartes, ouvert depuis « Mes outils » (filtre « Workflows ») ou la carte « Automatiser un traitement » de « Créer un outil » ;
 - l'assistant IA, une conversation comme pour la fabrication des outils ;
-- l'étape « Confier à un agent IA », qui sollicite un agent du Studio (voir [Agents IA](#agents-ia)).
+- l'étape « Confier à un agent IA », qui sollicite un agent IA (voir [Agents IA](#agents-ia)).
 
 Ce qui manque encore : les PDF et classeurs Excel dans les outils HTML (étape 6), puis la planification sur Rundeck.
 
@@ -328,7 +328,7 @@ d'outil » (groupe « Espaces des outils ») ; l'assistant IA reçoit la liste d
 
 ## Agents IA
 
-L'étape `agent` confie une tâche précise à un **agent du Studio** (voir [STUDIO.md](STUDIO.md)) : comprendre un
+L'étape `agent` confie une tâche précise à un **agent IA** (voir [STUDIO.md](STUDIO.md)) : comprendre un
 document, extraire des informations d'un texte libre, classer, résumer. C'est la seule étape qui fait appel à l'IA
 pendant une exécution ; tout le reste reste déterministe.
 
@@ -348,7 +348,7 @@ pendant une exécution ; tout le reste reste déterministe.
   dossier, l'agent extrait des champs, la boucle récupère une ligne par fichier, le workflow dépose un tableau.
 - **Champs vérifiés** : la vérification refuse un champ que l'agent ne rend pas (`steps.extraire.ttc` alors que la
   forme dit `montant_ttc`), y compris dans les lignes d'une de ses listes parcourue par une boucle ou un traitement.
-  Si le concepteur de l'agent change sa forme, le Studio lui montre avant d'enregistrer les workflows et les étapes
+  Si le concepteur de l'agent change sa forme, l'éditeur de l'agent lui montre avant d'enregistrer les workflows et les étapes
   que cela casserait.
 - **Connexions héritées** : un service lu par l'agent qui demande la connexion personnelle de l'utilisateur (Gmail…)
   est une connexion du workflow : listée dans « Connexions nécessaires » du panneau de lancement, avec « Se connecter »,
@@ -363,7 +363,7 @@ pendant une exécution ; tout le reste reste déterministe.
     daté calculé avant) ; une remontée `..` est refusée.
   Absent : `json` si l'agent rend un résultat structuré, sinon `text`. Seul `json` demande une réponse JSON au modèle :
   un agent de conversation qui fabrique un Excel n'a pas besoin de forme de résultat.
-- **Agent permis** : utilisable par le propriétaire du workflow, non archivé ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
+- **Agent permis** : utilisable par le propriétaire du workflow, non archivé ; les agents IA doivent être ouverts par l'administration. La vérification le contrôle, et l'exécution le revérifie
   avec les droits du propriétaire. Seuls les agents du plan vérifié peuvent être sollicités.
 - **Ce qui est transmis** : des paramètres (valeurs du workflow, 16 Ko au plus) et jusqu'à 5 documents lus dans les
   emplacements du workflow (droits de lecture, formats des agents : PDF, images, Word, Excel, CSV, texte…, 10 Mo au
@@ -380,7 +380,7 @@ pendant une exécution ; tout le reste reste déterministe.
   alors `fichiers` (`nom`, `chemin`, `taille`, `simule`). Sans `files_to`, ils ne sont pas gardés. Un `files_to` sur un
   agent sans interpréteur est signalé (une erreur pour `result: "files"`).
 - **Limites** : `maxAgentCalls` (100 demandes par exécution par défaut, *Administration › Workflows*), `plan.limits.agent_calls`,
-  et le plafond du jour des agents (réglages du Studio) : atteint, l'exécution s'arrête (kind `daily_quota`, jamais
+  et le plafond du jour des agents (réglages des agents IA) : atteint, l'exécution s'arrête (kind `daily_quota`, jamais
   contourné). Les autres refus (agent sans résultat structuré, document illisible…) se contournent avec « En cas d'erreur ».
 - **Coût** : chaque appel au modèle est noté dans `llm_calls` (`purpose = 'agent'`, `workflow_run_id`) ; le résultat
   d'une exécution affiche le coût des agents, et le **Bilan IA** du workflow le déduit de l'économie nette.

@@ -152,7 +152,7 @@ export function WorkflowsAdminTab() {
             unit="par exécution"
             value={s.limits.maxAgentCalls ?? 100}
             onChange={(n) => lim({ maxAgentCalls: n })}
-            hint="Étapes « Confier à un agent IA » : chacune coûte de l'IA. Et jamais au-delà du plafond du jour des agents (Studio)."
+            hint="Étapes « Confier à un agent IA » : chacune coûte de l'IA. Et jamais au-delà du plafond du jour des agents IA."
           />
           <Num label="Éléments par boucle" value={s.limits.maxIterations} onChange={(n) => lim({ maxIterations: n })} />
           <Num label="Étapes exécutées" unit="par exécution, boucles comprises" value={s.limits.maxStepExecutions} onChange={(n) => lim({ maxStepExecutions: n })} />

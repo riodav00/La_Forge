@@ -92,7 +92,7 @@ texts:
       échoue avec un message en français à afficher tel quel. Sans la Forge (outil téléchargé), elle échoue aussi : l'outil
       doit le dire clairement et rester utilisable pour le reste. Appelle-la depuis une action de l'utilisateur ; pour une
       liste, enchaîne les appels un par un (pas de rafale) avec une progression visible, et indique la source des données.
-    {{/if}}{{#if agents}}- Agents IA du Studio de la Forge : déclare chaque agent utilisé dans "agents" (son identifiant), UNIQUEMENT si la
+    {{/if}}{{#if agents}}- Agents IA de la Forge : déclare chaque agent utilisé dans "agents" (son identifiant), UNIQUEMENT si la
       demande validée parle d'un assistant, d'une conversation avec une IA ou d'un traitement confié à une IA. Agents disponibles :
     {{liste_agents}}
       Conversation : la Forge dessine elle-même le panneau de conversation à l'emplacement d'un élément de la page.

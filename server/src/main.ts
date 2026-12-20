@@ -61,7 +61,7 @@ async function main() {
   console.log(`  API + interface : http://${cfg.server.host}:${cfg.server.port}`);
   console.log(`  Outils (origine séparée) : ${toolsOriginUrl()}`);
   console.log(`  LLM : ${llm.provider} (${llm.model})${llm.keyConfigured ? '' : '  ⚠ clé API absente du fichier .env'}`);
-  console.log(`  Studio (agents) : ${studioSettings().enabled ? 'ouvert' : 'fermé (Administration › Studio)'}`);
+  console.log(`  Agents IA : ${studioSettings().enabled ? 'ouverts' : 'fermés (Administration › Agents IA)'}`);
   console.log(`  Modules actifs : ${reg.enabled.map((m) => m.id).join(', ') || 'aucun'}${reg.disabled.length ? ` | inactifs : ${reg.disabled.map((m) => m.id).join(', ')}` : ''}`);
   console.log(`  Comptes de démonstration : admin/admin, alice/alice, bob/bob\n`);
 

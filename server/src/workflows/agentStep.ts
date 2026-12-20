@@ -40,7 +40,7 @@ export async function askAgent(
   /** Sous-dossier de filesTo (créé au besoin) ; chemin contrôlé par l'hôte des fichiers. */
   folder: string | null = null,
 ): Promise<unknown> {
-  if (!studioEnabled()) throw new UserError("Le Studio d'agents n'est pas ouvert par l'administration.", 403, 'studio_disabled');
+  if (!studioEnabled()) throw new UserError("Les agents IA ne sont pas ouverts par l'administration.", 403, 'studio_disabled');
   const agent = usableAgent(agentId, user);
   const spec = agentSpec(agent.id);
   const kind = agentResultKind(spec, chosen);

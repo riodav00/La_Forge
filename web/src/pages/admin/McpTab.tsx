@@ -106,7 +106,7 @@ function McpList() {
     <div>
       <div className="titre-section">
         <p className="aide" style={{ margin: 0, maxWidth: 760 }}>
-          Un serveur MCP propose des outils aux agents du Studio. La Forge l’appelle elle-même (jamais le fournisseur du modèle), en HTTPS seulement ;
+          Un serveur MCP propose des outils aux agents IA. La Forge l’appelle elle-même (jamais le fournisseur du modèle), en HTTPS seulement ;
           chaque outil est relu et ouvert un par un. Si le serveur change la définition d’un outil après sa revue, la Forge refuse de l’appeler
           jusqu’à une nouvelle revue.
         </p>

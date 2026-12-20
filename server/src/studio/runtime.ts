@@ -360,7 +360,7 @@ export function taskResult(text: string, output: AgentSpec['output']): { ok: tru
 // ------------------------------------------------------------------ Tour
 
 function precheck(c: ConversationRow, user: User, spec: AgentSpec) {
-  if (!studioEnabled()) throw new UserError("Le Studio n'est pas ouvert par l'administration.", 403);
+  if (!studioEnabled()) throw new UserError("Les agents IA ne sont pas ouverts par l'administration.", 403);
   const agent = getAgent(c.agent_id);
   if (!agent) throw new UserError('Agent introuvable', 404);
   if (agent.archived && agent.owner_id !== user.id) throw new UserError('Cet agent a été archivé par son concepteur.', 423);
@@ -447,7 +447,7 @@ export async function answerPending(c: ConversationRow, user: User, pendingId: s
   const fn = forgeFunctions(spec.tools).find((f) => f.name === p.name);
   clearPending(c.id);
   if (!studioEnabled()) {
-    addMessage(c.id, { role: 'event', kind: 'error', text: "Le Studio a été fermé par l'administration : la modification n'a pas été faite." });
+    addMessage(c.id, { role: 'event', kind: 'error', text: "Les agents IA ont été fermés par l'administration : la modification n'a pas été faite." });
     setConversation(c.id, { status: 'error' });
     return { status: 'error' };
   }

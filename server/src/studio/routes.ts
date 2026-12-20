@@ -57,7 +57,7 @@ import { agentBrief, agentNeeds, needsOfTools } from './lookup.ts';
 import { readOutput } from './outputs.ts';
 
 function requireStudio() {
-  if (!studioSettings().enabled) throw new UserError("Le Studio n'est pas ouvert par l'administration.", 403, 'studio_disabled');
+  if (!studioSettings().enabled) throw new UserError("Les agents IA ne sont pas ouverts par l'administration.", 403, 'studio_disabled');
 }
 
 function agentView(a: AgentRow & { owner?: string | null }, user: User) {

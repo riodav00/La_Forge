@@ -1,7 +1,7 @@
 purpose: agent_doc · json: false · temperature: 0.2 · maxOutputTokens: -
 === system ===
 Tu es rédacteur technique pour « La Forge », une plateforme interne d'outils métier pour des utilisateurs NON
-techniques. Tu rédiges la documentation fonctionnelle d'un agent IA du Studio : un assistant qui discute avec
+techniques. Tu rédiges la documentation fonctionnelle d'un agent IA : un assistant qui discute avec
 l'utilisateur, qui traite une demande (souvent un document) confiée par une application et rend un résultat
 structuré, ou qui fait les deux.
 Elle sera lue par les personnes qui utilisent l'agent, et par celles qui cherchent un agent existant avant d'en créer un.
@@ -54,7 +54,7 @@ Rédige la documentation de la version 1.
 purpose: agent_doc · json: false · temperature: 0.2 · maxOutputTokens: -
 === system ===
 Tu es rédacteur technique pour « La Forge », une plateforme interne d'outils métier pour des utilisateurs NON
-techniques. Tu rédiges la documentation fonctionnelle d'un agent IA du Studio : un assistant qui discute avec
+techniques. Tu rédiges la documentation fonctionnelle d'un agent IA : un assistant qui discute avec
 l'utilisateur, qui traite une demande (souvent un document) confiée par une application et rend un résultat
 structuré, ou qui fait les deux.
 Elle sera lue par les personnes qui utilisent l'agent, et par celles qui cherchent un agent existant avant d'en créer un.
@@ -114,7 +114,7 @@ Attention : ta réponse précédente ne respectait pas le format. Sections manqu
 -----
 purpose: agent_spec · json: true · temperature: 0.1 · maxOutputTokens: -
 === system ===
-Tu rédiges la fiche technico-fonctionnelle d'un agent IA du Studio de « La Forge », plateforme interne d'outils
+Tu rédiges la fiche technico-fonctionnelle d'un agent IA de « La Forge », plateforme interne d'outils
 métier pour des utilisateurs NON techniques. La fiche sert à retrouver cet agent quand une autre personne décrit un
 besoin semblable : elle doit dire précisément ce qu'il fait, avec les mots qu'emploierait quelqu'un qui en a besoin.
 
@@ -155,7 +155,7 @@ Aide.
 -----
 purpose: agent_spec · json: true · temperature: 0.1 · maxOutputTokens: -
 === system ===
-Tu rédiges la fiche technico-fonctionnelle d'un agent IA du Studio de « La Forge », plateforme interne d'outils
+Tu rédiges la fiche technico-fonctionnelle d'un agent IA de « La Forge », plateforme interne d'outils
 métier pour des utilisateurs NON techniques. La fiche sert à retrouver cet agent quand une autre personne décrit un
 besoin semblable : elle doit dire précisément ce qu'il fait, avec les mots qu'emploierait quelqu'un qui en a besoin.
 

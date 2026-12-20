@@ -53,7 +53,7 @@ const KIND_LABEL: Record<Kind, string> = {
   print: 'Impression (navigateur)',
   dialogs: 'Messages et questions affichés par la Forge',
   storage: 'Espaces de stockage (données et fichiers)',
-  agent: 'Agents IA du Studio (si le Studio est activé)',
+  agent: 'Agents IA (s’ils sont ouverts)',
 };
 
 /** Quotas des espaces de stockage : libellé, unité, bornes. */

@@ -392,7 +392,7 @@ export const BRICKS: Brick[] = [
   { type: 'transform', label: 'Traiter une liste', group: 'Données', help: 'Filtrer, calculer, regrouper, trier les lignes d’une liste.', prefix: 'traitement' },
   { type: 'append', label: 'Ajouter à une liste', group: 'Données', help: 'Accumule des lignes au fil des étapes (vars.nom), pour tout écrire en une fois ensuite.', prefix: 'ajout' },
   { type: 'set', label: 'Retenir des valeurs', group: 'Données', help: 'Garde des valeurs pour la suite (vars.nom).', prefix: 'retenir' },
-  { type: 'agent', label: 'Confier à un agent IA', group: 'IA', help: 'Un agent du Studio extrait, classe ou résume (documents, texte) et rend des champs réutilisables.', prefix: 'agent' },
+  { type: 'agent', label: 'Confier à un agent IA', group: 'IA', help: 'Un agent IA extrait, classe ou résume (documents, texte) et rend des champs réutilisables.', prefix: 'agent' },
   { type: 'list_files', label: 'Lister des fichiers', group: 'Fichiers', help: 'Les fichiers d’un emplacement, avec un motif (*.csv).', prefix: 'liste' },
   { type: 'read_file', label: 'Lire un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF.', prefix: 'lecture' },
   { type: 'write_file', label: 'Déposer un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF ; jamais d’écrasement.', prefix: 'depot' },
