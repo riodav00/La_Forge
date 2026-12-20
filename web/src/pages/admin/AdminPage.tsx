@@ -11,6 +11,7 @@ import { CapabilitiesTab } from './CapabilitiesTab.tsx';
 import { ConnectorsTab } from './ConnectorsTab.tsx';
 import { WorkflowsAdminTab } from './WorkflowsAdminTab.tsx';
 import { StudioTab } from './StudioTab.tsx';
+import { McpTab } from './McpTab.tsx';
 
 export function AdminPage() {
   const tabs = [
@@ -21,6 +22,7 @@ export function AdminPage() {
     ['prompts', 'Prompts'],
     ['acces', 'Accès des outils'],
     ['connecteurs', 'Connecteurs'],
+    ['mcp', 'Serveurs MCP'],
     ['workflows', 'Workflows'],
     ['studio', 'Studio'],
     ['service-ia', 'Service IA'],
@@ -46,6 +48,7 @@ export function AdminPage() {
         <Route path="prompts" element={<PromptsTab />} />
         <Route path="acces" element={<CapabilitiesTab />} />
         <Route path="connecteurs/*" element={<ConnectorsTab />} />
+        <Route path="mcp/*" element={<McpTab />} />
         <Route path="workflows" element={<WorkflowsAdminTab />} />
         <Route path="studio" element={<StudioTab />} />
         <Route path="dossiers" element={<Navigate to="../workflows" replace />} />

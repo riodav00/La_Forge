@@ -13,7 +13,8 @@
 import { all } from '../core/db.ts';
 import { extractCapabilities } from '../core/capabilities.ts';
 import { agentResultRefs, refReadable } from '../workflows/agentRefs.ts';
-import type { Plan } from '../workflows/plan.ts';
+import { walk, type Plan } from '../workflows/plan.ts';
+import { agentResultKind } from '../workflows/agentStep.ts';
 import { needsOfTools } from './lookup.ts';
 import { compareShapes, effectiveShape, shapeHasPath, type AgentSpec, type AgentTool } from './spec.ts';
 
@@ -63,7 +64,7 @@ export interface AgentImpact {
 
 /** Accès gagnés en passant de « before » à « after », et qui en hérite. */
 function newAccessOf(agentId: string, before: AgentSpec | null, after: AgentSpec): NewAccess | null {
-  const key = (t: AgentTool) => (t.kind === 'connector' ? t.operation : `${t.tool}/${t.store}/${t.access}`);
+  const key = (t: AgentTool) => (t.kind === 'connector' ? t.operation : t.kind === 'mcp' ? `mcp:${t.tool}` : `${t.tool}/${t.store}/${t.access}`);
   const had = new Set((before?.tools ?? []).map(key));
   const added = after.tools.filter((t) => !had.has(key(t)));
   if (!added.length) return null;
@@ -120,10 +121,15 @@ export function agentImpact(agentId: string, before: AgentSpec | null, after: Ag
     } catch {
       continue;
     }
-    const refs = agentResultRefs(plan).filter((r) => r.agent === agentId);
+    // Étapes qui attendent le résultat structuré de l'agent (les autres attendent un texte ou des fichiers : la forme ne les concerne pas).
+    const jsonSteps = new Set<string>();
+    walk(plan.steps ?? [], (s) => {
+      if (s.type === 'agent' && s.agent === agentId && agentResultKind(before ?? after, s.result) === 'json') jsonSteps.add(s.id);
+    });
+    const refs = agentResultRefs(plan).filter((r) => r.agent === agentId && jsonSteps.has(r.agentStep));
     const broken = newShape ? refs.filter((r) => !refReadable(r, (p) => shapeHasPath(newShape, p))) : [];
     const uniq = new Map(broken.map((r) => [`${r.stepId}|${r.path}`, { stepId: r.stepId, where: r.where, path: r.path }]));
-    const usageCut = !after.usages.structured;
+    const usageCut = jsonSteps.size > 0 && !after.usages.structured;
     if (uniq.size || usageCut) workflows.push({ id: w.id, name: w.name, owner: w.owner, broken: [...uniq.values()], usageCut });
   }
 

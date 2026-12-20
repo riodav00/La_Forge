@@ -173,7 +173,9 @@ function pdfString(s: string): string {
 
 function pdfOperators(s: string): string {
   let out = '';
-  const re = /\((?:\\.|[^\\)])*\)\s*(?:Tj|'|")|\[((?:\\.|[^\]])*)\]\s*TJ|\bT\*|\bET\b|-?\d*\.?\d+\s+-?\d*\.?\d+\s+T[dD]/g;
+  // Branches exclusives (« \x » ou un caractère autre que « \ ») : sinon une suite d'échappements sans « TJ » derrière
+  // fait essayer au moteur un nombre exponentiel de découpages, et le serveur se fige sur le PDF.
+  const re = /\((?:\\.|[^\\)])*\)\s*(?:Tj|'|")|\[((?:\\.|[^\]\\])*)\]\s*TJ|\bT\*|\bET\b|-?\d*\.?\d+\s+-?\d*\.?\d+\s+T[dD]/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(s))) {
     const tok = m[0];

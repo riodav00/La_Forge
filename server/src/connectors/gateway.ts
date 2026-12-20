@@ -36,6 +36,12 @@ export interface CallContext {
   /** Réglages d'un appel (carte de workflow) : délai et nouvelles tentatives, à la place de ceux du connecteur. */
   timeoutMs?: number;
   retries?: number;
+  /**
+   * Modification permise (opération « write ») : l'appelant l'a fait confirmer par l'utilisateur (agent), ou c'est une
+   * exécution réelle d'un workflow. Absent : une opération d'écriture est refusée — dernière ligne de défense, quel que
+   * soit le chemin (application, simulation, essai d'un agent sans confirmation).
+   */
+  write?: 'confirmed' | 'workflow' | 'test';
 }
 
 /** Bornes des réglages par appel (carte de workflow). */
@@ -120,6 +126,19 @@ export function validateInput(op: Operation, raw: unknown): Map<string, string> 
 }
 
 /** URL figée du catalogue : chemin (entrées « {nom} » encodées) puis paramètres de requête. */
+/** Corps JSON d'une écriture : les entrées marquées « body », avec leur type (nombre, booléen) rétabli. */
+export function buildBody(op: Operation, values: Map<string, string>): Record<string, unknown> | null {
+  const fields = Object.entries(op.input).filter(([, f]) => f.in === 'body');
+  if (!fields.length) return null;
+  const body: Record<string, unknown> = {};
+  for (const [name, f] of fields) {
+    const v = values.get(name);
+    if (v === undefined) continue;
+    body[f.param ?? name] = f.type === 'string' ? v : f.type === 'boolean' ? v === 'true' : Number(v);
+  }
+  return body;
+}
+
 export function buildUrl(c: Connector, op: Operation, values: Map<string, string>): URL {
   const used = new Set<string>();
   const path = op.path.replace(PATH_VARIABLE, (_m, name: string) => {
@@ -134,7 +153,7 @@ export function buildUrl(c: Connector, op: Operation, values: Map<string, string
   });
   const url = new URL(c.baseUrl + path);
   if (url.origin !== new URL(c.baseUrl).origin) throw new ConnectorError('URL hors du connecteur', 500, 'url');
-  for (const [name, v] of values) if (!used.has(name)) url.searchParams.set(op.input[name].param ?? name, v);
+  for (const [name, v] of values) if (!used.has(name) && op.input[name].in !== 'body') url.searchParams.set(op.input[name].param ?? name, v);
   return url;
 }
 
@@ -333,12 +352,16 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
   if (ctx.declared && !ctx.declared.includes(ref)) throw new ConnectorError(`Opération « ${ref} » non déclarée par cet outil.`, 403, 'undeclared');
   const availability = connectorAvailability(c, { test: Boolean(ctx.test) });
   if (!availability.available) throw new ConnectorError(availability.reason ?? 'Connecteur indisponible.', 503, 'unavailable');
+  if (op.effect === 'write' && !ctx.write && !ctx.test)
+    throw new ConnectorError(`« ${op.label} » modifie des données du service « ${c.name} » : cette modification doit être confirmée par l'utilisateur.`, 403, 'write_not_confirmed');
 
   const started = Date.now();
   try {
     const values = validateInput(op, rawInput);
     const url = buildUrl(c, op, values);
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'La-Forge/1.0' };
+    const payload = buildBody(op, values);
+    if (payload) headers['Content-Type'] = 'application/json';
     if (c.auth.type === 'api-key') {
       const secret = readSecret(c.auth.secret);
       if (c.auth.in === 'header') headers[c.auth.name] = secret;
@@ -357,7 +380,8 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
     const oauth = c.auth.type === 'oauth2-client-credentials' || c.auth.type === 'oauth2-authorization-code';
     let tokenRenewed = false;
     const timeoutMs = clamp(ctx.timeoutMs ?? c.timeoutMs, CALL_TIMEOUT_MS.min, CALL_TIMEOUT_MS.max);
-    const attempts = 1 + clamp(ctx.retries ?? c.retry.attempts, 0, CALL_RETRIES_MAX);
+    // Une modification n'est jamais renvoyée d'elle-même : un délai dépassé ne dit pas qu'elle n'a pas été faite (doublon).
+    const attempts = op.effect === 'write' ? 1 : 1 + clamp(ctx.retries ?? c.retry.attempts, 0, CALL_RETRIES_MAX);
 
     for (let attempt = 1; ; attempt++) {
       const t0 = Date.now();
@@ -368,7 +392,7 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
         if (oauth && !headers.Authorization) await oauthHeader(false);
         let res: Response;
         try {
-          res = await fetch(url, { method: op.method, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+          res = await fetch(url, { method: op.method, headers, ...(payload ? { body: JSON.stringify(payload) } : {}), redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
         } catch (e) {
           const timeout = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
           throw new ConnectorError(

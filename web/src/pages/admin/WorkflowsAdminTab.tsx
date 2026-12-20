@@ -14,6 +14,8 @@ interface Settings {
     maxStepExecutions: number;
     maxConnectorCalls: number;
     maxAgentCalls: number;
+    maxAgentDocuments?: number;
+    maxListKb?: number;
     maxValueKb: number;
     maxRows: number;
   };
@@ -155,6 +157,20 @@ export function WorkflowsAdminTab() {
           <Num label="Étapes exécutées" unit="par exécution, boucles comprises" value={s.limits.maxStepExecutions} onChange={(n) => lim({ maxStepExecutions: n })} />
           <Num label="Lignes d'une liste" unit="lignes" value={s.limits.maxRows} onChange={(n) => lim({ maxRows: n })} hint="Liste traitée ou récupérée par une boucle." />
           <Num label="Taille d'une valeur" unit="Ko" value={s.limits.maxValueKb} onChange={(n) => lim({ maxValueKb: n })} hint="Valeur retenue ou affichée." />
+          <Num
+            label="Taille d'une liste cumulée"
+            unit="Ko"
+            value={s.limits.maxListKb ?? 51200}
+            onChange={(n) => lim({ maxListKb: n })}
+            hint="Carte « Ajouter à une liste » (en mémoire). Au-delà, l'exécution s'arrête : « Ajouter à un fichier » convient aux gros volumes."
+          />
+          <Num
+            label="Fichiers confiés à un agent"
+            unit="par demande"
+            value={s.limits.maxAgentDocuments ?? 20}
+            onChange={(n) => lim({ maxAgentDocuments: n })}
+            hint="Documents d'une liste confiés en une demande (100 au plus, 50 Mo en tout). Au-delà : « Découper en paquets »."
+          />
           <Num label="Mémoire du processus" unit="Mo" value={s.limits.memoryMb} onChange={(n) => lim({ memoryMb: n })} />
         </div>
 

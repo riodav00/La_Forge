@@ -12,6 +12,7 @@ import { decodeText, encodeText } from '../formats/text.ts';
 import { CalcError } from './calc.ts';
 import {
   asText,
+  type AgentResultKind,
   evaluateCondition,
   extensionOf,
   FORMAT_READ_EXTENSIONS,
@@ -41,8 +42,15 @@ export interface EngineLimits {
   maxAgentCalls: number;
   /** Taille maximale d'une valeur retenue ou affichée (Ko, en JSON). */
   maxValueKb: number;
-  /** Lignes au plus dans une liste traitée (étape « Traiter »). */
+  /** Lignes au plus dans une liste traitée (étape « Traiter »), récupérée ou cumulée. */
   maxRows: number;
+  /**
+   * Taille au plus d'une liste cumulée (« Ajouter à une liste »), en Ko : plus large que maxValueKb, qui borne les
+   * autres valeurs. Absent : 50 Mo.
+   */
+  maxListKb?: number;
+  /** Fichiers confiés au plus à un agent en une demande (listes de fichiers comprises). Absent : 20. */
+  maxAgentDocuments?: number;
   /**
    * Appels au plus par connecteur (identifiant du connecteur → plafond et sa raison, dite à l'agent) :
    * ce qui reste du quota journalier de la fiche au lancement.
@@ -75,6 +83,15 @@ export interface FileHost {
   /** Contenu brut, en base 64 : le décodage (texte, CSV, Excel, PDF) se fait dans l'exécuteur, isolé du serveur. */
   read(location: string, path: string): Promise<{ name: string; path: string; size: number; base64: string }>;
   write(location: string, path: string, base64: string, ifExists: IfExists): Promise<FileChange>;
+  /**
+   * Fichier rempli au fil de l'exécution : ouvert dans un fichier temporaire caché (open), complété (append, contenu
+   * en base 64 ajouté tel quel), puis rendu visible sous son nom final, complet (close). Abandonné (exécution arrêtée,
+   * étape en échec) : le temporaire est effacé, rien n'apparaît. En simulation, rien n'est écrit.
+   * Absent : hôte sans ajout (l'étape échoue).
+   */
+  appendOpen?(location: string, path: string, ifExists: IfExists): Promise<{ handle: string }>;
+  appendWrite?(handle: string, base64: string): Promise<{ size: number }>;
+  appendClose?(handle: string, convert: { as: 'csv' | 'excel'; sheet?: string; delimiter?: string } | null): Promise<FileChange>;
   move(from: string, path: string, to: string, folder: string, ifExists: IfExists): Promise<FileChange>;
 }
 
@@ -102,7 +119,7 @@ export interface Host {
    * Demande unique à un agent du Studio (résultat structuré), avec les droits du propriétaire du workflow.
    * Absent : hôte sans Studio (l'étape échoue).
    */
-  agent?(agentId: string, input: Record<string, unknown>, documents: AgentDocumentRef[]): Promise<unknown>;
+  agent?(agentId: string, input: Record<string, unknown>, documents: AgentDocumentRef[], filesTo?: string | null, result?: AgentResultKind | null): Promise<unknown>;
   files: FileHost;
   /** Absent : hôte sans espaces d'outils (les étapes correspondantes échouent). */
   stores?: StoreHost;
@@ -244,6 +261,17 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
   const results = root.steps as Record<string, unknown>;
   const vars = root.vars as Record<string, unknown>;
 
+  /** Listes cumulées (« Ajouter à une liste ») : vars.<nom>, avec leur taille tenue à jour (sans resérialiser). */
+  const listKb = new Map<string, number>();
+  /**
+   * Fichiers remplis au fil de l'exécution, par emplacement et nom : plusieurs cartes (la ligne normale, la ligne
+   * d'alerte) complètent le même fichier. Rendus visibles à la fin, abandonnés sur échec.
+   */
+  const appends = new Map<
+    string,
+    { handle: string; steps: string[]; columns: string[] | null; rows: number; location: string; as: 'csv' | 'excel'; sheet?: string; delimiter: string }
+  >();
+
   const checkSize = (step: Step, v: unknown, what: string) => {
     if (kb(v) > limits.maxValueKb) throw new StepFailure(`${what} trop volumineux (plus de ${limits.maxValueKb} Ko)`, step.id, 'error', true);
   };
@@ -310,17 +338,37 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
             const r = resolveValue(v, scope);
             if (r !== null && r !== undefined && r !== '') values[k] = r;
           }
-          const documents = step.documents.map((d) => ({ location: d.location, path: asText(resolveValue(d.path, scope)) }));
+          // Un fichier par ligne, ou tous les fichiers d'une liste (chemins, ou objets « fichier » avec leur path).
+          const documents: { location: string; path: string }[] = [];
+          for (const d of step.documents) {
+            if (d.path) {
+              documents.push({ location: d.location, path: asText(resolveValue(d.path, scope)) });
+              continue;
+            }
+            const items = d.list ? resolveValue(d.list, scope) : null;
+            if (items !== null && !Array.isArray(items)) throw new StepFailure(`Documents de « ${d.location} » : une liste de fichiers est attendue`, step.id, 'invalid_input');
+            for (const it of (items ?? []) as unknown[]) {
+              const path = it && typeof it === 'object' && !Array.isArray(it) ? asText((it as Record<string, unknown>).path) : asText(it);
+              documents.push({ location: d.location, path });
+            }
+          }
           input = { agent: step.agent, parametres: values, documents: documents.map((d) => `${d.location} : ${d.path}`) };
           if (!Object.keys(values).length && !documents.length) throw new StepFailure("Rien à confier à l'agent : paramètres et documents vides", step.id, 'invalid_input');
           const empty = documents.find((d) => !d.path);
           if (empty) throw new StepFailure(`Document sans chemin (emplacement « ${empty.location} »)`, step.id, 'invalid_input');
+          const maxDocs = limits.maxAgentDocuments ?? 20;
+          if (documents.length > maxDocs)
+            throw new StepFailure(
+              `${documents.length} fichiers confiés à l'agent, ${maxDocs} au plus par demande : découpez la liste en paquets (calcul « Découper en paquets ») et confiez chaque paquet dans une boucle`,
+              step.id,
+              'invalid_input',
+            );
           if (++agentCalls > limits.maxAgentCalls)
             throw new StepFailure(`Limite atteinte : ${limits.maxAgentCalls} demandes à des agents au plus par exécution`, step.id, 'error', true);
           const agentHost = host.agent?.bind(host);
           if (!agentHost) throw new StepFailure('Agents du Studio indisponibles pour cette exécution', step.id, 'unavailable');
           try {
-            output = await agentHost(step.agent, values, documents);
+            output = await agentHost(step.agent, values, documents, step.files_to ?? null, step.result ?? null);
           } catch (e) {
             // Plafond du jour atteint : les demandes suivantes seraient toutes refusées, l'exécution s'arrête.
             const kind = kindOf(e, 'error');
@@ -383,6 +431,81 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
           input = { emplacement: step.location, fichier: path, format: step.as, taille: bytes.byteLength };
           output = await viaHost(step, () => host.files.write(step.location, path, Buffer.from(bytes).toString('base64'), step.if_exists));
           dataOutChars += textSize(value) + textSize(heading);
+          results[step.id] = output;
+          break;
+        }
+        case 'append': {
+          const rows = appendedRows(step, scope);
+          const current = vars[step.list];
+          if (current !== undefined && current !== null && !Array.isArray(current))
+            throw new StepFailure(`« ${step.list} » est déjà une valeur retenue qui n'est pas une liste : choisissez un autre nom`, step.id);
+          const list = (current as unknown[] | undefined) ?? [];
+          if (list.length + rows.length > limits.maxRows)
+            throw new StepFailure(`Liste « ${step.list} » trop longue : plus de ${limits.maxRows} lignes`, step.id, 'error', true);
+          const added = kb(rows);
+          const total = (listKb.get(step.list) ?? 0) + added;
+          const maxKb = limits.maxListKb ?? 50 * 1024;
+          if (total > maxKb)
+            throw new StepFailure(
+              `Liste « ${step.list} » trop volumineuse : plus de ${Math.round(maxKb / 1024)} Mo en mémoire. Pour un gros volume, utilisez « Ajouter à un fichier » (CSV écrit au fur et à mesure)`,
+              step.id,
+              'error',
+              true,
+            );
+          listKb.set(step.list, total);
+          for (const r of rows) list.push(r);
+          vars[step.list] = list;
+          input = { liste: step.list, ajout: step.add === 'rows' ? `${rows.length} ligne(s)` : '1 ligne' };
+          output = { ajoutees: rows.length, total: list.length };
+          results[step.id] = output;
+          break;
+        }
+        case 'append_file': {
+          const rows = appendedRows(step, scope);
+          const path = asText(resolveValue(step.path, scope));
+          const key = `${step.location}/${path}`;
+          let a = appends.get(key);
+          if (a && a.as !== step.as) throw new StepFailure(`Le fichier « ${path} » est déjà rempli au format ${a.as === 'excel' ? 'Excel' : 'CSV'} par une autre carte`, step.id);
+          if (!a) {
+            if (!host.files.appendOpen) throw new StepFailure('Ajout à un fichier indisponible pour cette exécution', step.id, 'unavailable');
+            const ext = extensionOf(path);
+            const allowed = step.as === 'excel' ? ['.xlsx'] : ['.csv', '.tsv', '.txt'];
+            if (!allowed.includes(ext)) throw new StepFailure(`« Ajouter à un fichier » (${step.as === 'excel' ? 'Excel' : 'CSV'}) écrit un fichier ${allowed.join(', ')} (fichier « ${path} »)`, step.id);
+            const { handle } = await viaHost(step, () => host.files.appendOpen!(step.location, path, step.if_exists));
+            a = { handle, steps: [], columns: null, rows: 0, location: step.location, as: step.as, sheet: step.sheet, delimiter: step.delimiter ?? (ext === '.tsv' ? '\t' : ';') };
+            appends.set(key, a);
+          }
+          if (!a.steps.includes(step.id)) a.steps.push(step.id);
+          if (a.rows + rows.length > limits.maxRows)
+            throw new StepFailure(`Fichier trop long : plus de ${limits.maxRows} lignes`, step.id, 'error', true);
+          let chunk = '';
+          if (a.as === 'excel') {
+            // Excel : lignes gardées telles quelles (types compris) dans le temporaire, une par ligne en JSON ; le
+            // classeur est écrit à la fin, avec toutes les colonnes rencontrées.
+            chunk = rows.map((r) => `${JSON.stringify(r)}\n`).join('');
+          } else {
+            // CSV : les colonnes sont celles des premières lignes ; une colonne apparue ensuite est refusée (le fichier
+            // ne se réécrit pas), une colonne absente reste vide.
+            const { columnsOf, csvLines } = await import('../formats/csv.ts');
+            if (!a.columns && rows.length) {
+              a.columns = columnsOf(rows);
+              chunk = csvLines([], a.columns, a.delimiter, true);
+            }
+            if (a.columns && rows.length) {
+              const extra = columnsOf(rows).filter((c) => !a!.columns!.includes(c));
+              if (extra.length)
+                throw new StepFailure(
+                  `Colonne(s) absente(s) des premières lignes du CSV : ${extra.slice(0, 5).join(', ')}. Ajoutez-les dès le premier ajout (valeur vide), ou choisissez Excel`,
+                  step.id,
+                );
+              chunk += csvLines(rows, a.columns, a.delimiter, false);
+            }
+          }
+          input = { fichier: path, ajout: `${rows.length} ligne(s)` };
+          if (chunk) await viaHost(step, () => host.files.appendWrite!(a!.handle, Buffer.from(chunk, 'utf8').toString('base64')));
+          a.rows += rows.length;
+          dataOutChars += chunk.length;
+          output = { ajoutees: rows.length, total: a.rows };
           results[step.id] = output;
           break;
         }
@@ -528,10 +651,51 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
     }
   }
 
+  /**
+   * Fin d'exécution : chaque fichier rempli au fil de l'eau devient visible sous son nom final (converti en Excel s'il
+   * le faut), ou est abandonné si l'exécution échoue. Le résultat de l'étape porte alors le fichier déposé.
+   */
+  const closeAppends = async (ok: boolean) => {
+    for (const a of appends.values()) {
+      if (!ok) {
+        await host.files.appendClose?.(a.handle, null).catch(() => undefined);
+        continue;
+      }
+      // Fichier vide (aucune ligne ajoutée) : rien à déposer.
+      if (!a.rows) {
+        await host.files.appendClose?.(a.handle, null).catch(() => undefined);
+        for (const stepId of a.steps) results[stepId] = { ajoutees: 0, total: 0, fichier: null };
+        continue;
+      }
+      const change = await host.files.appendClose!(a.handle, { as: a.as, sheet: a.sheet, delimiter: a.delimiter });
+      for (const stepId of a.steps) {
+        results[stepId] = { total: a.rows, fichier: change };
+        opts.emit?.({ stepId, type: 'append_file', iteration: [], status: 'success', startedAt: new Date().toISOString(), durationMs: 0, input: { fin: true }, output: results[stepId] });
+      }
+    }
+    appends.clear();
+  };
+
   try {
     for (const s of plan.steps) await runStep(s, root, []);
+    try {
+      await closeAppends(true);
+    } catch (e) {
+      const stepId = [...appends.values()][0]?.steps[0] ?? null;
+      await closeAppends(false);
+      return { status: 'failure', message: `Fichier final non déposé : ${(e as Error).message}`, outputs, failedStep: stepId, stepExecutions, connectorCalls, agentCalls, recovered, dataInChars, dataOutChars };
+    }
     return { status: 'success', message: recoveredText(recovered), outputs, failedStep: null, stepExecutions, connectorCalls, agentCalls, recovered, dataInChars, dataOutChars };
   } catch (e) {
+    // Arrêt en succès : les fichiers sont déposés ; tout autre arrêt les abandonne (jamais de fichier à moitié rempli).
+    if (e instanceof Stop && e.outcome === 'success') {
+      try {
+        await closeAppends(true);
+      } catch (err) {
+        await closeAppends(false);
+        return { status: 'failure', message: `Fichier final non déposé : ${(err as Error).message}`, outputs, failedStep: e.stepId, stepExecutions, connectorCalls, agentCalls, recovered, dataInChars, dataOutChars };
+      }
+    } else await closeAppends(false);
     if (e instanceof Stop)
       return {
         status: e.outcome,
@@ -552,6 +716,29 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
 
 function recoveredText(n: number): string | null {
   return n ? `Terminé, avec ${n} erreur${n > 1 ? 's' : ''} contournée${n > 1 ? 's' : ''} (« En cas d'erreur : continuer ») : voir les étapes marquées en orange.` : null;
+}
+
+/**
+ * Lignes ajoutées par « Ajouter à une liste / à un fichier » : une ligne (l'objet « value », ou une valeur simple dans
+ * « valeur », complété par les colonnes), ou toutes les lignes de la liste « value », chacune complétée par les colonnes.
+ */
+function appendedRows(step: Extract<Step, { type: 'append' | 'append_file' }>, scope: Scope): Record<string, unknown>[] {
+  const withColumns = (base: unknown): Record<string, unknown> => {
+    const row: Record<string, unknown> = {};
+    if (base !== null && base !== undefined) {
+      if (typeof base === 'object' && !Array.isArray(base)) for (const [k, v] of Object.entries(base)) setField(row, k, v);
+      else setField(row, 'valeur', base);
+    }
+    for (const [column, value] of Object.entries(step.columns)) setField(row, column, resolveValue(value, scope));
+    return row;
+  };
+  if (step.add === 'rows') {
+    const items = step.value ? resolveValue(step.value, scope) : null;
+    if (items === null || items === undefined) return [];
+    if (!Array.isArray(items)) throw new StepFailure("Les lignes à ajouter ne sont pas une liste (ex. le contenu d'un fichier lu : steps.lecture.content)", step.id);
+    return items.map(withColumns);
+  }
+  return [withColumns(step.value ? resolveValue(step.value, scope) : null)];
 }
 
 /** Ligne d'un passage de boucle : l'élément (copié, s'il s'agit d'une ligne) puis les colonnes calculées. */

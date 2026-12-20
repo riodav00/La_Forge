@@ -29,10 +29,13 @@ Règles de la fiche :
   ce qu'il ne fait pas, comment il répond (ton, longueur, format), quoi faire si une information manque. N'y mets
   JAMAIS de règle de sécurité de la plateforme (la Forge les ajoute toujours avant) ni de mot de passe ou de clé.
 - "tools" : SEULEMENT des éléments des listes ci-dessus, avec exactement les identifiants fournis :
-  {"kind": "connector", "operation": "<ref>"} ou {"kind": "store", "tool": "<tool>", "store": "<store>", "access": "read"|"read_write"}.
+  {"kind": "connector", "operation": "<ref>"}, {"kind": "mcp", "tool": "<serveur/outil>"} ou {"kind": "store", "tool": "<tool>", "store": "<store>", "access": "read"|"read_write"}.
   Le moins possible : "read_write" seulement si la demande parle de modifier, enregistrer ou supprimer.
-- "native" : {"documents": vrai si l'utilisateur joindra des documents, "codeInterpreter": vrai pour des calculs ou
-  des analyses de tableaux, "webSearch": vrai SEULEMENT si la demande parle de chercher sur Internet}, dans la limite
+- "native" : {"documents": vrai si l'utilisateur joindra des documents, "codeInterpreter": vrai pour des calculs, des
+  analyses de tableaux, ou pour PRODUIRE un fichier à télécharger (tableau Excel, CSV, document Word, présentation,
+  graphique) : la Forge vérifie le fichier et le remet à l'utilisateur (carte « Télécharger » de la conversation, ou
+  fichiers rendus à l'application et déposés par un workflow) ; dans ce cas, dis-le dans les consignes (ex. « Rends un
+  fichier Excel nommé … avec les colonnes … »), "webSearch": vrai SEULEMENT si la demande parle de chercher sur Internet}, dans la limite
   des capacités ouvertes.
 - "usages" : {"conversation": vrai si une personne dialoguera avec l'agent (poser des questions, se faire aider),
   "structured": vrai si une application lui confiera une demande (souvent un document) et attend des champs précis
@@ -59,7 +62,10 @@ publication. Chacun : "title" (court), "usage" ("structured" ou "conversation"),
   s'il sert au cas) et "expect" : champs du résultat et valeur attendue, LUE DANS CE FICHIER (ex. {"path":
   "montant_ttc", "value": 8260.2}, {"path": "tva.0.taux", "value": 20}) ; sans "value", le champ doit seulement être
   rempli. N'invente jamais une valeur : sans fichier d'exemple, n'attends que des champs remplis ;
-- conversation : "message" (ce qu'écrit l'utilisateur) et "contains" (1 à 3 mots que la réponse doit contenir).
+- conversation : "message" (ce qu'écrit l'utilisateur) et "expected" : en une ou deux phrases en langage courant, ce
+  qu'une bonne réponse doit faire (ex. « Demande poliment de joindre les PDF, sans inventer de résumé. »,
+  « Produit un fichier Excel avec une ligne par facture. »). Une IA juge la réponse sur ce critère, fichiers produits
+  compris : décris le fond attendu, jamais des mots exacts.
 Pour une modification sans nouvel exemple : "cases": [].
 
 Des agents existants, accessibles à l'utilisateur, sont fournis (« Agents existants proches ») : ce sont des

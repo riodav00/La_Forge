@@ -187,6 +187,28 @@ export function ConnectorEditor(props: {
               </Field>
             </div>
             <div className="champ">
+              Utilisable par
+              <label className="case">
+                <input type="checkbox" checked={!value.usableBy} onChange={(e) => set({ usableBy: e.target.checked ? undefined : ['apps', 'workflows', 'agents'] })} />
+                Règle des skills ci-dessous (les valeurs « workflows » et « agents » ouvrent le connecteur à ces outils)
+              </label>
+              {value.usableBy && (
+                <div className="cases">
+                  {([['apps', 'Applications (lectures seulement)'], ['workflows', 'Workflows'], ['agents', 'Agents IA']] as const).map(([k, label]) => (
+                    <label className="case" key={k}>
+                      <input
+                        type="checkbox"
+                        checked={value.usableBy!.includes(k)}
+                        disabled={value.usableBy!.length === 1 && value.usableBy!.includes(k)}
+                        onChange={(e) => set({ usableBy: e.target.checked ? [...value.usableBy!, k] : value.usableBy!.filter((x) => x !== k) })}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="champ">
               Skills autorisés
               <label className="case">
                 <input type="checkbox" checked={!value.skills} onChange={(e) => set({ skills: e.target.checked ? undefined : skills.map((s) => s.id) })} />
@@ -483,7 +505,8 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
       <div className="titre-section" onClick={() => setOpen(!open)} style={{ cursor: 'pointer' }}>
         <div>
           <strong>{op.label || 'Nouvelle opération'}</strong> <span className="mono aide">{props.connector.id}.{op.id}</span>{' '}
-          <span className="mono aide">GET {op.path}</span>
+          <span className="mono aide">{op.method ?? 'GET'} {op.path}</span>
+          {op.effect === 'write' && <> <span className="badge warning">modifie le service</span></>}
           {op.withFolderData && <> <span className="badge warning">utilisable avec un dossier lu</span></>}
         </div>
         <span className="aide">{inputs.length} entrée(s) · {open ? 'replier' : 'modifier'}</span>
@@ -500,7 +523,26 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
             <Field label="Chemin" hint="relatif à l’adresse de base ; « {nom} » = entrée obligatoire">
               <input type="text" value={op.path} onChange={(e) => set({ path: e.target.value.trim() })} />
             </Field>
+            <Field label="Méthode" hint="GET lit ; les autres modifient le service">
+              <select
+                value={op.method ?? 'GET'}
+                onChange={(e) => {
+                  const method = e.target.value as NonNullable<OperationDef['method']>;
+                  // GET lit, les autres modifient : l'effet suit la méthode, et les entrées d'une lecture repartent dans l'adresse.
+                  set(method === 'GET'
+                    ? { method, effect: 'read', input: Object.fromEntries(Object.entries(op.input).map(([k, d]) => [k, { ...d, in: undefined }])) }
+                    : { method, effect: 'write' });
+                }}
+              >
+                {(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </Field>
           </div>
+          {op.effect === 'write' && (
+            <div className="message attention">
+              Opération qui modifie le service : jamais ouverte aux applications ; dans un agent, l’utilisateur confirme chaque appel ; dans un workflow, elle n’est pas faite en simulation et n’est jamais rejouée en cas d’échec.
+            </div>
+          )}
           <Field label="Description" hint="ce que fait la fonction et ce qu’elle renvoie (lue par l’IA qui écrit les outils)">
             <textarea style={{ minHeight: 60 }} value={op.description ?? ''} onChange={(e) => set({ description: e.target.value })} />
           </Field>
@@ -515,12 +557,12 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
             <table className="table-entrees">
               <thead>
                 <tr>
-                  <th>Nom</th><th>Type</th><th>Libellé</th><th>Oblig.</th><th>Paramètre envoyé</th><th>Contraintes</th><th />
+                  <th>Nom</th><th>Type</th><th>Libellé</th><th>Oblig.</th><th>Paramètre envoyé</th>{op.effect === 'write' && <th>Envoyé dans</th>}<th>Contraintes</th><th />
                 </tr>
               </thead>
               <tbody>
                 {inputs.map(([name, def], i) => (
-                  <InputRow key={i} name={name} def={def} onChange={(n, d) => setInput(i, n, d)} onRemove={() => setInputs(inputs.filter((_, j) => j !== i))} />
+                  <InputRow key={i} name={name} def={def} write={op.effect === 'write'} onChange={(n, d) => setInput(i, n, d)} onRemove={() => setInputs(inputs.filter((_, j) => j !== i))} />
                 ))}
               </tbody>
             </table>
@@ -573,7 +615,7 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
   );
 }
 
-function InputRow({ name, def, onChange, onRemove }: { name: string; def: InputDef; onChange: (n: string, d: InputDef) => void; onRemove: () => void }) {
+function InputRow({ name, def, write, onChange, onRemove }: { name: string; def: InputDef; write: boolean; onChange: (n: string, d: InputDef) => void; onRemove: () => void }) {
   const set = (patch: Partial<InputDef>) => onChange(name, { ...def, ...patch });
   const num = (v: string) => (v === '' ? undefined : Number(v));
   const isText = def.type === 'string';
@@ -589,6 +631,14 @@ function InputRow({ name, def, onChange, onRemove }: { name: string; def: InputD
       <td><input type="text" value={def.label} onChange={(e) => set({ label: e.target.value })} /></td>
       <td><input type="checkbox" checked={Boolean(def.required)} onChange={(e) => set({ required: e.target.checked })} /></td>
       <td><input type="text" className="mono" value={def.param ?? ''} placeholder={name} onChange={(e) => set({ param: e.target.value.trim() || undefined })} /></td>
+      {write && (
+        <td>
+          <select value={def.in ?? 'query'} onChange={(e) => set({ in: e.target.value === 'body' ? 'body' : undefined })}>
+            <option value="query">l’adresse</option>
+            <option value="body">le corps JSON</option>
+          </select>
+        </td>
+      )}
       <td className="contraintes">
         {isText && (
           <>

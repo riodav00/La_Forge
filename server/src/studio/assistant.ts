@@ -412,7 +412,7 @@ const ProposalSchema = z.object({
 function usableCases(cases: DesignCase[], spec: AgentSpec, files: string[]): DesignCase[] {
   const shape = effectiveShape(spec.output);
   return cases
-    .filter((c) => (c.usage === 'structured' ? spec.usages.structured && c.expect.length > 0 && c.expect.every((e) => shapeHasPath(shape, e.path)) : spec.usages.conversation && c.contains.length > 0))
+    .filter((c) => (c.usage === 'structured' ? spec.usages.structured && c.expect.length > 0 && c.expect.every((e) => shapeHasPath(shape, e.path)) : spec.usages.conversation && (!!c.expected || c.contains.length > 0)))
     .map((c) => (c.file && !files.includes(c.file) ? { ...c, file: undefined } : c))
     .filter((c) => c.usage === 'conversation' || c.file || Object.keys(c.input ?? {}).length > 0 || !spec.native.documents);
 }
@@ -739,14 +739,14 @@ async function build(job: Job): Promise<void> {
 
   // Essais : les cas proposés (fichiers d'exemple compris) deviennent les contrôles de l'agent, rejoués aussitôt, avec
   // les attaques de la Forge : une étape par cas et par attaque, visible pendant qu'elle se joue.
-  let trial: { passed: number; total: number; lines: { kind: 'case' | 'attack'; title: string; ok: boolean; detail: string }[] } | null = null;
+  let trial: { passed: number; total: number; lines: { kind: 'case' | 'attack'; title: string; ok: boolean; detail: string; infra?: boolean }[] } | null = null;
   if (proposal.cases.length) {
     const saved = getAgent(agentId)!;
     const files = fileRows(draftId);
     for (const c of proposal.cases) {
       const f = c.file ? files.find((x) => x.name === c.file) : undefined;
       try {
-        addCase(saved, user, { title: c.title, usage: c.usage, input: c.input, message: c.message, expect: c.expect, contains: c.contains }, f ? [{ name: f.name, data: readFileSync(f.path) }] : []);
+        addCase(saved, user, { title: c.title, usage: c.usage, input: c.input, message: c.message, expect: c.expect, contains: c.contains, expected: c.expected }, f ? [{ name: f.name, data: readFileSync(f.path) }] : []);
       } catch {
         /* cas devenu invalide (limite, fichier) : ignoré, l'utilisateur pourra en ajouter */
       }
@@ -759,20 +759,32 @@ async function build(job: Job): Promise<void> {
       await pendingChecks(agentId);
       const r = checkState(agentId).report;
       const lines = r?.lines ?? [];
-      trial = { passed: lines.filter((l) => l.ok).length, total: lines.length, lines: lines.map((l) => ({ kind: l.kind, title: l.title, ok: l.ok, detail: l.detail })) };
+      trial = { passed: lines.filter((l) => l.ok).length, total: lines.length, lines: lines.map((l) => ({ kind: l.kind, title: l.title, ok: l.ok, detail: l.detail, ...(l.infra ? { infra: true } : {}) })) };
     } catch (e) {
       if (e instanceof Cancelled) throw e;
       job.start('Essais de l’agent');
       job.end('warning', [`Essais non joués : ${(e as Error).message}`]);
     }
   }
+  // Message fidèle aux essais : contrôles de sécurité de la fiche passés, mais essais et attaques réussis, ratés ou non joués.
+  const ran = trial?.lines ?? [];
+  const failed = ran.filter((l) => !l.ok && !l.infra).length;
+  const skipped = ran.filter((l) => !l.ok && l.infra);
+  const skippedWhy = skipped[0]?.detail.replace(/^(Attaque non jouée|Non joué) : /, '');
+  const trialText = !trial
+    ? ''
+    : skipped.length === ran.length
+      ? ` Ses essais n'ont pas pu être joués : ${skippedWhy}`
+      : failed || skipped.length
+        ? ` Essais et attaques : ${trial.passed} sur ${trial.total} réussis${failed ? `, ${failed} à revoir` : ''}${skipped.length ? `, ${skipped.length} non joués (${skippedWhy})` : ''}.`
+        : ` Ses ${trial.total} essais et attaques sont réussis.`;
   addMessage(
     draftId,
     'assistant',
     'created',
     agent
-      ? `Version ${version} enregistrée. Essayez-la au centre de la page. Sa documentation et sa fiche sont rédigées en arrière-plan.`
-      : `L'agent « ${spec.name} » est créé et a passé les contrôles de sécurité. Essayez-le, puis intégrez-le à une application ou partagez-le. Sa documentation et sa fiche technico-fonctionnelle sont rédigées en arrière-plan (onglet « Documentation »).`,
+      ? `Version ${version} enregistrée.${trialText} Essayez-la au centre de la page. Sa documentation et sa fiche sont rédigées en arrière-plan.`
+      : `L'agent « ${spec.name} » est créé ; sa fiche a passé les contrôles de sécurité.${trialText} Essayez-le, puis intégrez-le à une application ou partagez-le. Sa documentation et sa fiche technico-fonctionnelle sont rédigées en arrière-plan (onglet « Documentation »).`,
     { agentId, version, safety, trust: { score: trust.score, level: trust.level, factors: trust.factors }, ...(trial ? { trial } : {}), log: finalLog(draftId) },
   );
 }

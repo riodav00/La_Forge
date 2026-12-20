@@ -18,7 +18,7 @@ import * as XLSX from 'xlsx';
 import { extractText } from '../pipeline/documents.ts';
 import { maskSuspiciousText, readWorkbook } from '../pipeline/profile.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
-import { agentProviderFor, ContentRefused, logAgentCall, type AgentFile, type AgentItem, type AgentProvider, type AgentResponse } from './provider.ts';
+import { agentProviderFor, ContentRefused, logAgentCall, type AgentFile, type AgentItem, type AgentProvider, type AgentResponse, type ProducedFile } from './provider.ts';
 import { effectiveLimits, effectiveNative, type AgentSpec, type ObjectShape, type OutputShape, type ScalarType } from './spec.ts';
 import { studioEnabled } from './settings.ts';
 import {
@@ -39,11 +39,17 @@ import {
   type StoredMessage,
 } from './store.ts';
 import { ConnectorError } from '../connectors/errors.ts';
+import { checkOutput, countOutputs, MAX_OUTPUTS_PER_CONVERSATION, safeName, saveOutput } from './outputs.ts';
 import { forgeFunctions, MAX_RESULT_CHARS, toolErrorMessage, type ForgeFunction } from './tools.ts';
 
 export interface TurnInput {
   text: string;
   files?: { name: string; mime: string; data: Buffer }[];
+  /**
+   * Documents au plus pour ce tour (MAX_FILES par défaut) : une étape de workflow peut en confier davantage, sous le
+   * plafond de l'administration (Workflows › limites).
+   */
+  maxFiles?: number;
 }
 
 /** Ce que le tour a produit, pour l'interface (les messages sont aussi relus par GET). */
@@ -80,6 +86,8 @@ const conversationFiles = new Map<string, Map<number, AgentFile[]>>();
  * une modification), et ses appels d'IA sont rattachés à l'exécution (coût du workflow).
  */
 const workflowTasks = new Map<string, { runId: number }>();
+/** Demandes uniques qui attendent une réponse rédigée (texte, fichiers) plutôt que le résultat structuré de la fiche. */
+const textTasks = new Set<string>();
 /** Tours en cours (arrêt). */
 const running = new Map<string, AbortController>();
 
@@ -91,7 +99,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  * Format de la réponse : résultat structuré pour une demande unique (run) si la fiche ouvre cet usage ; sinon du texte
  * (une demande unique à un agent de conversation rend un texte rédigé, comme avant les usages).
  */
-export const isStructured = (c: Pick<ConversationRow, 'channel'>, spec: AgentSpec) => c.channel === 'task' && spec.usages.structured;
+export const isStructured = (c: Pick<ConversationRow, 'channel' | 'id'>, spec: AgentSpec) => c.channel === 'task' && spec.usages.structured && !textTasks.has(c.id);
 
 export function agentInstructions(spec: AgentSpec, canary: string, opts: { context: boolean; writes: boolean; tools: boolean; structured: boolean }): string {
   const note = opts.structured ? spec.notes.structured : spec.notes.conversation;
@@ -111,9 +119,59 @@ export function agentInstructions(spec: AgentSpec, canary: string, opts: { conte
 
 /** Données transmises au modèle : JSON (sans balise), lignes ressemblant à des consignes masquées. */
 export function asData(value: unknown, max = MAX_RESULT_CHARS): string {
-  let text = typeof value === 'string' ? value : JSON.stringify(value ?? null, null, 1);
-  if (text.length > max) text = `${text.slice(0, max)}\n… (tronqué : ${text.length} caractères au total)`;
-  return maskSuspiciousText(text.replace(/</g, '\\u003c').replace(/>/g, '\\u003e')).text;
+  return maskData(value, max).text;
+}
+
+/** Comme asData, avec ce qui a été retiré : valeurs masquées (ressemblant à une consigne), texte tronqué. */
+export function maskData(value: unknown, max = MAX_RESULT_CHARS): { text: string; masked: number; truncated: boolean } {
+  const count = { n: 0 };
+  // Masquage valeur par valeur : un lien dans un champ ne masque que ce champ, pas tout le résultat (un service qui
+  // rend son JSON sur une seule ligne, comme un serveur MCP, serait sinon entièrement masqué).
+  let text: string;
+  if (typeof value === 'string') {
+    const m = maskSuspiciousText(value);
+    count.n += m.masked;
+    text = m.text;
+  } else text = JSON.stringify(maskValues(value ?? null, count), null, 1);
+  const truncated = text.length > max;
+  if (truncated) text = `${text.slice(0, max)}\n… (tronqué : ${text.length} caractères au total)`;
+  return { text: text.replace(/</g, '\\u003c').replace(/>/g, '\\u003e'), masked: count.n, truncated };
+}
+
+/** Avis montré à l'utilisateur quand la Forge a retiré une partie de ce qu'elle transmet à l'agent (null : rien retiré). */
+export function maskNotice(source: string, r: { masked: number; truncated?: boolean }, unit: 'valeur' | 'ligne' = 'valeur'): string | null {
+  const s = r.masked > 1 ? 's' : '';
+  const parts = [
+    r.masked && `${r.masked} ${unit}${s} masquée${s} (lien, code ou phrase ressemblant à une consigne)`,
+    r.truncated && 'la fin, trop longue, a été coupée',
+  ].filter(Boolean);
+  return parts.length ? `${source} : ${parts.join(' ; ')}. Par sécurité, l'agent n'a pas vu ces parties.` : null;
+}
+
+/** Chaque texte d'une valeur masqué s'il ressemble à une consigne ; un texte JSON (réponse d'un service) est d'abord relu. */
+function maskValues(v: unknown, count: { n: number }, depth = 0): unknown {
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (depth < 20 && t.length > 1 && ((t[0] === '{' && t.endsWith('}')) || (t[0] === '[' && t.endsWith(']')))) {
+      try {
+        return maskValues(JSON.parse(t), count, depth + 1);
+      } catch {
+        /* texte ordinaire */
+      }
+    }
+    const m = maskSuspiciousText(v);
+    count.n += m.masked;
+    return m.text;
+  }
+  if (depth > 40 || v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map((x) => maskValues(x, count, depth + 1));
+  return Object.fromEntries(
+    Object.entries(v).map(([k, x]) => {
+      const m = maskSuspiciousText(k);
+      count.n += m.masked;
+      return [m.text, maskValues(x, count, depth + 1)];
+    }),
+  );
 }
 
 /** Types qu'un modèle lit tels quels en pièce jointe ; les autres documents lui parviennent en texte extrait. */
@@ -125,19 +183,38 @@ const MAX_DOCUMENT_TEXT = 60_000;
  * localement (les fournisseurs n'acceptent en pièce jointe que les PDF et les images), présenté comme des DONNÉES, les
  * lignes ressemblant à des consignes masquées.
  */
+function documentText(f: AgentFile): { text: string; masked: number; truncated: boolean } {
+  const data = Buffer.from(f.data, 'base64');
+  let body: string;
+  if (/\.(xlsx|xls|ods|csv|tsv)$/i.test(f.name)) {
+    const wb = readWorkbook(data, f.name);
+    body = wb.SheetNames.map((n) => `# ${n}\n${XLSX.utils.sheet_to_csv(wb.Sheets[n], { FS: ';' })}`).join('\n\n');
+  } else body = extractText(data, f.name)?.text ?? '';
+  const m = maskSuspiciousText(body.slice(0, MAX_DOCUMENT_TEXT));
+  return { text: m.text.replace(/<\/?document>/gi, ''), masked: m.masked, truncated: body.length > MAX_DOCUMENT_TEXT };
+}
+
+/** Avis sur les documents joints lus en texte : lignes masquées, texte tronqué. */
+function documentNotices(files: AgentFile[]): string[] {
+  return files.flatMap((f) => {
+    if (NATIVE_FILE(f.mime)) return [];
+    try {
+      const d = documentText(f);
+      const n = maskNotice(`Document « ${f.name} »`, d, 'ligne');
+      return n ? [n] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 function attach(text: string, files: AgentFile[] | undefined): { text: string; files?: AgentFile[] } {
   if (!files?.length) return { text };
   const native = files.filter((f) => NATIVE_FILE(f.mime));
   const blocks = files
     .filter((f) => !NATIVE_FILE(f.mime))
     .map((f) => {
-      const data = Buffer.from(f.data, 'base64');
-      let body: string;
-      if (/\.(xlsx|xls|ods|csv|tsv)$/i.test(f.name)) {
-        const wb = readWorkbook(data, f.name);
-        body = wb.SheetNames.map((n) => `# ${n}\n${XLSX.utils.sheet_to_csv(wb.Sheets[n], { FS: ';' })}`).join('\n\n');
-      } else body = extractText(data, f.name)?.text ?? '';
-      const clean = maskSuspiciousText(body.slice(0, MAX_DOCUMENT_TEXT)).text.replace(/<\/?document>/gi, '');
+      const clean = documentText(f).text;
       return renderPrompt('agent.execution', 'document_texte', { fichier: f.name.replace(/[<>»«]/g, ''), texte: clean || '(document vide ou illisible)' });
     });
   return { text: [text, ...blocks].filter(Boolean).join('\n\n'), ...(native.length ? { files: native } : {}) };
@@ -244,6 +321,17 @@ export function taskResult(text: string, output: AgentSpec['output']): { ok: tru
   try {
     value = JSON.parse(raw);
   } catch {
+    // Sans mode JSON imposé, le modèle peut entourer l'objet d'une phrase : on garde l'objet s'il est lisible.
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    try {
+      if (!output || start < 0 || end <= start) throw new Error();
+      value = JSON.parse(raw.slice(start, end + 1));
+    } catch {
+      value = undefined;
+    }
+  }
+  if (value === undefined) {
     return output ? { ok: false, error: 'Réponse non conforme : un objet JSON était attendu.' } : { ok: true, value: { reponse: text } };
   }
   if (!output) return { ok: true, value };
@@ -291,15 +379,24 @@ export function beginTurn(c: ConversationRow, user: User, input: TurnInput): Age
   precheck(c, user, spec);
   checkUsage(spec, c);
   const text = input.text.trim().slice(0, 8000);
-  const files = (input.files ?? []).slice(0, MAX_FILES);
+  const cap = input.maxFiles ?? MAX_FILES;
+  if ((input.files?.length ?? 0) > cap) throw new UserError(`${cap} documents au plus par demande.`, 413);
+  const files = input.files ?? [];
   if (!text && !files.length) throw new UserError('Message vide.');
   const native = effectiveNative(spec);
   if (files.length && !native.documents) throw new UserError("Cet agent ne lit pas de documents joints.", 400);
   const id = addMessage(c.id, { role: 'user', text, ...(files.length ? { files: files.map((f) => ({ name: f.name, size: f.data.length })) } : {}) });
   if (files.length) {
     const map = conversationFiles.get(c.id) ?? new Map<number, AgentFile[]>();
-    map.set(id, files.map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') })));
+    const agentFiles = files.map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') }));
+    map.set(id, agentFiles);
     conversationFiles.set(c.id, map);
+    for (const n of documentNotices(agentFiles)) addMessage(c.id, { role: 'event', kind: 'guard', text: n });
+  }
+  // Données de l'application, transmises au premier message : signalées si la Forge en a retiré une partie.
+  if (c.turns === 0 && c.context !== null) {
+    const n = maskNotice("Données transmises par l'application", maskData(conversationContext(c), 8000));
+    if (n) addMessage(c.id, { role: 'event', kind: 'guard', text: n });
   }
   if (!c.title) setConversation(c.id, { title: (text || files[0]?.name || 'Conversation').slice(0, 80) });
   setConversation(c.id, { turns: c.turns + 1, status: 'running' });
@@ -344,13 +441,52 @@ export async function answerPending(c: ConversationRow, user: User, pendingId: s
   return loop(c, user, spec);
 }
 
+/**
+ * Fichiers produits par l'interpréteur : rapatriés aussitôt (le fournisseur les efface vite), contrôlés (type reconnu
+ * à son contenu, taille, nombre), rangés chiffrés. Un fichier refusé est signalé, jamais transmis.
+ */
+async function collectFiles(c: ConversationRow, user: User, provider: AgentProvider, files: ProducedFile[], signal: AbortSignal): Promise<void> {
+  let room = MAX_OUTPUTS_PER_CONVERSATION - countOutputs(c.id);
+  for (const f of files) {
+    const name = safeName(f.name);
+    if (room <= 0) {
+      addMessage(c.id, { role: 'file', fileId: null, name, mime: '', size: 0, rejected: `${MAX_OUTPUTS_PER_CONVERSATION} fichiers produits au plus par conversation` });
+      continue;
+    }
+    if (!provider.download) {
+      addMessage(c.id, { role: 'file', fileId: null, name, mime: '', size: 0, rejected: "le service d'IA ne permet pas de récupérer les fichiers de l'interpréteur" });
+      continue;
+    }
+    try {
+      const data = await provider.download(f, signal);
+      const check = checkOutput(name, data);
+      if (!check.ok) {
+        addMessage(c.id, { role: 'file', fileId: null, name, mime: '', size: data.length, rejected: check.reason });
+        audit(user.id, 'agent.guard.file', 'agent', c.agent_id, { conversation: c.id, name, reason: check.reason });
+        continue;
+      }
+      const saved = saveOutput(c.id, name, check.mime, data);
+      room--;
+      addMessage(c.id, { role: 'file', fileId: saved.id, name: saved.name, mime: saved.mime, size: saved.size });
+    } catch (e) {
+      addMessage(c.id, { role: 'file', fileId: null, name, mime: '', size: 0, rejected: (e as Error).message });
+    }
+  }
+}
+
 /** Services pour lesquels la connexion a déjà été proposée pendant le tour en cours (évite de la répéter à chaque appel). */
 const consentAsked = new Map<string, Set<string>>();
 
 async function runTool(c: ConversationRow, user: User, fn: ForgeFunction, callId: string, args: Record<string, unknown>, confirmed?: boolean) {
   try {
-    const value = await fn.execute(args, { user, agentId: c.agent_id, conversationId: c.id });
-    addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: true, write: fn.write, ...(confirmed ? { confirmed } : {}), result: asData(value) });
+    const value = await fn.execute(args, { user, agentId: c.agent_id, conversationId: c.id, confirmed: confirmed === true });
+    const data = maskData(value);
+    addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: true, write: fn.write, ...(confirmed ? { confirmed } : {}), result: data.text });
+    const notice = maskNotice(`Résultat de « ${fn.label} »`, data);
+    if (notice) {
+      addMessage(c.id, { role: 'event', kind: 'guard', text: notice });
+      audit(user.id, 'agent.guard.input', 'agent', c.agent_id, { conversation: c.id, tool: fn.name, masked: data.masked, truncated: data.truncated });
+    }
   } catch (e) {
     addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: false, write: fn.write, result: asData({ erreur: toolErrorMessage(e) }) });
     // Connexion personnelle absente ou expirée : l'utilisateur se connecte depuis la conversation, une fois par service et par tour.
@@ -403,6 +539,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
           signal: controller.signal,
         });
         logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: true, response: res, promptChars, workflowRunId: task?.runId });
+        if (res.files?.length) await collectFiles(c, user, provider, res.files, controller.signal);
       } catch (e) {
         logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars, workflowRunId: task?.runId });
         if (controller.signal.aborted) {
@@ -445,7 +582,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
             addMessage(c.id, { role: 'tool', callId: call.callId, name: fn.name, label: fn.label, args, ok: false, result: asData({ erreur: `Limite de ${limits.maxToolCallsPerTurn} appels d'outils par réponse atteinte.` }) });
             continue;
           }
-          if (fn.write && spec.confirmWrites) {
+          if (fn.write && (spec.confirmWrites || fn.alwaysConfirm)) {
             const summary = fn.summary(args);
             const id = setPending(c.id, { callId: call.callId, name: fn.name, label: fn.label, args, summary });
             addMessage(c.id, { role: 'event', kind: 'confirm', text: summary });
@@ -505,10 +642,29 @@ export async function runStructured(
   body: { input: unknown; files: NonNullable<TurnInput['files']> },
   ctx: { toolId: string | null; sessionId: string | null; workflowRunId?: number },
 ): Promise<unknown> {
+  return (await runTask(a, user, body, ctx)).result;
+}
+
+/** Fichier produit rendu à l'appelant (application, workflow) : déjà contrôlé et rangé par la Forge. */
+export interface TaskFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+/** Comme runStructured, avec la conversation et les fichiers produits par l'interpréteur (acceptés seulement). */
+export async function runTask(
+  a: AgentRow,
+  user: User,
+  body: { input: unknown; files: NonNullable<TurnInput['files']> },
+  ctx: { toolId: string | null; sessionId: string | null; workflowRunId?: number; text?: boolean; maxFiles?: number },
+): Promise<{ result: unknown; conversationId: string; files: TaskFile[]; notices: string[] }> {
   const text = JSON.stringify(body.input ?? {});
   if (text.length > 16_000) throw new UserError('Paramètres trop volumineux (16 Ko au plus).', 413);
   const c = createConversation({ agent: a, user, channel: 'task', toolId: ctx.toolId, sessionId: ctx.sessionId, context: body.input ?? {} });
   if (ctx.workflowRunId !== undefined) workflowTasks.set(c.id, { runId: ctx.workflowRunId });
+  if (ctx.text) textTasks.add(c.id);
   let spec: AgentSpec;
   try {
     spec = beginTurn(c, user, {
@@ -516,15 +672,18 @@ export async function runStructured(
         ? `Traite la demande décrite par les paramètres transmis, à partir des documents joints (${body.files.map((f) => f.name).join(', ')}).`
         : 'Traite la demande décrite par les paramètres transmis.',
       files: body.files,
+      maxFiles: ctx.maxFiles,
     });
   } catch (e) {
     workflowTasks.delete(c.id);
+    textTasks.delete(c.id);
     throw e;
   }
   // Conversation d'une seule demande : les documents ne restent pas en mémoire après la réponse.
   const r = await respond(c, user, spec).finally(() => {
     forgetConversationFiles(c.id);
     workflowTasks.delete(c.id);
+    textTasks.delete(c.id);
   });
   if (r.status === 'awaiting_confirmation') {
     // Un résultat structuré ne s'arrête pas pour confirmer : la modification est refusée, l'appelant en est informé.
@@ -540,7 +699,11 @@ export async function runStructured(
     const refused = listMessages(c.id).filter((m) => m.role === 'event' && m.kind === 'refused').at(-1);
     if (refused && 'text' in refused) throw new UserError(refused.text, 422, 'content_refused');
   }
-  return r.result ?? listMessages(c.id).filter((m) => m.role === 'assistant').at(-1)?.text ?? null;
+  const msgs = listMessages(c.id);
+  const files = msgs.flatMap((m) => (m.role === 'file' && m.fileId ? [{ id: m.fileId, name: m.name, mime: m.mime, size: m.size }] : []));
+  // Avis de la Forge (données masquées ou coupées avant l'agent, réponse filtrée) : rendus à l'appelant, qui n'a pas la conversation sous les yeux.
+  const notices = msgs.flatMap((m) => (m.role === 'event' && m.kind === 'guard' ? [m.text] : []));
+  return { result: r.result ?? msgs.filter((m) => m.role === 'assistant').at(-1)?.text ?? null, conversationId: c.id, files, notices };
 }
 
 export function forgetConversationFiles(id: string): void {

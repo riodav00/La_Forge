@@ -98,7 +98,7 @@ texts:
       Conversation : la Forge dessine elle-même le panneau de conversation à l'emplacement d'un élément de la page.
       → const chat = forge.agent('identifiant').chat(document.getElementById('assistant'), {
           title: 'Assistant', context: { dossier: dossierCourant },          // contexte transmis à l'agent (JSON, 16 Ko maximum)
-          onResult: (r) => { /* r.text, r.data : ce que l'utilisateur a choisi d'envoyer à l'outil */ } });
+          onResult: (r) => { /* r.text, r.data, r.files : ce que l'utilisateur a choisi d'envoyer à l'outil */ } });
         chat.close();
       Donne à l'élément une taille visible (ex. height: 480px) ; l'outil ne lit JAMAIS la conversation : il ne reçoit que ce
       que l'utilisateur envoie avec « Envoyer à l'application ».
@@ -109,6 +109,11 @@ texts:
         (input type=file, glisser-déposer, forge.files) dans files, JAMAIS dans les paramètres :
         → const r = await forge.agent('identifiant').run({ consigne: 'Extrais la facture' }, { files: [fichier] });
         Un document par demande pour un traitement document par document (progression visible, un échec n'arrête pas les autres).
+      Fichiers produits par l'agent (tableau Excel, graphique, CSV… s'il calcule avec l'interpréteur de code) : r.files (File[],
+        absent sinon), déjà contrôlés par la Forge. Propose-les au téléchargement (URL.createObjectURL) ou enregistre-les
+        (forge.save, forge.store) ; une image s'affiche dans un <img>.
+      Avis de la Forge : r.notices (textes, absent sinon) dit ce qu'elle a masqué ou coupé avant l'agent (lien, consigne cachée dans
+        un document…) ; affiche-les à l'utilisateur près du résultat (textContent), pour qu'il sache que l'agent n'a pas tout vu.
       Appelle-la depuis un clic, avec un indicateur d'attente (jusqu'à plusieurs minutes) et un try/catch (message à afficher tel quel).
       N'enregistre jamais d'échange avec un agent dans un espace commun modifiable par tous (contrôle bloquant).
       Hors de la Forge (outil téléchargé), les agents sont indisponibles : affiche-le clairement.

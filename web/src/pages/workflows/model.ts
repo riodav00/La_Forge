@@ -47,7 +47,16 @@ export interface OnError {
   value?: Value;
 }
 /** Cartes dont l'échec peut être contourné. */
-export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'read_store', 'write_store', 'agent'];
+export const RECOVERABLE: StepType[] = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'read_store', 'write_store', 'agent', 'append_file'];
+
+/** Ajout : une ligne (valeur ou colonnes) ou toutes les lignes d'une liste. */
+export type AppendMode = 'row' | 'rows';
+/** Document confié à un agent : un fichier (path) ou tous les fichiers d'une liste (list). */
+export interface AgentDocument {
+  location: string;
+  path?: Value;
+  list?: Value;
+}
 
 export type Step = Base &
   (
@@ -105,14 +114,45 @@ export type Step = Base &
         orientation?: 'portrait' | 'landscape';
         on_error?: OnError;
       }
-    | { type: 'agent'; agent: string; input: Record<string, Value>; documents: { location: string; path: Value }[]; on_error?: OnError }
+    | { type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; on_error?: OnError }
+    | { type: 'append'; list: string; add: AppendMode; value?: Value; columns: Record<string, Value> }
+    | {
+        type: 'append_file';
+        location: string;
+        path: Value;
+        add: AppendMode;
+        value?: Value;
+        columns: Record<string, Value>;
+        as: 'csv' | 'excel';
+        delimiter?: string;
+        sheet?: string;
+        if_exists: IfExists;
+        on_error?: OnError;
+      }
   );
 
-/** Agent IA du Studio qu'un workflow peut solliciter (usage « résultat structuré »). */
+/** Ce qu'on attend de l'agent : résultat structuré, réponse rédigée, ou fichiers produits. */
+export type AgentResultKind = 'json' | 'text' | 'files';
+
+/** Résultat attendu d'une étape agent : celui de la carte, sinon structuré si l'agent l'ouvre, sinon une réponse rédigée. */
+export function agentResultKind(step: { result?: AgentResultKind }, agent: CatalogAgent | undefined): AgentResultKind {
+  return step.result ?? (agent && !agent.structured ? 'text' : 'json');
+}
+
+/** Champs lisibles du résultat d'une étape agent, selon le résultat attendu. */
+export function agentStepPaths(step: { result?: AgentResultKind; files_to?: string }, agent: CatalogAgent | undefined): string[] {
+  const kind = agentResultKind(step, agent);
+  const files = step.files_to ? ['fichiers', 'fichiers.0.nom', 'fichiers.0.chemin'] : [];
+  return [...(kind === 'json' ? (agent?.paths ?? []) : ['reponse']), ...files, 'avertissements_forge'];
+}
+
+/** Agent IA du Studio qu'un workflow peut solliciter. */
 export interface CatalogAgent {
   id: string;
   name: string;
   description: string;
+  /** L'agent rend un résultat structuré (sinon : réponse rédigée ou fichiers seulement). */
+  structured?: boolean;
   /** Forme du résultat (champ → type, objets et listes d'objets compris) ; null : la réponse arrive dans « reponse ». */
   output: Record<string, unknown> | null;
   /** La forme en mots, et les chemins lisibles du résultat (« tva », « tva.0.taux »…). */
@@ -120,6 +160,8 @@ export interface CatalogAgent {
   paths: string[];
   /** L'agent lit les documents joints. */
   documents: boolean;
+  /** L'agent calcule avec l'interpréteur de code : il peut produire des fichiers. */
+  interpreter?: boolean;
 }
 
 /** Espace de stockage d'un outil, que l'agent peut lire (et écrire si canWrite) depuis un workflow. */
@@ -346,11 +388,13 @@ export interface Brick {
 export const BRICKS: Brick[] = [
   { type: 'connector', label: 'Interroger un connecteur', group: 'Données', help: 'Appelle une opération d’un connecteur de la Forge.', prefix: 'appel' },
   { type: 'transform', label: 'Traiter une liste', group: 'Données', help: 'Filtrer, calculer, regrouper, trier les lignes d’une liste.', prefix: 'traitement' },
+  { type: 'append', label: 'Ajouter à une liste', group: 'Données', help: 'Accumule des lignes au fil des étapes (vars.nom), pour tout écrire en une fois ensuite.', prefix: 'ajout' },
   { type: 'set', label: 'Retenir des valeurs', group: 'Données', help: 'Garde des valeurs pour la suite (vars.nom).', prefix: 'retenir' },
   { type: 'agent', label: 'Confier à un agent IA', group: 'IA', help: 'Un agent du Studio extrait, classe ou résume (documents, texte) et rend des champs réutilisables.', prefix: 'agent' },
   { type: 'list_files', label: 'Lister des fichiers', group: 'Fichiers', help: 'Les fichiers d’un emplacement, avec un motif (*.csv).', prefix: 'liste' },
   { type: 'read_file', label: 'Lire un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF.', prefix: 'lecture' },
   { type: 'write_file', label: 'Déposer un fichier', group: 'Fichiers', help: 'Texte, JSON, CSV, Excel ou PDF ; jamais d’écrasement.', prefix: 'depot' },
+  { type: 'append_file', label: 'Ajouter à un fichier', group: 'Fichiers', help: 'CSV ou Excel écrit au fur et à mesure (gros volumes) ; visible à la fin de l’exécution.', prefix: 'ajout_fichier' },
   { type: 'move_file', label: 'Déplacer un fichier', group: 'Fichiers', help: 'D’un emplacement à un autre (archivage).', prefix: 'deplacement' },
   { type: 'read_store', label: 'Lire un espace d’outil', group: 'Espaces des outils', help: 'Données ou fichiers conservés par un outil de la Forge.', prefix: 'espace' },
   { type: 'write_store', label: 'Écrire dans un espace d’outil', group: 'Espaces des outils', help: 'Enregistre un élément ou dépose un fichier dans un espace d’outil.', prefix: 'enregistrement' },
@@ -385,6 +429,10 @@ export function newStep(
       return { id, type, location: ctx.readLocation!, path: lit(''), as: 'text', header: true };
     case 'write_file':
       return { id, type, location: ctx.writeLocation!, path: lit('resultat.txt'), content: lit(''), as: 'text', if_exists: 'rename' };
+    case 'append':
+      return { id, type, list: 'lignes', add: 'row', columns: { colonne: lit('') } };
+    case 'append_file':
+      return { id, type, location: ctx.writeLocation!, path: lit('fusion.csv'), add: 'rows', value: ref('steps'), columns: {}, as: 'csv', if_exists: 'rename' };
     case 'move_file':
       return { id, type, from: ctx.moveFrom!, path: lit(''), to: ctx.writeLocation!, if_exists: 'rename' };
     case 'for_each':
@@ -580,10 +628,12 @@ function ownFields(s: Step, catalog: Catalog | null): string[] {
       return ['branch'];
     case 'set':
       return Object.keys(s.values);
-    case 'agent': {
-      const a = catalog?.agents?.find((x) => x.id === s.agent);
-      return a?.paths ?? [];
-    }
+    case 'append':
+      return ['ajoutees', 'total'];
+    case 'append_file':
+      return ['total', 'fichier', 'fichier.name'];
+    case 'agent':
+      return agentStepPaths(s, catalog?.agents?.find((x) => x.id === s.agent));
     default:
       return [];
   }
@@ -600,7 +650,7 @@ function itemFields(items: Value, plan: Plan, sample: Map<string, unknown>, cata
   if (s?.type === 'for_each' && s.collect && rest.join('.') === 'rows')
     return [...new Set([...(s.collect.item ? itemFields(s.items, plan, sample, catalog) : []), ...Object.keys(s.collect.columns)])];
   // Liste d'objets rendue par un agent (forme de sa fiche) : les champs de chaque élément.
-  if (s?.type === 'agent' && rest.length === 1) {
+  if (s?.type === 'agent' && rest.length === 1 && agentResultKind(s, catalog?.agents?.find((a) => a.id === s.agent)) === 'json') {
     const prefix = `${rest[0]}.0.`;
     const fields = catalog?.agents?.find((a) => a.id === s.agent)?.paths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length)) ?? [];
     if (fields.length) return fields;
@@ -704,6 +754,7 @@ function stepOptions(s: Step, catalog: Catalog | null, group: string): RefOption
   const name = s.title || s.id;
   const out: RefOption[] = [];
   if (s.type === 'set') for (const k of Object.keys(s.values)) out.push({ path: `vars.${k}`, label: `Valeur retenue « ${k} »`, group: 'Valeurs retenues' });
+  if (s.type === 'append' && s.list) out.push({ path: `vars.${s.list}`, label: `Liste « ${s.list} » (lignes ajoutées)`, group: 'Valeurs retenues' });
   if (s.type === 'stop') return out;
   out.push({ path: `steps.${s.id}`, label: `Résultat de « ${name} »`, group });
   for (const f of stepFields(s, catalog)) out.push({ path: `steps.${s.id}.${f}`, label: `${name} › ${f}`, group });
@@ -800,6 +851,14 @@ export function stepSubtitle(s: Step, plan: Plan, catalog: Catalog | null): stri
       return `${valueText(s.path, c)} dans ${loc(s.location)} · ${FORMAT_LABEL[s.as]}`;
     case 'move_file':
       return `${valueText(s.path, c)} : ${loc(s.from)} → ${loc(s.to)}`;
+    case 'append': {
+      const what = s.add === 'rows' ? `lignes de ${s.value ? valueText(s.value, c) : '?'}` : Object.keys(s.columns).length ? Object.keys(s.columns).join(', ') : s.value ? valueText(s.value, c) : '?';
+      return `${what} → liste « ${s.list} »`;
+    }
+    case 'append_file': {
+      const what = s.add === 'rows' ? `lignes de ${s.value ? valueText(s.value, c) : '?'}` : Object.keys(s.columns).length ? Object.keys(s.columns).join(', ') : s.value ? valueText(s.value, c) : '?';
+      return `${what} → ${valueText(s.path, c)} dans ${loc(s.location)} · ${s.as === 'excel' ? 'Excel' : 'CSV'}`;
+    }
     case 'read_store': {
       const st = storeLabel(s.tool, s.store, catalog);
       return s.read === 'records' ? `éléments de ${st}` : s.read === 'file_list' ? `fichiers de ${st}` : `${valueText(s.name, c)} de ${st} · ${FORMAT_LABEL[s.as]}`;
@@ -810,8 +869,13 @@ export function stepSubtitle(s: Step, plan: Plan, catalog: Catalog | null): stri
     }
     case 'agent': {
       const a = catalog?.agents?.find((x) => x.id === s.agent);
-      const docs = s.documents.length ? ` · ${s.documents.length > 1 ? `${s.documents.length} documents` : `document ${valueText(s.documents[0].path, c)}`}` : '';
-      return `${a?.name ?? s.agent}${docs}${a?.output ? ` → ${Object.keys(a.output).join(', ')}` : ''}`;
+      const d0 = s.documents[0];
+      const docs = s.documents.length
+        ? ` · ${s.documents.length > 1 ? `${s.documents.length} documents` : d0.list ? `fichiers de ${valueText(d0.list, c)}` : `document ${d0.path ? valueText(d0.path, c) : '?'}`}`
+        : '';
+      const kind = agentResultKind(s, a);
+      const result = kind === 'files' ? ' → fichiers' : kind === 'text' ? ' → texte' : a?.output ? ` → ${Object.keys(a.output).join(', ')}` : '';
+      return `${a?.name ?? s.agent}${docs}${result}`;
     }
     case 'transform':
       return `${valueText(s.items, c)} · ${s.operations.map((o) => OPERATION_LABEL[o.op].toLowerCase()).join(', ')}`;

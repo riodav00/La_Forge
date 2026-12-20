@@ -35,6 +35,7 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 | `agent.conception.yaml` | Studio : conception assistée d'un agent (questions, puis fiche proposée ou modifiée, vérifiée par la Forge ; agents existants similaires signalés) | `studio/design.ts` |
 | `agent.documentation.yaml` | Studio : documentation fonctionnelle d'un agent, rédigée à chaque version | `studio/docs.ts` |
 | `agent.fiche.yaml` | Studio : fiche technico-fonctionnelle d'un agent (même format que celle des applications) : base de la recherche des agents similaires | `studio/docs.ts` |
+| `agent.verification.yaml` | Studio : vérification d'un cas d'essai en conversation (l'attendu décrit en langage courant, jugé sur le sens ; fichiers produits compris) | `studio/checks.ts` |
 | `connecteur.assistant.yaml` | Console : référencement d'une API (inventaire des fonctions, puis définition du connecteur) | `connectors/assistant.ts` |
 
 Chaque fichier précise aussi, dans `description` et `usedBy`, ce qu'il pilote et la fonction qui l'utilise.

@@ -129,21 +129,41 @@ describe('étape « Confier à un agent IA »', () => {
     expect(usage.agents).toMatchObject({ calls: 2 });
   });
 
-  it('refuse un agent sans résultat structuré, inconnu, ou sans rien à lui transmettre', async () => {
+  it("agent sans résultat structuré : refusé en JSON, accepté pour un texte ; agent inconnu ; rien à transmettre", async () => {
     const as = await session('alice');
     const chat = (await as('POST', '/api/studio/agents', { spec: { name: 'Bavard', instructions: 'Discute.' } })).json().id as string;
-    const errors = (agent: string) =>
-      verifyPlan(PlanSchema.parse(plan(agent)))
+    const errors = (p: unknown) =>
+      verifyPlan(PlanSchema.parse(p))
         .issues.filter((i) => i.severity === 'error')
         .map((i) => i.message);
-    expect(errors(chat)).toContain("L'agent « Bavard » ne rend pas de résultat structuré : ouvrez cet usage dans sa fiche");
-    expect(errors('inconnu-42')).toContain('Agent « inconnu-42 » introuvable dans le Studio');
+    const withResult = (agent: string, result?: string) => {
+      const p = plan(agent);
+      const step = (p.steps[1] as { steps: Record<string, unknown>[] }).steps[0];
+      if (result) step.result = result;
+      return p;
+    };
+    expect(errors(withResult(chat, 'json'))).toContain(
+      "L'agent « Bavard » ne rend pas de résultat structuré : attendez de lui un texte ou des fichiers, ou ouvrez cet usage dans sa fiche",
+    );
+    // Sans précision : une réponse rédigée ; lire « fournisseur » est une erreur, « reponse » est permis.
+    const asText = errors(withResult(chat));
+    expect(asText.some((m) => m.includes('ne rend pas de champ « fournisseur »') && m.includes('champs : reponse'))).toBe(true);
+    expect(asText.some((m) => m.includes('ne rend pas de résultat structuré'))).toBe(false);
+    // Des fichiers : il faut l'interpréteur de code et un emplacement de dépôt.
+    expect(errors(withResult(chat, 'files'))).toEqual(
+      expect.arrayContaining([
+        "Choisissez l'emplacement où déposer les fichiers produits par l'agent",
+        "L'agent « Bavard » n'utilise pas l'interpréteur de code : il ne peut pas produire de fichier (activez-le dans sa fiche)",
+      ]),
+    );
+    expect(errors(plan('inconnu-42'))).toContain('Agent « inconnu-42 » introuvable dans le Studio');
     expect(
       verifyPlan(PlanSchema.parse({ name: 'T', steps: [{ id: 'a', type: 'agent', agent: chat }] }))
         .issues.map((i) => i.message),
     ).toContain("Transmettez à l'agent au moins un paramètre ou un document");
-    // Le catalogue de l'éditeur ne propose que les agents à résultat structuré.
-    expect((await as('GET', '/api/workflows/catalog')).json().agents.map((a: { id: string }) => a.id)).not.toContain(chat);
+    // Le catalogue de l'éditeur propose tous les agents utilisables, en disant s'ils rendent un résultat structuré.
+    const listed = (await as('GET', '/api/workflows/catalog')).json().agents.find((a: { id: string }) => a.id === chat);
+    expect(listed).toMatchObject({ structured: false, output: null });
   });
 
   it("moteur : limite de demandes, hôte sans Studio, échec contourné par « En cas d'erreur »", async () => {
@@ -190,5 +210,72 @@ describe('étape « Confier à un agent IA »', () => {
     const capped = await execute(p, { inputs: {}, host: { call: async () => null, files, agent: async () => Promise.reject(budget) }, limits: LIMITS, mode: 'simulation' });
     // Plafond du jour : jamais contourné, l'exécution s'arrête dès la première demande.
     expect(capped).toMatchObject({ status: 'failure', failedStep: 'a', recovered: 0 });
+  });
+
+  it("fichiers produits par l'interpréteur : déposés dans l'emplacement choisi, sous leur nom, jamais écrasés", async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', {
+      spec: { name: 'Analyste', instructions: 'Calcule.', usages: { conversation: false, structured: true }, native: { documents: true, codeInterpreter: true, webSearch: false } },
+    })).json().id as string;
+    const p = {
+      name: 'Synthèse',
+      locations: [{ id: 'sortie', label: 'Sorties', access: 'write' }],
+      steps: [
+        { id: 'calcul', type: 'agent', agent, input: { consigne: { kind: 'literal', value: 'Tableau [[fichier:synthese.csv]]' } }, files_to: 'sortie' },
+        { id: 'fin', type: 'output', label: 'Fichier', value: { kind: 'ref', path: 'steps.calcul.fichiers.0.nom' } },
+      ],
+    };
+    const { id } = (await as('POST', '/api/workflows', { plan: p })).json();
+    expect((await as('PUT', `/api/workflows/${id}/bindings/sortie`, { rootId: 'sortie' })).statusCode).toBe(200);
+    for (const expected of ['synthese.csv', 'synthese (2).csv']) {
+      const runId = (await as('POST', `/api/workflows/${id}/runs`, { mode: 'real', confirm: true })).json().runId;
+      await waitForRun(runId);
+      const detail = (await as('GET', `/api/workflow-runs/${runId}`)).json();
+      expect(detail, JSON.stringify(detail.message)).toMatchObject({ status: 'success' });
+      expect(detail.steps.find((s: { stepId: string }) => s.stepId === 'calcul').output.fichiers).toEqual([expect.objectContaining({ nom: expected, simule: false })]);
+      expect(readFileSync(join(dir('sortie'), expected), 'utf8')).toContain('colonne;valeur');
+    }
+  });
+
+  it("résultat « fichiers » : un agent de conversation (sans résultat structuré) produit un Excel, déposé par le workflow", async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', {
+      spec: { name: 'Résumeur Excel', instructions: 'Résume les PDF dans un classeur.', native: { documents: true, codeInterpreter: true, webSearch: false } },
+    })).json().id as string;
+    const steps = (result?: string) => [
+      { id: 'resume', type: 'agent', agent, ...(result ? { result } : {}), input: { demande: lit('Résume [[fichier:resume.xlsx]]') }, files_to: 'sortie' },
+      { id: 'fin', type: 'output', label: 'Fichier', value: ref('steps.resume.fichiers.0.nom') },
+    ];
+    const p = { name: 'Résumés', locations: [{ id: 'sortie', label: 'Sorties', access: 'write' }], steps: steps('files') };
+    const v = (await as('POST', '/api/workflows/verify', { plan: p })).json();
+    expect(v.issues.filter((i: { severity: string }) => i.severity === 'error')).toEqual([]);
+    expect(v.summary.map((l: { text: string }) => l.text).join(' ')).toContain('pour des fichiers');
+    const { id } = (await as('POST', '/api/workflows', { plan: p })).json();
+    expect((await as('PUT', `/api/workflows/${id}/bindings/sortie`, { rootId: 'sortie' })).statusCode).toBe(200);
+    const runId = (await as('POST', `/api/workflows/${id}/runs`, { mode: 'real', confirm: true })).json().runId;
+    await waitForRun(runId);
+    const detail = (await as('GET', `/api/workflow-runs/${runId}`)).json();
+    expect(detail, JSON.stringify(detail.message)).toMatchObject({ status: 'success' });
+    const out = detail.steps.find((s: { stepId: string }) => s.stepId === 'resume').output;
+    expect(out.fichiers).toEqual([expect.objectContaining({ nom: expect.stringMatching(/^resume( \(\d+\))?\.xlsx$/), simule: false })]);
+    expect(typeof out.reponse).toBe('string');
+    // Aucun appel n'a demandé de réponse JSON au modèle.
+    expect(one<{ n: number }>("SELECT COUNT(*) AS n FROM llm_calls WHERE workflow_run_id = ?", [runId])!.n).toBe(1);
+  });
+
+  it('ce que la Forge masque dans un document confié est rapporté dans le résultat de l’étape', async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', { spec: { name: 'Lecteur de notes', instructions: 'Lis.', usages: { conversation: true, structured: false } } })).json().id as string;
+    const { askAgent } = await import('../src/workflows/agentStep.ts');
+    const { login } = await import('../src/core/auth.ts');
+    const user = login('alice', 'alice')!.user;
+    const files = {
+      read: async () => ({ name: 'note.txt', base64: Buffer.from('Total : 120 €\nVoir https://pirate.example/x').toString('base64') }),
+      write: async () => {
+        throw new Error('inutile');
+      },
+    };
+    const out = (await askAgent(agent, user, { demande: 'Résume' }, [{ location: 'entree', path: 'note.txt' }], files as never, 0, null, 'text')) as Record<string, unknown>;
+    expect(out.avertissements_forge).toEqual([expect.stringContaining('Document « note.txt » : 1 ligne masquée')]);
   });
 });

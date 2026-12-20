@@ -11,7 +11,9 @@
  * l'emplacement que l'outil réserve : l'outil ne voit ni ne reçoit la conversation, seulement les résultats que
  * l'utilisateur choisit de lui envoyer.
  * Version 7 : documents confiés à un agent (forge.agent(id).run(paramètres, { files })) : PDF, images, Office, texte,
- * transmis tels quels par la Forge au modèle (5 fichiers, 10 Mo chacun au plus). */
+ * transmis tels quels par la Forge au modèle (5 fichiers, 10 Mo chacun au plus).
+ * Version 8 : fichiers produits par un agent (interpréteur de code), contrôlés par la Forge et remis à l'outil en File :
+ * run() rend { text, data, files, notices } (notices : avis de la Forge, données masquées avant l'agent) ; « Envoyer à l'application » d'une conversation transmet aussi ses fichiers. */
 (function () {
   'use strict';
   var caps = { slots: [], settings: false, connectors: [], dialogs: false };
@@ -60,7 +62,7 @@
       var c = chats.get(m.handle);
       if (typeof c.onResult === 'function') {
         try {
-          c.onResult(copy(m.value));
+          c.onResult(result(m.value));
         } catch (err) {
           setTimeout(function () {
             throw err;
@@ -96,7 +98,7 @@
     if (!readyPromise) {
       var standalone = { hosted: false, folders: 'browser', settings: 'memory', dialogs: 'browser' };
       readyPromise = hosted
-        ? send('hello', { sdk: 7 }, 4000).then(
+        ? send('hello', { sdk: 8 }, 4000).then(
             function (v) {
               return {
                 hosted: true,
@@ -182,6 +184,14 @@
 
   function copy(value) {
     return value === null || value === undefined ? null : JSON.parse(JSON.stringify(value));
+  }
+
+  /** Résultat envoyé par l'utilisateur depuis une conversation : texte, données copiées, fichiers (File) tels quels. */
+  function result(value) {
+    var v = value || {};
+    var out = { text: typeof v.text === 'string' ? v.text : '', data: copy(v.data) };
+    if (Array.isArray(v.files)) out.files = v.files.filter(function (f) { return f instanceof Blob; });
+    return out;
   }
 
   var settings = Object.freeze({

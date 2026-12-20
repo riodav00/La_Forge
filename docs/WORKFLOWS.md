@@ -147,6 +147,32 @@ Les résultats des étapes d'une boucle (`steps.<id>`) valent pour un passage : 
 
 La ligne part de l'élément parcouru (`item`), puis reçoit les colonnes calculées. Ces colonnes voient l'élément et les résultats des étapes du passage. `steps.lignes.rows` se dépose ensuite tel quel dans un classeur Excel (`write_file`, `as: "excel"`), ou se traite avec `transform`. Le nombre de lignes est borné par `limits.maxRows`. L'assistant IA doit procéder ainsi, et jamais assembler un fichier en concaténant du texte.
 
+### Rassembler des lignes : « Ajouter à une liste » et « Ajouter à un fichier »
+
+Pour fusionner des données de toute nature au fil d'une boucle (lignes de plusieurs CSV ou Excel, résumés d'un agent,
+lignes d'alerte), deux cartes ajoutent des lignes, une ligne (`"add": "row"`, ses `columns`) ou toutes les lignes d'une
+liste (`"add": "rows"`, `value`, complétées des `columns` facultatives, ex. « Source » = le nom du fichier) :
+
+- **`append`** (« Ajouter à une liste », groupe Données) : la liste est gardée en mémoire dans `vars.<list>`, créée au
+  premier ajout ; plusieurs cartes peuvent y ajouter. Après la boucle, `write_file` la dépose en une fois. Les colonnes
+  peuvent varier d'une ligne à l'autre. Bornée par `maxRows` et par `limits.maxListKb` (50 Mo par défaut) : au-delà,
+  l'exécution s'arrête. Résultat : `{ ajoutees, total }`.
+- **`append_file`** (« Ajouter à un fichier », groupe Fichiers) : pour les gros volumes, les lignes sont écrites au fur
+  et à mesure dans un fichier temporaire de la Forge (`data/workflow-appends`), puis le fichier est déposé sous son nom
+  à la fin d'une exécution réussie, avec les règles habituelles (jamais d'écrasement, simulé en simulation). En cas
+  d'échec, rien n'est déposé. En CSV, les colonnes sont fixées par les premières lignes (une colonne nouvelle est une
+  erreur) ; en Excel (`.xlsx`), le classeur est construit à la fin et les colonnes peuvent varier. Toutes les cartes qui
+  visent le même fichier y écrivent. Résultat, à la fin : `{ total, fichier }`.
+
+```json
+{ "id": "boucle", "type": "for_each", "items": { "kind": "ref", "path": "steps.liste" }, "as": "fichier", "steps": [
+  { "id": "lecture", "type": "read_file", "location": "entree", "path": { "kind": "ref", "path": "fichier.path" }, "as": "csv", "header": true },
+  { "id": "ajout", "type": "append", "list": "lignes", "add": "rows", "value": { "kind": "ref", "path": "steps.lecture.content" },
+    "columns": { "Source": { "kind": "ref", "path": "fichier.name" } } } ] },
+{ "id": "depot", "type": "write_file", "location": "sortie", "path": { "kind": "literal", "value": "fusion.xlsx" },
+  "content": { "kind": "ref", "path": "vars.lignes" }, "as": "excel", "if_exists": "rename" }
+```
+
 ## Calculs
 
 La liste est fermée (`workflows/calc.ts`) et publiée par `GET /api/workflows/catalog` (`calculations`). Un calcul ne voit que les valeurs qu'on lui donne. À données égales, le résultat est toujours le même ; seuls `today` et `now` dépendent de l'horloge.
@@ -157,7 +183,7 @@ La liste est fermée (`workflows/calc.ts`) et publiée par `GET /api/workflows/c
 | Texte | `concat`, `upper`, `lower`, `trim`, `replace` (texte simple, jamais d'expression régulière), `substring`, `pad_start`, `split`, `length` |
 | Dates | `today`, `now`, `format_date` (`JJ/MM/AAAA`…), `add_days`, `add_months`, `days_between` |
 | Listes | `count`, `sum`, `average`, `join`, `pick` (une colonne de chaque élément) |
-| Autres | `field` (colonne par son nom), `if_empty` (« Première valeur non vide » : de 2 à 10 valeurs, la première qui n'est pas vide), `text`, `parse_json` (« Lire du JSON » : un texte JSON devient un objet ou une liste, lisible ensuite par ses champs ; jamais exécuté) |
+| Autres | `field` (colonne par son nom), `if_empty` (« Première valeur non vide » : de 2 à 10 valeurs, la première qui n'est pas vide), `text`, `parse_json` (« Lire du JSON » : un texte JSON devient un objet ou une liste, lisible ensuite par ses champs ; jamais exécuté), `chunk` (« Découper en paquets » : une liste en paquets de N éléments, à parcourir avec une boucle) |
 
 **Selon les cas.** Partout où une valeur est attendue, la sorte `cases` choisit selon des conditions, sans carte « Si » ni « Retenir » :
 
@@ -323,23 +349,39 @@ pendant une exécution ; tout le reste reste déterministe.
 - **Connexions héritées** : un service lu par l'agent qui demande la connexion personnelle de l'utilisateur (Gmail…)
   est une connexion du workflow : listée dans « Connexions nécessaires » du panneau de lancement, avec « Se connecter »,
   et exigée avant de lancer (comme celles des étapes « Appeler un service »).
-- **Agent permis** : utilisable par le propriétaire du workflow, non archivé, avec l'usage **résultat structuré**
-  ouvert ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
+- **Résultat attendu** (`result`, réglage « Résultat attendu » de la carte) :
+  - `json` : les champs du **résultat structuré** de la fiche (`steps.<id>.fournisseur`) ; l'agent doit ouvrir cet usage ;
+  - `text` : une réponse rédigée, dans `steps.<id>.reponse` ;
+  - `files` : les fichiers que l'agent **produit** avec l'interpréteur de code (un classeur de résumés, un graphique…),
+    déposés dans `files_to` (obligatoire) et listés dans `steps.<id>.fichiers` ; son message dans `reponse`. Aucun
+    fichier produit : l'étape échoue (kind `file`). Exige l'interpréteur de code dans la fiche de l'agent.
+  Absent : `json` si l'agent rend un résultat structuré, sinon `text`. Seul `json` demande une réponse JSON au modèle :
+  un agent de conversation qui fabrique un Excel n'a pas besoin de forme de résultat.
+- **Agent permis** : utilisable par le propriétaire du workflow, non archivé ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
   avec les droits du propriétaire. Seuls les agents du plan vérifié peuvent être sollicités.
 - **Ce qui est transmis** : des paramètres (valeurs du workflow, 16 Ko au plus) et jusqu'à 5 documents lus dans les
   emplacements du workflow (droits de lecture, formats des agents : PDF, images, Word, Excel, CSV, texte…, 10 Mo au
   plus). Les fichiers sont lus par le serveur, jamais par l'exécuteur isolé, et ne sont pas conservés.
+- **Plusieurs fichiers en une demande** : `{ "location": "entree", "list": <ref d'une liste> }` à la place de `path`
+  confie tous les fichiers d'une liste (chemins, ou fichiers listés `{ path }`) : comparer, synthétiser. Plafond
+  `limits.maxAgentDocuments` (20 par défaut, 50 Mo en tout) : au-delà, l'étape échoue ; le calcul `chunk` (« Découper en
+  paquets ») et une boucle confient la liste paquet par paquet.
 - **Aucune écriture par l'agent** : ses outils d'écriture lui sont retirés pour une demande confiée par un workflow
-  (personne n'est là pour confirmer). C'est le workflow qui écrit ensuite (`write_file`, `write_store`).
+  (personne n'est là pour confirmer). C'est le workflow qui écrit ensuite (`write_file`, `append`, `append_file`, `write_store`).
 - **Simulation** : l'agent répond vraiment (une lecture, avec un coût) ; seules les écritures du workflow sont simulées.
+- **Fichiers produits** (agent avec l'interpréteur de code) : `files_to: "<emplacement>"` les dépose dans cet emplacement
+  (droit d'écriture exigé, jamais d'écrasement : « nom (2).csv »), simulés en simulation. Le résultat de l'étape porte
+  alors `fichiers` (`nom`, `chemin`, `taille`, `simule`). Sans `files_to`, ils ne sont pas gardés. Un `files_to` sur un
+  agent sans interpréteur est signalé (une erreur pour `result: "files"`).
 - **Limites** : `maxAgentCalls` (100 demandes par exécution par défaut, *Administration › Workflows*), `plan.limits.agent_calls`,
   et le plafond du jour des agents (réglages du Studio) : atteint, l'exécution s'arrête (kind `daily_quota`, jamais
   contourné). Les autres refus (agent sans résultat structuré, document illisible…) se contournent avec « En cas d'erreur ».
 - **Coût** : chaque appel au modèle est noté dans `llm_calls` (`purpose = 'agent'`, `workflow_run_id`) ; le résultat
   d'une exécution affiche le coût des agents, et le **Bilan IA** du workflow le déduit de l'économie nette.
 
-Dans l'éditeur : carte « Confier à un agent IA » (groupe « IA »), qui propose les agents à résultat structuré, leurs
-champs dans les références, et, dans une boucle sur des fichiers, confie le fichier en cours. L'assistant IA reçoit la
+Dans l'éditeur : carte « Confier à un agent IA » (groupe « IA »), qui propose tous les agents utilisables, le choix du
+résultat attendu (champs structurés, texte rédigé, fichiers produits ; un choix que l'agent ne permet pas est grisé, avec
+la raison), les champs correspondants dans les références, et, dans une boucle sur des fichiers, confie le fichier en cours. L'assistant IA reçoit la
 liste des agents utilisables avec la forme de leur résultat.
 
 ## Vérification
@@ -349,7 +391,8 @@ liste des agents utilisables avec la forme de leur résultat.
 - **la forme du plan :** schéma strict, identifiants uniques, nombre d'étapes et imbrication bornés ;
 - **les étapes `connector` :**
   - l'opération existe et son connecteur est disponible ;
-  - le connecteur est ouvert aux workflows : s'il limite ses usages (`skills`), la liste doit contenir `workflows` ;
+  - le connecteur est ouvert aux workflows (`usableBy`, ou à défaut `skills`, doit contenir `workflows`) ;
+  - une opération qui **modifie** le service (`effect: write`) est listée parmi les effets d'écriture (`operation:<ref>`) et dans le résumé (« Modifier dans … ») : elle n'est **pas faite en simulation** (résultat `{ simule: true }`), n'est faite qu'au lancement réel confirmé, et n'est jamais rejouée ;
   - les paramètres sont décrits au catalogue, les paramètres obligatoires sont renseignés, et chaque valeur fixe est conforme (type, motif, bornes) ;
 - **les calculs :** chacun est connu, avec le bon nombre de valeurs, sur 8 niveaux d'imbrication au plus ;
 - **les formats :** un fichier déposé sous un nom fixe a une extension conforme à son format, et un format qui lit un type précis (Excel, PDF) ne lit que lui. Une option sans effet pour le format choisi est signalée ;

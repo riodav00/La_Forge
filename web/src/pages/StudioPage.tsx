@@ -47,7 +47,7 @@ export interface AgentSummary {
   statusReason?: string | null;
 }
 
-type AgentTool = { kind: 'connector'; operation: string } | { kind: 'store'; tool: string; store: string; access: 'read' | 'read_write' };
+type AgentTool = { kind: 'connector'; operation: string } | { kind: 'mcp'; tool: string } | { kind: 'store'; tool: string; store: string; access: 'read' | 'read_write' };
 
 export interface AgentSpec {
   name: string;
@@ -90,6 +90,8 @@ interface AgentDetail extends AgentSummary {
 interface Catalog {
   operations: { ref: string; label: string; connector: string; provider: string; available: boolean; reason: string | null; effect: string }[];
   stores: { tool: string; toolName: string; store: string; label: string; type: 'data' | 'files'; scope: string; personal: boolean; canWrite: boolean }[];
+  /** Outils des serveurs MCP revus et ouverts par l'administration. */
+  mcp?: { ref: string; label: string; server: string; description: string; available: boolean; reason: string | null; effect: 'read' | 'write'; userAuthorization: boolean }[];
   native: { documents: boolean; codeInterpreter: boolean; webSearch: boolean };
   limits: { maxToolCallsPerTurn: number; maxTurnsPerConversation: number; maxOutputTokens: number; perUserPerDayUsd: number };
   trustedModels: string[];
@@ -439,7 +441,7 @@ function AgentEditor({ id }: { id: string }) {
                   </ul>
                 )}
                 <fieldset className="studio-champs">
-                  {section === 'general' && <GeneralTab spec={spec} set={set} />}
+                  {section === 'general' && <GeneralTab spec={spec} set={set} catalog={catalog} />}
                   {section === 'consignes' && <InstructionsTab spec={spec} set={set} />}
                   {section === 'outils' && <ToolsTab spec={spec} set={set} catalog={catalog} functions={agent.functions} />}
                   {section === 'garde-fous' && <GuardsTab spec={spec} set={set} catalog={catalog} />}
@@ -556,7 +558,7 @@ function AgentDraftPage({ draftId }: { draftId: string }) {
   );
 }
 
-function GeneralTab({ spec, set }: TabProps) {
+function GeneralTab({ spec, set, catalog }: TabProps & { catalog: Catalog | null }) {
   return (
     <div className="carte">
       <label className="champ">
@@ -568,7 +570,7 @@ function GeneralTab({ spec, set }: TabProps) {
         <textarea rows={2} maxLength={400} value={spec.description} onChange={(e) => set({ description: e.target.value })} />
       </label>
       <div className="champ">
-        Usages <span className="aide">(au moins un ; les deux se cumulent : c'est l'appel qui choisit le format)</span>
+        Usages <span className="aide">(conversation ou résultat structuré, au moins un ; ils se cumulent : c'est l'appel qui choisit le format)</span>
         <label className="interrupteur">
           <input
             type="checkbox"
@@ -586,6 +588,19 @@ function GeneralTab({ spec, set }: TabProps) {
             onChange={(e) => set({ usages: { ...spec.usages, structured: e.target.checked }, output: e.target.checked ? (spec.output ?? { resume: 'string' }) : spec.output })}
           />{' '}
           Résultat structuré <span className="aide">— une application lui confie une demande (paramètres, documents) et reçoit des champs précis</span>
+        </label>
+        <label className="interrupteur">
+          <input
+            type="checkbox"
+            checked={spec.native.codeInterpreter && catalog?.native.codeInterpreter !== false}
+            disabled={catalog?.native.codeInterpreter === false}
+            onChange={(e) => set({ native: { ...spec.native, codeInterpreter: e.target.checked } })}
+          />{' '}
+          Fichiers produits{' '}
+          <span className="aide">
+            — l’agent fabrique des fichiers (Excel, CSV, graphique…) avec l’interpréteur de code : remis en conversation, déposés par un workflow
+            {catalog?.native.codeInterpreter === false && ' (fermé par l’administration)'}
+          </span>
         </label>
       </div>
       {spec.usages.conversation && (
@@ -650,6 +665,9 @@ function ToolsTab({ spec, set, catalog, functions }: TabProps & { catalog: Catal
   if (!catalog) return <Spinner text="Chargement du catalogue…" />;
   const hasOp = (ref: string) => spec.tools.some((t) => t.kind === 'connector' && t.operation === ref);
   const storeTool = (tool: string, store: string) => spec.tools.find((t): t is Extract<AgentTool, { kind: 'store' }> => t.kind === 'store' && t.tool === tool && t.store === store);
+  const hasMcp = (ref: string) => spec.tools.some((t) => t.kind === 'mcp' && t.tool === ref);
+  const toggleMcp = (ref: string, on: boolean) => set({ tools: on ? [...spec.tools, { kind: 'mcp', tool: ref }] : spec.tools.filter((t) => !(t.kind === 'mcp' && t.tool === ref)) });
+  const mcp = catalog.mcp ?? [];
   const toggleOp = (ref: string, on: boolean) =>
     set({ tools: on ? [...spec.tools, { kind: 'connector', operation: ref }] : spec.tools.filter((t) => !(t.kind === 'connector' && t.operation === ref)) });
   const setStore = (tool: string, store: string, access: '' | 'read' | 'read_write') => {
@@ -704,6 +722,42 @@ function ToolsTab({ spec, set, catalog, functions }: TabProps & { catalog: Catal
           ))}
         </div>
       </div>
+      {(mcp.length > 0 || spec.tools.some((t) => t.kind === 'mcp')) && (
+        <div className="carte">
+          <h3 style={{ marginTop: 0 }}>Outils de services d’entreprise (serveurs MCP)</h3>
+          <p className="aide">
+            Revus un par un par l’administration et appelés par la Forge, jamais par le fournisseur du modèle. Leurs réponses sont traitées comme des
+            données ; une modification est toujours confirmée par l’utilisateur.
+          </p>
+          <div className="liste-interrupteurs">
+            {mcp.map((o) => (
+              <label key={o.ref} className="interrupteur">
+                <input type="checkbox" checked={hasMcp(o.ref)} disabled={!o.available && !hasMcp(o.ref)} onChange={(e) => toggleMcp(o.ref, e.target.checked)} />
+                <span>
+                  {o.label}{' '}
+                  <span className="aide">
+                    — {o.server}
+                    {o.userAuthorization && ' · avec le compte de l’utilisateur'}
+                    {o.effect !== 'read' && ' · modifie des données'}
+                    {!o.available && ` · indisponible : ${o.reason}`}
+                  </span>
+                  {o.description && <span className="aide" style={{ display: 'block' }}>{o.description}</span>}
+                </span>
+              </label>
+            ))}
+            {spec.tools
+              .filter((t): t is Extract<AgentTool, { kind: 'mcp' }> => t.kind === 'mcp' && !mcp.some((o) => o.ref === t.tool))
+              .map((t) => (
+                <label key={t.tool} className="interrupteur">
+                  <input type="checkbox" checked onChange={() => toggleMcp(t.tool, false)} />
+                  <span>
+                    {t.tool} <span className="aide">— fermé par l’administration ou modifié depuis sa revue</span>
+                  </span>
+                </label>
+              ))}
+          </div>
+        </div>
+      )}
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Espaces de stockage de vos applications</h3>
         {catalog.stores.length === 0 && <p className="aide">Aucun espace de stockage accessible.</p>}

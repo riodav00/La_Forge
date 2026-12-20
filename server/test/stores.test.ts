@@ -219,7 +219,8 @@ describe('espaces de stockage', () => {
   it('SDK 5 : putMany et replaceAll ; les outils publiés avec le SDK 4 restent acceptés', () => {
     const sdk = (f: string) => readFileSync(resolve(import.meta.dirname, '..', 'src', 'sdk', f), 'utf8').replace(/\r\n?/g, '\n');
     expect(acceptedSdkVersion(sha256(sdk('forge-sdk-4.js')))).toBe(4);
-    expect(acceptedSdkVersion(sha256(sdk('forge-sdk.js')))).toBe(7);
+    expect(acceptedSdkVersion(sha256(sdk('forge-sdk.js')))).toBe(8);
+    expect(acceptedSdkVersion(sha256(sdk('forge-sdk-7.js')))).toBe(7);
     expect(sdk('forge-sdk.js')).toMatch(/putMany: function[\s\S]*replaceAll: function/);
     expect(sdk('forge-sdk-4.js')).not.toMatch(/putMany/);
   });

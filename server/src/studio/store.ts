@@ -10,6 +10,7 @@ import { seal, unseal } from '../core/crypto.ts';
 import { all, getDb, json, one, run, tx } from '../core/db.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { AgentSpecSchema, type AgentSpec } from './spec.ts';
+import { removeOutputs } from './outputs.ts';
 
 const PURPOSE = 'studio-conversation';
 let migrated: unknown = null;
@@ -201,6 +202,7 @@ export function setVisibility(a: AgentRow, visibility: AgentRow['visibility'], u
 }
 
 export function deleteAgent(a: AgentRow): void {
+  for (const c of all<{ id: string }>('SELECT id FROM agent_conversations WHERE agent_id = ?', [a.id])) removeOutputs(c.id);
   run('DELETE FROM agents WHERE id = ?', [a.id]);
 }
 
@@ -271,6 +273,7 @@ export function listConversations(user: User, agentId: string, channel?: Channel
 }
 
 export function deleteConversation(c: ConversationRow): void {
+  removeOutputs(c.id);
   run('DELETE FROM agent_conversations WHERE id = ?', [c.id]);
 }
 
@@ -283,7 +286,9 @@ export type StoredMessage =
   | { role: 'tool'; callId: string; name: string; label: string; args: unknown; ok: boolean; result: string; write?: boolean; confirmed?: boolean }
   | { role: 'event'; kind: 'guard' | 'error' | 'budget' | 'confirm' | 'refused' | 'info'; text: string }
   /** Service qui demande la connexion personnelle de l'utilisateur : l'interface propose « Se connecter ». */
-  | { role: 'event'; kind: 'connect'; text: string; connector: string; name: string };
+  | { role: 'event'; kind: 'connect'; text: string; connector: string; name: string }
+  /** Fichier produit par l'interpréteur, rapatrié et contrôlé par la Forge (ou refusé : rejected). */
+  | { role: 'file'; fileId: string | null; name: string; mime: string; size: number; rejected?: string };
 
 export function addMessage(conversationId: string, m: StoredMessage): number {
   const r = run('INSERT INTO agent_messages (conversation_id, role, content) VALUES (?, ?, ?)', [conversationId, m.role, seal(PURPOSE, JSON.stringify(m))]);

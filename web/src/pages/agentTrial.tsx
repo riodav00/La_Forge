@@ -15,7 +15,7 @@ export function StructuredTrial({ agentId, output, documents }: { agentId: strin
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ value: unknown; ms: number } | null>(null);
+  const [result, setResult] = useState<{ value: unknown; ms: number; notices: string[] } | null>(null);
   const add = (list: FileList | null) => setFiles((prev) => [...prev, ...Array.from(list ?? [])].slice(0, 5));
   const drop = useFileDrop(documents && !busy ? add : undefined);
 
@@ -31,14 +31,14 @@ export function StructuredTrial({ agentId, output, documents }: { agentId: strin
     setError(null);
     const t0 = Date.now();
     try {
-      let r: { result: unknown };
+      let r: { result: unknown; notices?: string[] };
       if (files.length) {
         const form = new FormData();
         form.append('input', JSON.stringify(parsed));
         for (const f of files) form.append('file', f, f.name);
-        r = await api<{ result: unknown }>(`/api/studio/agents/${agentId}/run`, { form });
-      } else r = await api<{ result: unknown }>(`/api/studio/agents/${agentId}/run`, { body: { input: parsed } });
-      setResult({ value: r.result, ms: Date.now() - t0 });
+        r = await api<{ result: unknown; notices?: string[] }>(`/api/studio/agents/${agentId}/run`, { form });
+      } else r = await api<{ result: unknown; notices?: string[] }>(`/api/studio/agents/${agentId}/run`, { body: { input: parsed } });
+      setResult({ value: r.result, ms: Date.now() - t0, notices: r.notices ?? [] });
     } catch (e) {
       setError((e as Error).message);
       setResult(null);
@@ -107,6 +107,11 @@ export function StructuredTrial({ agentId, output, documents }: { agentId: strin
             <strong>Résultat reçu par l’application</strong>
             <span className="aide">{(result.ms / 1000).toFixed(1)} s</span>
           </div>
+          {result.notices.map((n, i) => (
+            <div key={i} className="agent-evenement guard">
+              {n}
+            </div>
+          ))}
           {value && fields.length > 0 && (
             <table className="tableau-resultat">
               <tbody>

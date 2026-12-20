@@ -34,9 +34,11 @@ import {
   disconnect,
   disconnectAll,
   forgetApplicationTokens,
+  oauthTarget,
   startAuthorization,
   testApplicationToken,
 } from '../connectors/oauth.ts';
+import { MCP_CONNECTOR, mcpOAuthConnectors, mcpServer } from '../mcp/store.ts';
 import { ConnectorError } from '../connectors/errors.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { requireAdmin, requireUser } from './common.ts';
@@ -122,8 +124,9 @@ export function oauthRoutes(app: FastifyInstance) {
   app.get('/api/connectors/connections', async (req) => {
     const user = requireUser(req);
     const q = z.object({ ids: z.string().max(1000).default('') }).parse(req.query);
-    const ids = q.ids.split(',').filter((x) => ID.test(x));
-    const all = currentConnectors().content.connectors.filter((c) => needsUserAuthorization(c.auth));
+    const ids = q.ids.split(',').filter((x) => ID.test(x) || MCP_CONNECTOR.test(x));
+    // Serveurs MCP à connexion personnelle compris (« mcp:<id> ») : même parcours, mêmes Préférences.
+    const all = [...currentConnectors().content.connectors.filter((c) => needsUserAuthorization(c.auth)), ...mcpOAuthConnectors()];
     return connectionStatuses(user.id, ids.length ? all.filter((c) => ids.includes(c.id)) : all);
   });
 
@@ -132,11 +135,15 @@ export function oauthRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const id = (req.params as { connector: string }).connector;
     const test = (req.query as { test?: string }).test === '1' && user.role === 'admin';
+    const mcp = MCP_CONNECTOR.exec(id);
     const rec = ID.test(id) ? connectorRecord(id) : null;
-    if (!rec || (rec.archived && !test)) throw new UserError('Connecteur introuvable', 404);
+    const target = mcp ? oauthTarget(id) : rec && (!rec.archived || test) ? rec.connector : null;
+    if (!target) throw new UserError('Connecteur introuvable', 404);
+    // Serveur MCP coupé : l'administrateur peut s'y connecter pour relever ses outils avant de l'ouvrir.
+    const testMcp = Boolean(mcp && user.role === 'admin' && mcpServer(mcp[1])?.status !== 'active');
     let started: { url: string; nonce: string };
     try {
-      started = startAuthorization(rec.connector, user.id, { test });
+      started = startAuthorization(target, user.id, { test: test || testMcp });
     } catch (e) {
       return callbackPage(reply, { ok: false, connector: id, message: (e as Error).message });
     }
@@ -166,9 +173,9 @@ export function oauthRoutes(app: FastifyInstance) {
   app.post('/api/connectors/:id/oauth/disconnect', async (req) => {
     const user = requireUser(req);
     const id = (req.params as { id: string }).id;
-    const rec = ID.test(id) ? connectorRecord(id) : null;
-    if (!rec) throw new UserError('Connecteur introuvable', 404);
-    const r = await disconnect(rec.connector, user.id).catch(toUserError);
+    const target = ID.test(id) || MCP_CONNECTOR.test(id) ? oauthTarget(id) : null;
+    if (!target) throw new UserError('Connecteur introuvable', 404);
+    const r = await disconnect(target, user.id).catch(toUserError);
     audit(user.id, 'connector.oauth.disconnect', 'connector', id, { revoked: r.revoked });
     return r;
   });

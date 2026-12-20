@@ -11,6 +11,8 @@ import { getRecord, listRecords, listFiles, putRecord, readFile, removeRecord, s
 import { extractText, kindOf } from '../pipeline/documents.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import type { AgentTool } from './spec.ts';
+import { mcpToolInfo } from '../mcp/store.ts';
+import { callMcpTool } from '../mcp/gateway.ts';
 import type { FunctionTool } from './provider.ts';
 
 export interface ForgeFunction extends FunctionTool {
@@ -23,12 +25,16 @@ export interface ForgeFunction extends FunctionTool {
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<unknown>;
   /** Service appelé (connecteur), pour proposer « Se connecter » quand il demande la connexion de l'utilisateur. */
   connector?: { id: string; name: string };
+  /** Confirmation exigée quoi que dise la fiche (modification d'un service externe). */
+  alwaysConfirm?: boolean;
 }
 
 export interface ToolContext {
   user: User;
   agentId: string;
   conversationId: string;
+  /** L'utilisateur a confirmé cet appel (modification de données). */
+  confirmed?: boolean;
 }
 
 /** Taille maximale d'un résultat d'outil renvoyé au modèle (caractères). */
@@ -72,7 +78,35 @@ function connectorFunction(t: Extract<AgentTool, { kind: 'connector' }>): ForgeF
       connector: { id: c.id, name: c.name },
       summary: (args) => `${op.label} sur « ${c.name} »${info?.userAuthorization ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
       // La passerelle relit le catalogue, valide les entrées, applique quotas et droits ; la déclaration est l'outil de la fiche.
-      execute: async (args, ctx) => (await callOperation(t.operation, args, { userId: ctx.user.id, declared: [t.operation] })).value,
+      // Une modification d'un service externe part seulement après la confirmation de l'utilisateur (relue par la passerelle).
+      execute: async (args, ctx) => (await callOperation(t.operation, args, { userId: ctx.user.id, declared: [t.operation], ...(write && ctx.confirmed ? { write: 'confirmed' as const } : {}) })).value,
+      /** Toujours confirmée, même si la fiche ne demande pas de confirmer les écritures dans les espaces. */
+      alwaysConfirm: write,
+    },
+  ];
+}
+
+/**
+ * Outil d'un serveur MCP : nom, libellé, description et schéma revus et nettoyés par l'administration (jamais ceux que
+ * le serveur annonce au moment de l'appel). La Forge appelle le serveur ; son résultat revient au modèle comme DONNÉES.
+ */
+function mcpFunction(t: Extract<AgentTool, { kind: 'mcp' }>): ForgeFunction[] {
+  const found = mcpToolInfo(t.tool);
+  if (!found || !found.tool.enabled) return [];
+  const { server: s, tool } = found;
+  const write = tool.effect === 'write';
+  return [
+    {
+      name: slug(`mcp_${s.id}__${tool.name}`),
+      label: `${tool.label} (${s.name})`,
+      description: `${tool.label} — serveur « ${s.name} ». ${tool.description}`.trim().slice(0, 1000),
+      parameters: tool.schema,
+      write,
+      connector: s.auth.type === 'oauth' ? { id: `mcp:${s.id}`, name: s.name } : undefined,
+      summary: (args) => `${tool.label} sur « ${s.name} »${s.auth.type === 'oauth' ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
+      execute: (args, ctx) => callMcpTool(t.tool, args, { userId: ctx.user.id, agentId: ctx.agentId, conversationId: ctx.conversationId, confirmed: ctx.confirmed }),
+      // Une modification d'un service externe est toujours confirmée, même si la fiche ne le demande pas.
+      alwaysConfirm: write,
     },
   ];
 }
@@ -177,7 +211,7 @@ export function forgeFunctions(tools: readonly AgentTool[]): ForgeFunction[] {
   const out: ForgeFunction[] = [];
   const names = new Set<string>();
   for (const t of tools)
-    for (const f of t.kind === 'connector' ? connectorFunction(t) : storeFunctions(t)) {
+    for (const f of t.kind === 'connector' ? connectorFunction(t) : t.kind === 'mcp' ? mcpFunction(t) : storeFunctions(t)) {
       if (names.has(f.name)) continue;
       names.add(f.name);
       out.push(f);

@@ -89,5 +89,7 @@ export function agentResultRefs(plan: Pick<Plan, 'steps'>): AgentResultRef[] {
 export function refReadable(ref: AgentResultRef, has: (path: string) => boolean): boolean {
   if (ref.onError === 'fallback') return true;
   if (ref.onError === 'continue' && /^error(\.(kind|message))?$/.test(ref.path)) return true;
+  // Avis de la Forge (données masquées avant l'agent) : toujours lisibles, vides s'il n'y en a pas.
+  if (/^avertissements_forge(\.\d+)?$/.test(ref.path)) return true;
   return has(ref.path);
 }

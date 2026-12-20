@@ -223,6 +223,7 @@ describe('agents du Studio', () => {
   });
   const catalog: AgentCatalog = {
     operations: [],
+    mcp: [],
     stores: [],
     native: { documents: true, codeInterpreter: false, webSearch: false },
     limits: { maxToolCallsPerTurn: 8, maxTurnsPerConversation: 50, maxOutputTokens: 4000, perUserPerDayUsd: 2 },

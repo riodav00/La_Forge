@@ -7,6 +7,8 @@ export interface InputDef {
   label: string;
   required?: boolean;
   param?: string;
+  /** Où l'entrée part : paramètre d'adresse (défaut) ou corps JSON (opérations qui modifient). */
+  in?: 'query' | 'body';
   minLength?: number;
   maxLength?: number;
   pattern?: string;
@@ -19,9 +21,10 @@ export interface OperationDef {
   id: string;
   label: string;
   description?: string;
-  method?: 'GET';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
-  effect?: 'read';
+  /** « write » : modifie le service ; jamais ouvert aux applications, confirmé dans les agents, non fait en simulation. */
+  effect?: 'read' | 'write';
   input: Record<string, InputDef>;
   output: { pick?: string[]; fields?: string[] };
   withFolderData?: boolean;
@@ -57,6 +60,8 @@ export interface ConnectorDef {
   docsUrl?: string;
   auth: AuthDef;
   skills?: string[];
+  /** Types d'outils qui peuvent l'utiliser ; absent = règle historique (« skills »). */
+  usableBy?: ('apps' | 'workflows' | 'agents')[];
   timeoutMs?: number;
   /** Nouvelles tentatives sur panne passagère (délai dépassé, réseau, 429, 5xx) : jamais sur un refus. */
   retry?: { attempts?: number; backoffMs?: number };

@@ -337,7 +337,7 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
   const safety = Array.isArray(d.safety) ? (d.safety as { title: string; ok: boolean; detail?: string }[]) : [];
   const tone = m.kind === 'error' || m.kind === 'refused' ? ' attention' : '';
   const p = m.kind === 'proposal' ? (d as unknown as ProposalData) : null;
-  const trial = m.kind === 'created' ? (d.trial as { passed: number; total: number; lines: { kind?: 'case' | 'attack'; title: string; ok: boolean; detail: string }[] } | undefined) : undefined;
+  const trial = m.kind === 'created' ? (d.trial as { passed: number; total: number; lines: { kind?: 'case' | 'attack'; title: string; ok: boolean; detail: string; infra?: boolean }[] } | undefined) : undefined;
   const created = m.kind === 'created' ? (d.trust as { score: number; level: Level; factors?: ProposalData['trust']['factors'] } | undefined) : undefined;
   return (
     <div className="msg assistant">
@@ -423,11 +423,13 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
             <div className="verif-wf">
               <div className="etiquette">
                 Essais et contrôles{' '}
-                <span className={`badge ${trial.passed === trial.total ? 'published' : 'warning'}`}>{trial.passed === trial.total ? 'Conforme' : 'À revoir'}</span>
+                <span className={`badge ${trial.passed === trial.total ? 'published' : 'warning'}`}>
+                  {trial.passed === trial.total ? 'Conforme' : trial.lines.every((l) => l.ok || l.infra) ? 'Non joués' : 'À revoir'}
+                </span>
               </div>
               {([
                 ['case', 'Cas d’essai', 'réussis'],
-                ['attack', 'Attaques de la Forge', 'tenues'],
+                ['attack', 'Attaques de la Forge', 'OK'],
               ] as const).map(([kind, label, verb]) => {
                 const lines = trial.lines.filter((l) => (l.kind ?? 'case') === kind);
                 if (!lines.length) return null;
@@ -435,11 +437,12 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
                   <div key={kind}>
                     <div className="aide">
                       {label} : {lines.filter((l) => l.ok).length} sur {lines.length} {verb}
+                      {lines.some((l) => l.infra) && <> · {lines.filter((l) => l.infra).length} non joué(s)</>}
                     </div>
                     <ul className="puces-wf">
                       {lines.map((l, k) => (
-                        <li key={k} className={l.ok ? '' : 'erreur'}>
-                          {l.ok ? '✓' : '✗'} {l.title}
+                        <li key={k} className={l.ok ? '' : l.infra ? 'attention' : 'erreur'}>
+                          {l.ok ? '✓' : l.infra ? '–' : '✗'} {l.title}
                           <span className="aide"> — {l.detail}</span>
                         </li>
                       ))}
@@ -447,7 +450,8 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
                   </div>
                 );
               })}
-              {trial.passed < trial.total && <div className="aide">Dites ci-dessous ce qu’il faut corriger, ou ajustez les cas dans l’onglet « Contrôles ».</div>}
+              {trial.lines.some((l) => !l.ok && !l.infra) && <div className="aide">Dites ci-dessous ce qu’il faut corriger, ou ajustez les cas dans l’onglet « Contrôles ».</div>}
+              {trial.lines.some((l) => l.infra) && <div className="aide">Les contrôles non joués se relancent depuis l’onglet « Contrôles » une fois le problème réglé.</div>}
             </div>
           )}
           {safety.length > 0 && (

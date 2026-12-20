@@ -14,10 +14,10 @@ import type { User } from '../core/auth.ts';
 import { all, json, one, run } from '../core/db.ts';
 import { ROOT } from '../core/paths.ts';
 import { CALL_RETRIES_MAX, CALL_TIMEOUT_MS, callOperation, connectorQuota, dailyQuotaMessage, errorKind } from '../connectors/gateway.ts';
-import { currentConnectors } from '../core/connectors.ts';
+import { currentConnectors, findOperation } from '../core/connectors.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { EngineError, prepareInputs, type EngineLimits, type RunMode, type RunResult, type StepEvent } from './engine.ts';
-import { MAX_AGENT_DOCUMENTS, planAgents, type Plan } from './plan.ts';
+import { AGENT_RESULT_KINDS, planAgents, type Plan } from './plan.ts';
 import { askAgent, agentErrorKind } from './agentStep.ts';
 import { ServerFileHost } from './files.ts';
 import { ServerStoreHost } from './toolStores.ts';
@@ -40,6 +40,12 @@ const HostArgs = {
   read: z.tuple([text, text]),
   write: z.tuple([text, text, z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, 'contenu en base 64 attendu'), ifExists]),
   move: z.tuple([text, text, text, text, ifExists]),
+  appendOpen: z.tuple([text, text, ifExists]),
+  appendWrite: z.tuple([z.string().regex(/^[a-f0-9]{24}$/), z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, 'contenu en base 64 attendu')]),
+  appendClose: z.tuple([
+    z.string().regex(/^[a-f0-9]{24}$/),
+    z.object({ as: z.enum(['csv', 'excel']), sheet: z.string().max(31).optional(), delimiter: z.string().max(1).optional() }).strict().nullable(),
+  ]),
   records: z.tuple([text, text, z.record(z.string().max(64), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()])).nullable(), z.number().int().min(1).max(10_000).nullable()]),
   put: z.tuple([text, text, text.nullable(), z.unknown()]),
   storeFile: z.tuple([text, text, text]),
@@ -48,7 +54,9 @@ const HostArgs = {
   agent: z.tuple([
     z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     z.record(z.string().max(41), z.unknown()),
-    z.array(z.object({ location: text, path: text }).strict()).max(MAX_AGENT_DOCUMENTS),
+    z.array(z.object({ location: text, path: text }).strict()).max(100),
+    text.nullable().default(null),
+    z.enum(AGENT_RESULT_KINDS).nullable().default(null),
   ]),
 };
 
@@ -185,6 +193,8 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
     ended = true;
     clearTimeout(timer);
     active.delete(runId);
+    // Fichiers remplis au fil de l'exécution et jamais terminés (arrêt, durée dépassée, plantage) : abandonnés.
+    void files.discardAppends();
     run(
       `UPDATE workflow_runs SET status = ?, message = ?, failed_step = ?, outputs = ?, step_count = ?, connector_calls = ?, agent_calls = ?,
               data_in_chars = ?, data_out_chars = ?, ended_at = datetime('now'), duration_ms = ? WHERE id = ?`,
@@ -216,8 +226,13 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
     switch (method) {
       case 'call': {
         // Seules les opérations du plan vérifié sont permises (déclaration relue côté serveur, jamais celle du processus).
-        const [operation, input, opts] = HostArgs.call.parse(args);
-        return (await callOperation(operation, input, { userId: user.id, declared: verification.operations, workflowRunId: runId, ...opts })).value;
+        const [operation, input, callOpts] = HostArgs.call.parse(args);
+        // Modification d'un service externe : jamais faite en simulation, signalée à la passerelle en réel (jamais rejouée).
+        if (findOperation(operation)?.operation.effect === 'write') {
+          if (opts.mode === 'simulation') return { simule: true, operation, message: "Modification non faite : exécution en simulation" };
+          return (await callOperation(operation, input, { userId: user.id, declared: verification.operations, workflowRunId: runId, ...callOpts, write: 'workflow' })).value;
+        }
+        return (await callOperation(operation, input, { userId: user.id, declared: verification.operations, workflowRunId: runId, ...callOpts })).value;
       }
       case 'files.list':
         return files.list(...HostArgs.list.parse(args));
@@ -227,6 +242,12 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         return files.write(...HostArgs.write.parse(args));
       case 'files.move':
         return files.move(...HostArgs.move.parse(args));
+      case 'files.appendOpen':
+        return files.appendOpen(...HostArgs.appendOpen.parse(args));
+      case 'files.appendWrite':
+        return files.appendWrite(...HostArgs.appendWrite.parse(args));
+      case 'files.appendClose':
+        return files.appendClose(...HostArgs.appendClose.parse(args));
       case 'stores.records':
         return stores.records(...HostArgs.records.parse(args));
       case 'stores.put':
@@ -239,9 +260,12 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         return stores.write(...HostArgs.storeWrite.parse(args));
       case 'agent': {
         // Seuls les agents du plan vérifié sont permis ; les documents sont lus ici, avec les droits des emplacements.
-        const [agentId, input, documents] = HostArgs.agent.parse(args);
+        const [agentId, input, documents, filesTo, result] = HostArgs.agent.parse(args);
         if (!agents.includes(agentId)) throw new Error(`Agent « ${agentId} » absent du workflow vérifié`);
-        return askAgent(agentId, user, input, documents, files, runId);
+        // Fichiers produits : déposés dans l'emplacement que le plan vérifié désigne (droits et extensions de l'emplacement).
+        if (filesTo !== null && !plan.locations.some((l) => l.id === filesTo)) throw new Error(`Emplacement « ${filesTo} » absent du workflow vérifié`);
+        if (documents.length > (limits.maxAgentDocuments ?? 20)) throw new Error(`${documents.length} fichiers confiés à l'agent, ${limits.maxAgentDocuments ?? 20} au plus par demande`);
+        return askAgent(agentId, user, input, documents, files, runId, filesTo, result, limits.maxAgentDocuments ?? 20);
       }
       default:
         throw new Error(`Demande inconnue : ${method}`);

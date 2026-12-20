@@ -58,6 +58,14 @@ export interface AgentChat {
   rect: ChatRect;
 }
 
+/** Réponse d'une tâche confiée à un agent : résultat, et fichiers produits (adresse de téléchargement de la Forge). */
+interface TaskReply {
+  result: unknown;
+  /** Avis de la Forge : données masquées ou coupées avant l'agent, réponse filtrée. */
+  notices?: string[];
+  files?: { id: string; name: string; mime: string; size: number; url: string }[];
+}
+
 /** Agent déclaré, tel que décrit par le serveur (GET /api/agents/describe). */
 export interface AgentInfo {
   id: string;
@@ -336,8 +344,7 @@ export class ForgeHost {
     const url = `${this.agentBase(p.agent)}/run`;
     const raw = Array.isArray(p.files) ? p.files : [];
     if (!raw.length) {
-      const r = await api<{ result: unknown }>(url, { body: { input: p.input ?? {}, ...this.versionBody() } });
-      return typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null };
+      return this.taskResult(await api<TaskReply>(url, { body: { input: p.input ?? {}, ...this.versionBody() } }));
     }
     // Documents confiés à l'agent : envoyés tels quels (multipart), contrôlés à nouveau par le serveur.
     if (raw.length > 5) throw new HostError('Trop de documents : 5 au plus par demande.');
@@ -359,8 +366,26 @@ export class ForgeHost {
       }
       form.append('file', copy, name);
     }
-    const r = await api<{ result: unknown }>(url, { form });
-    return typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null };
+    return this.taskResult(await api<TaskReply>(url, { form }));
+  }
+
+  /**
+   * Réponse d'une tâche : texte ou données, et les fichiers produits par l'agent (interpréteur de code), déjà contrôlés
+   * par la Forge. L'hôte les télécharge et les remet à l'outil en File : l'outil ne voit jamais d'adresse de la Forge.
+   */
+  private async taskResult(r: TaskReply): Promise<{ text: string; data: unknown; files?: File[]; notices?: string[] }> {
+    const base = {
+      ...(typeof r.result === 'string' ? { text: r.result, data: null } : { text: '', data: r.result ?? null }),
+      ...(r.notices?.length ? { notices: r.notices } : {}),
+    };
+    if (!r.files?.length) return base;
+    const files: File[] = [];
+    for (const f of r.files) {
+      const res = await fetch(f.url, { credentials: 'same-origin' });
+      if (!res.ok) throw new HostError(`Fichier « ${f.name} » produit par l'agent non récupéré (${res.status}).`);
+      files.push(new File([await res.blob()], f.name, { type: f.mime }));
+    }
+    return { ...base, files };
   }
 
   private chatRect(v: unknown): ChatRect {
@@ -403,7 +428,7 @@ export class ForgeHost {
   }
 
   /** « Envoyer à l'application » : seul ce que l'utilisateur choisit d'envoyer sort de la conversation. */
-  sendResult(handle: number, value: { text: string; data: unknown }) {
+  sendResult(handle: number, value: { text: string; data: unknown; files?: File[] }) {
     const frame = this.iframe?.contentWindow;
     if (!frame || !this.chats.has(handle)) return;
     frame.postMessage({ forge: 1, event: 'agent.result', handle, value }, '*');

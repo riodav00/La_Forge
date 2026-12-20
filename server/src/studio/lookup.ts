@@ -6,6 +6,7 @@ import { describeOperation } from '../core/connectors.ts';
 import { all, one } from '../core/db.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import { usagesOf, type AgentTool, type AgentUsages, type OutputShape } from './spec.ts';
+import { mcpAvailability, mcpToolInfo } from '../mcp/store.ts';
 
 function tablesReady(): boolean {
   return Boolean(one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents'"));
@@ -84,6 +85,26 @@ export interface AgentNeeds {
 
 export function needsOfTools(tools: AgentTool[]): Omit<AgentNeeds, 'id' | 'name'> {
   const operations: AgentOperationNeed[] = tools.flatMap((t) => {
+    // Outil MCP : présenté comme un service (connexion « mcp:<serveur> » si chacun se connecte avec son compte).
+    if (t.kind === 'mcp') {
+      const m = mcpToolInfo(t.tool);
+      const sid = t.tool.split('/')[0];
+      if (!m) return [{ ref: t.tool, connector: sid, connectorId: `mcp:${sid}`, provider: '', label: t.tool, description: '', effect: 'read', available: false, reason: 'Outil absent des serveurs MCP.', userAuthorization: false }];
+      const a = mcpAvailability(m.server);
+      const usable = m.tool.enabled && !m.tool.drift;
+      return [{
+        ref: t.tool,
+        connector: m.server.name,
+        connectorId: `mcp:${m.server.id}`,
+        provider: m.server.provider,
+        label: m.tool.label,
+        description: m.tool.description,
+        effect: m.tool.effect,
+        available: a.available && usable,
+        reason: !usable ? "Outil fermé par l'administration (ou modifié par le serveur depuis sa revue)." : a.reason,
+        userAuthorization: m.server.auth.type === 'oauth',
+      }];
+    }
     if (t.kind !== 'connector') return [];
     const d = describeOperation(t.operation);
     const c = t.operation.split('.')[0];

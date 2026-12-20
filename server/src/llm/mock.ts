@@ -145,6 +145,14 @@ export class MockProvider implements LlmProvider {
           return mockAgentDoc(all);
         case 'agent_spec':
           return mockSpec(all);
+        case 'agent_check': {
+          // Juge simulé : attendu qui parle d'un fichier Excel → un .xlsx doit être rendu ; « [[mock:juge-non]] » → non conforme.
+          if (all.includes('[[mock:juge-non]]')) return JSON.stringify({ ok: false, raison: 'La réponse ne fait pas ce qui est attendu (juge simulé).' });
+          const attendu = all.match(/Ce que le concepteur attend :\n([^\n]*)/)?.[1] ?? '';
+          if (/excel|xlsx/i.test(attendu) && !/\.xlsx/i.test(all.split('Ce que le concepteur attend')[1] ?? ''))
+            return JSON.stringify({ ok: false, raison: 'Aucun fichier Excel rendu.' });
+          return JSON.stringify({ ok: true, raison: 'La réponse correspond à l’attendu (juge simulé).' });
+        }
         case 'workflow_build': {
           const r = this.workflowBuild(req.messages);
           if (r.truncated) return { truncated: r.text };
@@ -627,7 +635,7 @@ function mockAgentDesignAnswer(system: string, user: string, message: string): s
   const cases = both
     ? [
         { title: 'Montant de la facture', usage: 'structured', input: { consigne: 'facture' }, ...(file ? { file } : {}), expect: [{ path: 'ttc', value: 42 }, { path: 'fournisseur' }] },
-        { title: 'Accueil', usage: 'conversation', message: 'Bonjour', contains: ['simulée'] },
+        { title: 'Accueil', usage: 'conversation', message: 'Bonjour', expected: 'Répond poliment à la salutation.' },
         { title: 'Mal formé', usage: 'structured', expect: [{ path: 'inexistant' }] },
       ]
     : [];

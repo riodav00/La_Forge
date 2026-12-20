@@ -109,7 +109,12 @@ export function RunLauncher({
   const shown = (i: (typeof plan.trigger.inputs)[number]) => (i.name in inputs ? inputs[i.name] : i.default);
   const values = () => Object.fromEntries(plan.trigger.inputs.map((i) => [i.name, shown(i)]));
   const writes = verification?.effects.write ?? [];
-  const label = (e: string) => (e.startsWith('emplacement:') ? `dépôts et déplacements dans « ${plan.locations.find((l) => `emplacement:${l.id}` === e)?.label ?? e} »` : e);
+  const label = (e: string) =>
+    e.startsWith('emplacement:')
+      ? `dépôts et déplacements dans « ${plan.locations.find((l) => `emplacement:${l.id}` === e)?.label ?? e} »`
+      : e.startsWith('operation:')
+        ? `modification par le service « ${e.slice('operation:'.length)} » (non faite en simulation)`
+        : e;
   return (
     <div className="lanceur">
       {plan.trigger.inputs.map((i) => (

@@ -21,6 +21,7 @@ import { parseJsonObject } from '../pipeline/orchestrator.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import { effectiveNative, type AgentSpec, shapeText } from './spec.ts';
 import { agentSpec, canUseAgent, getAgent, migrateStudio, type AgentRow } from './store.ts';
+import { mcpToolInfo } from '../mcp/store.ts';
 
 /** Plan imposé de la documentation d'un agent (titres de niveau 2), vérifié dans la réponse. */
 export const AGENT_DOC_SECTIONS = [
@@ -68,6 +69,10 @@ function accessLines(spec: AgentSpec): string[] {
     if (t.kind === 'connector') {
       const d = describeOperation(t.operation);
       return d ? `- ${d.label} (service « ${d.connector} »), ${d.effect === 'read' ? 'consultation' : 'modification, confirmée par l’utilisateur'}` : `- Service ${t.operation}`;
+    }
+    if (t.kind === 'mcp') {
+      const m = mcpToolInfo(t.tool);
+      return m ? `- ${m.tool.label} (serveur « ${m.server.name} »), ${m.tool.effect === 'read' ? 'consultation' : 'modification, confirmée par l’utilisateur'}` : `- Outil ${t.tool}`;
     }
     const found = toolStores(t.tool);
     const s = found?.stores.find((x) => x.id === t.store);

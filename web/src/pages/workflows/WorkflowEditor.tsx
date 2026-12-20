@@ -14,6 +14,8 @@ import {
   IconFolder,
   IconMove, IconDatabase, IconSparkles,
   IconPin,
+  IconList,
+  IconSheet,
   IconPlug,
   IconPlay,
   IconPlus,
@@ -94,6 +96,8 @@ const TYPE_ICON: Record<StepType, typeof IconPlug> = {
   if: IconBranch,
   stop: IconFlag,
   output: IconEye,
+  append: IconList,
+  append_file: IconSheet,
 };
 
 const ROOT: Target = { parentId: null, key: 'steps', index: 0 };
@@ -321,7 +325,7 @@ function WorkflowEditorPage() {
       ctx.agent = catalog?.agents?.[0];
       if (!ctx.agent) return;
     }
-    if (type === 'write_file') {
+    if (type === 'write_file' || type === 'append_file') {
       const w = ensureLocation(p, 'write', { id: 'sortie', label: 'Sortie' });
       p = w.plan;
       ctx.writeLocation = w.id;
@@ -341,6 +345,7 @@ function WorkflowEditorPage() {
     if (s.type === 'agent' && ctx.agent?.documents && source) s = { ...s, input: {}, documents: [{ location: source.location, path: ref(source.path) }] };
     if (s.type === 'write_file' && list) s = { ...s, content: ref(list) };
     if (s.type === 'output' && list) s = { ...s, value: ref(list) };
+    if ((s.type === 'append' || s.type === 'append_file') && list) s = { ...s, add: 'rows', value: ref(list) };
     p = updateStep(p, sid, () => s);
     change(p);
     setSelected(sid);
@@ -369,7 +374,7 @@ function WorkflowEditorPage() {
 
   const usedLocations = new Set<string>();
   walk(plan.steps, (s) => {
-    if (s.type === 'list_files' || s.type === 'read_file' || s.type === 'write_file') usedLocations.add(s.location);
+    if (s.type === 'list_files' || s.type === 'read_file' || s.type === 'write_file' || s.type === 'append_file') usedLocations.add(s.location);
     if (s.type === 'move_file') {
       usedLocations.add(s.from);
       usedLocations.add(s.to);

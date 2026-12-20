@@ -15,7 +15,8 @@
  * - selon les cas         { kind: 'cases', cases: [{ condition, value }], otherwise: <valeur> }  (le premier cas vrai)
  *
  * Racines des références : inputs.<nom> (lancement), steps.<étape> (résultat d'une étape précédente),
- * vars.<nom> (valeur retenue par une étape « Retenir »), <élément> et <élément>_position dans une boucle.
+ * vars.<nom> (valeur retenue par « Retenir », ou liste cumulée par « Ajouter à une liste »), <élément> et
+ * <élément>_position dans une boucle.
  *
  * Fichiers : le plan déclare des EMPLACEMENTS (comme les outils), jamais de chemin. Où qu'il s'exécute, chaque
  * emplacement est relié à un vrai dossier par ailleurs : racine déclarée par l'administrateur côté serveur
@@ -166,7 +167,7 @@ export interface OnError {
 export const ERROR_KINDS = ['timeout', 'network', 'quota', 'daily_quota', 'not_found', 'refused', 'unavailable', 'invalid_response', 'invalid_input', 'file', 'error'] as const;
 
 /** Étapes dont l'échec peut être contourné (« En cas d'erreur »). */
-export const RECOVERABLE_STEPS = ['connector', 'list_files', 'read_file', 'write_file', 'move_file', 'agent'] as const;
+export const RECOVERABLE_STEPS = ['connector', 'list_files', 'read_file', 'write_file', 'append_file', 'move_file', 'agent'] as const;
 
 export type Step =
   | { id: string; title?: string; type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; on_error?: OnError }
@@ -193,6 +194,22 @@ export type Step =
       on_error?: OnError;
     }
   | { id: string; title?: string; type: 'transform'; items: Value; as: string; operations: Operation[] }
+  | { id: string; title?: string; type: 'append'; list: string; add: AppendMode; value?: Value; columns: Record<string, Value> }
+  | {
+      id: string;
+      title?: string;
+      type: 'append_file';
+      location: string;
+      path: Value;
+      add: AppendMode;
+      value?: Value;
+      columns: Record<string, Value>;
+      as: AppendFormat;
+      delimiter?: Delimiter;
+      sheet?: string;
+      if_exists: IfExists;
+      on_error?: OnError;
+    }
   | { id: string; title?: string; type: 'move_file'; from: string; path: Value; to: string; folder?: Value; if_exists: IfExists; on_error?: OnError }
   | {
       id: string;
@@ -229,7 +246,15 @@ export type Step =
       orientation?: 'portrait' | 'landscape';
       on_error?: OnError;
     }
-  | { id: string; title?: string; type: 'agent'; agent: string; input: Record<string, Value>; documents: AgentDocument[]; on_error?: OnError };
+  | { id: string; title?: string; type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; on_error?: OnError };
+
+/**
+ * Ce qu'on attend de l'agent : « json » (son résultat structuré, champs réutilisables), « text » (une réponse rédigée,
+ * steps.<id>.reponse), « files » (des fichiers produits par l'interpréteur de code, déposés dans files_to).
+ * Absent : « json » si l'agent rend un résultat structuré, sinon « text ».
+ */
+export type AgentResultKind = 'json' | 'text' | 'files';
+export const AGENT_RESULT_KINDS = ['json', 'text', 'files'] as const;
 
 /**
  * Document confié à un agent : un fichier d'un emplacement (chemin relatif), lu avec les droits du propriétaire du
@@ -237,11 +262,29 @@ export type Step =
  */
 export interface AgentDocument {
   location: string;
-  path: Value;
+  /** Un fichier : son chemin dans l'emplacement (ex. fichier.path). */
+  path?: Value;
+  /** Plusieurs fichiers : une liste (ex. steps.liste), de chemins ou d'objets « fichier » (champ path). */
+  list?: Value;
 }
 
-/** Documents confiés à un agent par étape, au plus (comme une application). */
+/**
+ * Lignes de documents d'une étape agent, au plus. Chaque ligne désigne un fichier, ou une LISTE de fichiers (le
+ * résultat de « Lister des fichiers », un paquet découpé…) : le nombre total de fichiers confiés est plafonné à
+ * l'exécution (réglage de l'administration, limits.maxAgentDocuments).
+ */
 export const MAX_AGENT_DOCUMENTS = 5;
+
+/**
+ * Ajouter à une liste, ou à un fichier : « row » ajoute une ligne (l'objet « value » s'il y en a un, complété par les
+ * colonnes) ; « rows » ajoute toutes les lignes de la liste « value », chacune complétée par les colonnes (ex. la
+ * colonne « Source » = le fichier d'origine).
+ */
+export const APPEND_MODES = ['row', 'rows'] as const;
+export type AppendMode = (typeof APPEND_MODES)[number];
+/** Fichier rempli au fil de l'exécution : CSV (ajout réel), ou Excel (converti à la fin). */
+export const APPEND_FORMATS = ['csv', 'excel'] as const;
+export type AppendFormat = (typeof APPEND_FORMATS)[number];
 
 /**
  * Espaces de stockage d'un outil (données ou fichiers), lus ou écrits par un workflow avec les droits de son
@@ -488,20 +531,68 @@ export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
     z
       .object({
         ...base,
+        type: z.literal('append'),
+        /** Liste cumulée, lue ensuite dans vars.<list> (créée vide au premier ajout). */
+        list: name('Nom de la liste'),
+        add: z.enum(APPEND_MODES).default('row'),
+        value: ValueSchema.optional(),
+        columns: z.record(column, ValueSchema).default({}),
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
+        type: z.literal('append_file'),
+        location: name('Emplacement'),
+        /** Nom du fichier final (.csv ou .xlsx) ; il n'apparaît qu'à la fin de l'exécution, complet. */
+        path: ValueSchema,
+        add: z.enum(APPEND_MODES).default('row'),
+        value: ValueSchema.optional(),
+        columns: z.record(column, ValueSchema).default({}),
+        as: z.enum(APPEND_FORMATS).default('csv'),
+        delimiter: z.enum(DELIMITERS).optional(),
+        sheet: z.string().trim().min(1).max(31).optional(),
+        if_exists: z.enum(['fail', 'rename']).default('rename'),
+        ...recoverable,
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
         type: z.literal('agent'),
-        /** Agent du Studio (usage « résultat structuré »), utilisé avec les droits du propriétaire du workflow. */
+        /** Agent du Studio, utilisé avec les droits du propriétaire du workflow. */
         agent: AGENT_ID,
+        /** Résultat attendu : structuré (json), réponse rédigée (text) ou fichiers produits (files). */
+        result: z.enum(AGENT_RESULT_KINDS).optional(),
         /** Paramètres transmis à l'agent (son « contexte ») : valeurs du workflow. */
         input: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,40}$/), ValueSchema).default({}),
         /** Documents joints : fichiers d'emplacements, lus au moment de l'étape. */
         documents: z
-          .array(z.object({ location: name('Emplacement'), path: ValueSchema }).strict())
-          .max(MAX_AGENT_DOCUMENTS, `${MAX_AGENT_DOCUMENTS} documents au plus par étape`)
+          .array(
+            z.object({ location: name('Emplacement'), path: ValueSchema.optional(), list: ValueSchema.optional() }).strict(),
+          )
+          .max(MAX_AGENT_DOCUMENTS, `${MAX_AGENT_DOCUMENTS} lignes de documents au plus par étape`)
           .default([]),
+        /**
+         * Fichiers produits par l'agent (interpréteur de code : tableau, graphique…) : déposés dans cet emplacement, sous
+         * leur nom (nouveau nom s'il existe déjà). Absent : les fichiers produits sont ignorés.
+         */
+        files_to: name('Emplacement').optional(),
         ...recoverable,
       })
       .strict(),
-  ]),
+  ]).superRefine((s, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    if (s.type === 'append' || s.type === 'append_file') {
+      const what = s.type === 'append' ? 'Ajouter à une liste' : 'Ajouter à un fichier';
+      const cols = Object.keys(s.columns as Record<string, unknown>).length;
+      if (s.add === 'rows' ? !s.value : !s.value && !cols) issue(`${what} : indiquez la ligne (un objet ou des colonnes), ou la liste de lignes à ajouter`);
+      if (cols > 50) issue(`${what} : 50 colonnes au plus`);
+    }
+    if (s.type === 'agent')
+      for (const d of s.documents as { path?: unknown; list?: unknown }[])
+        if (Boolean(d.path) === Boolean(d.list)) issue('Document confié : un fichier (path) ou une liste de fichiers (list), pas les deux');
+  }),
 );
 
 export const TriggerInputSchema = z
@@ -594,7 +685,14 @@ function ownValues(step: Step): { where: string; value: Value; row?: boolean; af
     case 'agent':
       return [
         ...Object.entries(step.input).map(([k, value]) => ({ where: `paramètre « ${k} »`, value })),
-        ...step.documents.map((d, i) => ({ where: `document ${i + 1}`, value: d.path })),
+        ...step.documents.flatMap((d, i) => [d.path, d.list].filter((v): v is Value => Boolean(v)).map((value) => ({ where: `document ${i + 1}`, value }))),
+      ];
+    case 'append':
+    case 'append_file':
+      return [
+        ...(step.type === 'append_file' ? [{ where: 'fichier', value: step.path }] : []),
+        ...(step.value ? [{ where: step.add === 'rows' ? 'lignes ajoutées' : 'ligne ajoutée', value: step.value }] : []),
+        ...Object.entries(step.columns).map(([k, value]) => ({ where: `colonne « ${k} »`, value })),
       ];
     case 'transform':
       return [
@@ -677,9 +775,13 @@ export function stepLocations(step: Step): { location: string; need: 'read' | 'w
     case 'read_file':
       return [{ location: step.location, need: 'read' }];
     case 'write_file':
+    case 'append_file':
       return [{ location: step.location, need: 'write' }];
     case 'agent':
-      return [...new Set(step.documents.map((d) => d.location))].map((location) => ({ location, need: 'read' as const }));
+      return [
+        ...[...new Set(step.documents.map((d) => d.location))].map((location) => ({ location, need: 'read' as const })),
+        ...(step.files_to ? [{ location: step.files_to, need: 'write' as const }] : []),
+      ];
     case 'move_file':
       // Déplacer retire le fichier de son emplacement de départ : il faut pouvoir y lire ET y écrire.
       return [

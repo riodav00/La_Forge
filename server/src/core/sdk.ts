@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { assertEmbeddable, sha256 } from './dependencies.ts';
 
 export const SDK_ATTR = 'data-forge-sdk';
-export const SDK_VERSION = '7';
+export const SDK_VERSION = '8';
 
 let cached: { content: string; sha256: string } | undefined;
 
@@ -69,6 +69,7 @@ export function acceptedSdkVersion(hash: string): number | null {
     [readSdk('forge-sdk-4.js').sha256, 4],
     [readSdk('forge-sdk-5.js').sha256, 5],
     [readSdk('forge-sdk-6.js').sha256, 6],
+    [readSdk('forge-sdk-7.js').sha256, 7],
   ]);
   return previous.get(hash) ?? null;
 }

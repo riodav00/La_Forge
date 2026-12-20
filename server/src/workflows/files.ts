@@ -11,7 +11,9 @@
  * - en simulation, les lectures sont réelles ; dépôts et déplacements sont calculés (nom final compris) mais pas faits.
  */
 import { constants } from 'node:fs';
-import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, link, lstat, mkdir, readdir, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { dataDir } from '../core/config.ts';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { User } from '../core/auth.ts';
 import { userGroups } from '../core/auth.ts';
@@ -242,6 +244,11 @@ function patternTest(pattern: string | null): (name: string) => boolean {
 export class ServerFileHost implements FileHost {
   private readonly simulatedPresent = new Set<string>();
   private readonly simulatedGone = new Set<string>();
+  /**
+   * Fichiers remplis au fil de l'exécution : le contenu s'accumule dans un temporaire du dossier de données de la
+   * Forge (jamais dans le dossier de l'utilisateur), et n'est déposé sous son nom qu'à la fin, complet.
+   */
+  private readonly appends = new Map<string, { location: string; path: string; ifExists: IfExists; temp: string; size: number }>();
 
   constructor(
     private readonly bound: Map<string, Bound>,
@@ -408,6 +415,65 @@ export class ServerFileHost implements FileHost {
       throw new UserError(`Écriture impossible dans « ${b.location.label} » (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`, 500);
     }
     return { name: basename(dest.full), path: rel, size, renamed: dest.renamed, simulated: false };
+  }
+
+  async appendOpen(location: string, path: string, ifExists: IfExists): Promise<{ handle: string }> {
+    const b = this.get(location, 'write');
+    const t = await this.target(b, path);
+    if (!t.rel) throw new UserError('Nom de fichier manquant', 400);
+    this.accepted(b, t.full, true);
+    // Refus d'emblée si le nom est pris et qu'il ne faut pas renommer (plutôt qu'à la fin, après tout le travail).
+    if (ifExists === 'fail' && (await this.exists(t.full))) throw new UserError(`Le fichier « ${t.rel} » existe déjà (jamais d'écrasement)`, 409);
+    if (this.appends.size >= 10) throw new UserError('10 fichiers remplis au fil de l’exécution au plus', 400);
+    const handle = randomBytes(12).toString('hex');
+    const dir = resolve(dataDir(), 'workflow-appends');
+    await mkdir(dir, { recursive: true });
+    const temp = join(dir, `${handle}.part`);
+    await writeFile(temp, '', { flag: 'wx' });
+    this.appends.set(handle, { location, path, ifExists, temp, size: 0 });
+    return { handle };
+  }
+
+  async appendWrite(handle: string, base64: string): Promise<{ size: number }> {
+    const a = this.appends.get(handle);
+    if (!a) throw new UserError('Fichier en cours inconnu', 400);
+    const chunk = Buffer.from(base64, 'base64');
+    const { maxWriteMb } = workflowSettings().files;
+    if (a.size + chunk.byteLength > maxWriteMb * 1024 * 1024) throw new UserError(`Fichier trop volumineux (plus de ${maxWriteMb} Mo)`, 413);
+    await appendFile(a.temp, chunk);
+    a.size += chunk.byteLength;
+    return { size: a.size };
+  }
+
+  /**
+   * Fin : le contenu accumulé est déposé sous son nom (converti en classeur pour Excel), avec les règles de tout
+   * dépôt (droits, extensions, jamais d'écrasement, simulé en simulation). convert null : abandon, rien n'est déposé.
+   */
+  async appendClose(handle: string, convert: { as: 'csv' | 'excel'; sheet?: string; delimiter?: string } | null): Promise<FileChange> {
+    const a = this.appends.get(handle);
+    if (!a) throw new UserError('Fichier en cours inconnu', 400);
+    this.appends.delete(handle);
+    try {
+      if (!convert) return { name: basename(a.path), path: a.path, renamed: false, simulated: this.mode === 'simulation' };
+      let content = await readFile(a.temp);
+      if (convert.as === 'excel') {
+        const { writeWorkbook } = await import('../formats/excel.ts');
+        const rows = content
+          .toString('utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as unknown);
+        content = Buffer.from(writeWorkbook(rows, '.xlsx', { sheet: convert.sheet }));
+      }
+      return await this.write(a.location, a.path, content.toString('base64'), a.ifExists);
+    } finally {
+      await rm(a.temp, { force: true });
+    }
+  }
+
+  /** Abandon de tous les fichiers en cours (exécution arrêtée, processus disparu). */
+  async discardAppends(): Promise<void> {
+    for (const handle of [...this.appends.keys()]) await this.appendClose(handle, null).catch(() => undefined);
   }
 
   async move(from: string, path: string, to: string, folder: string, ifExists: IfExists): Promise<FileChange> {

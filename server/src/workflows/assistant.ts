@@ -17,7 +17,7 @@ import { audit } from '../core/audit.ts';
 import { getAppConfig } from '../core/config.ts';
 import { currentSkill, listSkillIds, skillAtVersion, type Skill } from '../core/skills.ts';
 import { connectorQuota } from '../connectors/gateway.ts';
-import { connectorAvailability, currentConnectors } from '../core/connectors.ts';
+import { connectorAvailability, currentConnectors, connectorUsableBy } from '../core/connectors.ts';
 import { all, json, one, run } from '../core/db.ts';
 import type { User } from '../core/auth.ts';
 import { callLlm, providerForUser } from '../llm/gateway.ts';
@@ -788,7 +788,7 @@ export function workflowContext(plan: Plan | null, version: number, runs: string
   const s = workflowSettings();
   const own = effectiveLimits(plan ?? {});
   const quotas = currentConnectors()
-    .content.connectors.filter((c) => (!c.skills || c.skills.includes('workflows')) && connectorAvailability(c).available)
+    .content.connectors.filter((c) => connectorUsableBy(c, 'workflows') && connectorAvailability(c).available)
     .map((c) => connectorQuota(c, user.id))
     .map((q) => text('quota', { identifiant: q.connector, nom: q.name, par_jour: q.perUserPerDay, par_minute: q.perUserPerMinute, restants: q.remainingToday }));
   const spaces = platformCapabilities().storage
@@ -816,6 +816,8 @@ export function workflowContext(plan: Plan | null, version: number, runs: string
       forme: a.output ? a.shape : '',
       chemins: a.paths.join(', '),
       documents: a.documents,
+      structure: a.structured,
+      interpreteur: a.interpreter,
     }),
   );
   const current = plan && plan.steps.length ? plan : null;
@@ -825,6 +827,7 @@ export function workflowContext(plan: Plan | null, version: number, runs: string
     appels_max: s.limits.maxConnectorCalls,
     elements_max: s.limits.maxIterations,
     agents_max: s.limits.maxAgentCalls,
+    fichiers_agent_max: s.limits.maxAgentDocuments,
     limites_propres: Boolean(plan?.limits && Object.keys(plan.limits).length),
     duree: durationText(own.timeoutMs),
     appels: own.maxConnectorCalls,
@@ -961,7 +964,7 @@ function skillGuide(w: WorkflowSkill): string {
 function connectorCatalog(): string {
   const lines: string[] = [];
   for (const c of currentConnectors().content.connectors) {
-    if (c.skills && !c.skills.includes('workflows')) continue;
+    if (!connectorUsableBy(c, 'workflows')) continue;
     const a = connectorAvailability(c);
     if (!a.available) continue;
     for (const o of c.operations) {

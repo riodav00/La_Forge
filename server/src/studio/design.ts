@@ -8,7 +8,8 @@
 import { z } from 'zod';
 import type { User } from '../core/auth.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
-import { connectorAvailability, currentConnectors } from '../core/connectors.ts';
+import { connectorAvailability, connectorUsableBy, currentConnectors } from '../core/connectors.ts';
+import { mcpAvailability, mcpServers } from '../mcp/store.ts';
 import { userLlmInfo } from '../llm/litellm.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import { toolStoresFor } from '../workflows/toolStores.ts';
@@ -23,14 +24,21 @@ export const MAX_DESIGN_ROUNDS = 2;
 export function agentCatalog(user: User) {
   const s = studioSettings();
   const operations = currentConnectors().content.connectors.flatMap((c) => {
-    if (c.skills && !c.skills.includes('agents')) return [];
+    if (!connectorUsableBy(c, 'agents')) return [];
     const a = connectorAvailability(c);
     return c.operations.map((o) => ({ ref: `${c.id}.${o.id}`, label: o.label, connector: c.name, provider: c.provider ?? '', available: a.available, reason: a.reason, effect: o.effect }));
   });
   const stores = toolStoresFor(user).flatMap(({ tool, stores, canWrite }) =>
     stores.map((st) => ({ tool: tool.id, toolName: tool.name, store: st.id, label: st.label, type: st.type, scope: st.scope, personal: Boolean(st.personal), canWrite: canWrite(st) })),
   );
-  return { operations, stores, native: s.native, limits: s.limits, trustedModels: s.trustedModels, model: userLlmInfo(user.id).effectiveModel };
+  // Outils des serveurs MCP revus et ouverts par l'administration (jamais ceux qui ont changé depuis la revue).
+  const mcp = mcpServers().flatMap((srv) => {
+    const a = mcpAvailability(srv);
+    return srv.tools
+      .filter((t) => t.enabled && !t.drift)
+      .map((t) => ({ ref: `${srv.id}/${t.name}`, label: t.label, server: srv.name, description: t.description.slice(0, 300), available: a.available, reason: a.reason, effect: t.effect, userAuthorization: srv.auth.type === 'oauth' }));
+  });
+  return { operations, mcp, stores, native: s.native, limits: s.limits, trustedModels: s.trustedModels, model: userLlmInfo(user.id).effectiveModel };
 }
 export type AgentCatalog = ReturnType<typeof agentCatalog>;
 
@@ -83,6 +91,8 @@ export const DesignCase = z.object({
   message: z.string().max(2000).optional(),
   expect: z.array(z.object({ path: z.string().min(1).max(120), value: z.union([z.string().max(500), z.number(), z.boolean(), z.null()]).optional() }).strict()).max(30).default([]),
   contains: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  /** Ce que la réponse doit faire, en langage courant (jugé par l'IA). */
+  expected: z.string().trim().max(1000).optional(),
   /** Nom d'un fichier d'exemple de la conversation, joint au cas. */
   file: z.string().max(200).optional(),
 });
@@ -101,15 +111,20 @@ export function designRequest(args: { catalog: AgentCatalog; current: AgentSpec 
   const text = (name: string, vars = {}) => renderPrompt('agent.conception', name, vars);
   const natifs = [
     catalog.native.documents ? 'lire les documents joints par l\'utilisateur' : '',
-    catalog.native.codeInterpreter ? 'calculer et analyser avec du code chez le fournisseur du modèle' : '',
+    catalog.native.codeInterpreter
+      ? 'calculer et analyser avec du code chez le fournisseur du modèle, et PRODUIRE DES FICHIERS que l\'utilisateur télécharge (Excel, Word, PowerPoint, CSV, PDF, images, texte ; jamais de page web ni de script)'
+      : '',
     catalog.native.webSearch ? 'chercher sur Internet' : '',
   ].filter(Boolean);
   const operations = catalog.operations.filter((o) => o.available);
+  const mcp = catalog.mcp.filter((o) => o.available);
   const system = text('system', {
     date: new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }),
     natifs: natifs.join(' ; '),
     avec_operations: operations.length > 0,
     operations: operations.map((o) => `    - ${o.ref} : ${oneLine(o.label, 100)} (${oneLine(o.connector, 60)}), ${o.effect === 'read' ? 'lecture' : 'modification'}`).join('\n'),
+    avec_mcp: mcp.length > 0,
+    mcp: mcp.map((o) => `    - ${o.ref} : ${oneLine(o.label, 100)} (${oneLine(o.server, 60)}), ${o.effect === 'read' ? 'lecture' : 'modification'}`).join('\n'),
     avec_espaces: catalog.stores.length > 0,
     espaces: catalog.stores
       .map((s) => `    - tool "${s.tool}" / store "${s.store}" : ${oneLine(s.label, 80)}, application « ${oneLine(s.toolName, 80)} », ${s.type === 'data' ? 'données' : 'fichiers'}, ${s.scope === 'shared' ? 'commun' : 'propre à chaque utilisateur'}${s.personal ? ', données personnelles' : ''}${s.canWrite ? ', modification possible' : ', lecture seule'}`)
@@ -130,6 +145,8 @@ export function designRequest(args: { catalog: AgentCatalog; current: AgentSpec 
     natifs: '',
     avec_operations: false,
     operations: '',
+    avec_mcp: false,
+    mcp: '',
     avec_espaces: false,
     espaces: '',
     fiche_existante: Boolean(args.current),
@@ -156,6 +173,12 @@ export function restrictToCatalog(spec: AgentSpec, catalog: AgentCatalog): { spe
       const op = catalog.operations.find((o) => o.ref === t.operation);
       if (!op || !op.available) removed.push(`Service « ${t.operation} » : non ouvert aux agents.`);
       else if (!tools.some((x) => x.kind === 'connector' && x.operation === t.operation)) tools.push(t);
+      continue;
+    }
+    if (t.kind === 'mcp') {
+      const m = catalog.mcp.find((x) => x.ref === t.tool);
+      if (!m || !m.available) removed.push(`Outil « ${t.tool} » : non ouvert aux agents.`);
+      else if (!tools.some((x) => x.kind === 'mcp' && x.tool === t.tool)) tools.push(t);
       continue;
     }
     const s = catalog.stores.find((x) => x.tool === t.tool && x.store === t.store);

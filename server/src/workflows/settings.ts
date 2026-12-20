@@ -35,8 +35,12 @@ export const WorkflowSettingsSchema = z
         maxAgentCalls: int(0, 100_000).default(100),
         /** Taille maximale d'une valeur retenue ou affichée (Ko, en JSON). */
         maxValueKb: int(16, 65_536),
-        /** Lignes au plus dans une liste traitée ou récupérée. */
+        /** Lignes au plus dans une liste traitée, récupérée ou cumulée. */
         maxRows: int(100, 10_000_000),
+        /** Taille au plus d'une liste cumulée en mémoire (« Ajouter à une liste »), en Ko. */
+        maxListKb: int(64, 1_048_576).default(51_200),
+        /** Fichiers confiés au plus à un agent en une demande (listes de fichiers comprises). */
+        maxAgentDocuments: int(1, 100).default(20),
       })
       .strict(),
     /** Fichiers : taille lue ou écrite au plus par fichier, et fichiers au plus dans une liste. */
@@ -57,7 +61,7 @@ export const DEFAULTS: WorkflowSettings = {
   enabled: true,
   maxSteps: 100,
   maxDepth: 4,
-  limits: { maxIterations: 1000, maxStepExecutions: 20_000, maxConnectorCalls: 1000, maxAgentCalls: 100, maxValueKb: 512, maxRows: 100_000, timeoutMs: 15 * 60_000, memoryMb: 256 },
+  limits: { maxIterations: 1000, maxStepExecutions: 20_000, maxConnectorCalls: 1000, maxAgentCalls: 100, maxValueKb: 512, maxRows: 100_000, maxListKb: 51_200, maxAgentDocuments: 20, timeoutMs: 15 * 60_000, memoryMb: 256 },
   files: { maxReadMb: 20, maxWriteMb: 20, maxListEntries: 1000 },
   concurrentPerUser: 2,
   concurrentTotal: 6,

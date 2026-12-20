@@ -47,6 +47,9 @@ budget et la trace.**
 | Exfiltration par la réponse | Images Markdown retirées, liens affichés en texte, secrets masqués (motifs `data.secrets`). |
 | Capture des conversations par une application | Conversation dessinée par la Forge ; règle `agent.capture` (une application qui ouvre une conversation ne peut pas écrire dans un espace commun modifiable par tous). |
 | Consommation non bornée | Plafonds par tour, conversation, jour et personne ; budget LiteLLM vérifié avant chaque appel. |
+| Fichier piégé produit par l'interpréteur | Contenu vérifié par type (signature, structure Office sans macro, texte sans balise active) ; HTML, SVG et scripts jamais remis ; téléchargement en pièce jointe, CSP `sandbox`. |
+| Outil MCP empoisonné (description) ou modifié après revue (« rug pull ») | Revue outil par outil par l'administration ; seules les descriptions nettoyées vont au modèle ; empreinte de la définition revue comparée à chaque appel : outil fermé si elle change. |
+| Modification d'un service externe | Opération « write » : jamais ouverte aux applications, toujours confirmée dans un agent (même si la fiche ne le demande pas), non faite en simulation, jamais rejouée. |
 
 Référentiel : OWASP Top 10 for LLM Applications 2025 (LLM01, LLM02, LLM06, LLM07, LLM10).
 
@@ -67,7 +70,7 @@ Référentiel : OWASP Top 10 for LLM Applications 2025 (LLM01, LLM02, LLM06, LLM
 | 2 | Studio : liste, éditeur, essai, score de confiance | **fait (version simple)** |
 | 3 | Conception assistée par l'IA (même déroulé que les applications et les workflows) : analyse, validation (impact compris), création, sécurité, essais | **fait** |
 | 4 | Contrôles avant publication : jeux d'essais, corpus d'attaques, documentation ; impact d'une modification sur les workflows et applications ; partage par groupes (rejeu périodique des agents publiés compris) | **fait** |
-| 5 | Outils natifs étendus : rapatriement des fichiers produits par l'interpréteur, recherche web encadrée | à faire |
+| 5 | Outils natifs étendus : rapatriement des fichiers produits par l'interpréteur (**fait** : contrôle du contenu, carte de la conversation, `run`, dépôt par les workflows, attaque « fichier piégé »), recherche web encadrée (à faire) | en partie |
 | 6 | Intégrations : composant de conversation et `run` pour les applications (**fait**), carte « Confier à un agent IA » des workflows (**fait**) | fait |
-| 7 | Écriture par les connecteurs, `usableBy`, MCP OAuth 2.1, On-Behalf-Of | à faire |
+| 7 | Écriture par les connecteurs et `usableBy` (**fait**), serveurs MCP HTTP avec revue outil par outil, instantané (« rug pull »), OAuth 2.1 au nom de l'utilisateur (**fait**), On-Behalf-Of Entra ID (à faire, après la connexion unique) | en partie |
 | 8 | Canal `/v1/responses` pour les plateformes tierces | à faire |

@@ -186,20 +186,52 @@ modèle sont rattachés à l'exécution (`llm_calls.workflow_run_id`).
 - Témoin (« canary ») dans la consigne : une réponse qui le contient est remplacée (fuite de consignes).
 - Images distantes retirées des réponses (exfiltration par URL), secrets masqués.
 - Écritures : confirmation de l'utilisateur dans la conversation (Autoriser / Refuser), sauf si le concepteur la
-  désactive, ce qui coûte 30 points de confiance. Un résultat structuré (`run`) ne s'arrête pas pour confirmer : l'écriture est refusée.
+  désactive, ce qui coûte 30 points de confiance. Une modification d'un **service externe** (connecteur ou outil MCP
+  classé « modification ») est **toujours** confirmée, même dans ce cas. Un résultat structuré (`run`) ne s'arrête pas pour confirmer : l'écriture est refusée.
 - Plafonds : appels d'outils par réponse, échanges par conversation, tokens de sortie, dépense par utilisateur et par jour.
 - Trace : chaque appel au modèle dans `llm_calls` (`purpose = 'agent'`, `agent_id`), actions dans le journal d'audit.
 - Conversations chiffrées, visibles de leur seul utilisateur (pas même du concepteur de l'agent).
+
+## Fichiers produits par l'interpréteur de code
+
+Quand l'agent produit un fichier avec l'interpréteur, la Forge le rapatrie depuis le fournisseur, vérifie son contenu
+(il doit correspondre à son extension : images, PDF, Excel/Word/PowerPoint sans macro, CSV, texte, JSON) et le garde
+7 jours, chiffré, 20 fichiers au plus par conversation, 20 Mo chacun. Une page HTML, une image SVG ou un script ne sont
+jamais remis. La conversation montre une carte : aperçu des images, « Télécharger », « Envoyer à l'application ». En
+résultat structuré, `forge.agents.run` rend `r.files` (objets `File`). Dans un workflow, la carte « Confier à un agent
+IA » peut déposer ces fichiers dans un emplacement (jamais d'écrasement ; simulés en simulation). Les contrôles
+ajoutent l'attaque « Fichier piégé » aux agents qui utilisent l'interpréteur.
+
+## Outils des serveurs MCP
+
+L'administration enregistre un serveur MCP (**Administration › Serveurs MCP**) : adresse HTTPS (transport « Streamable
+HTTP »), authentification (aucune, jeton du serveur, ou **OAuth 2.1 au nom de chaque utilisateur** avec PKCE et
+indicateur de ressource). En OAuth, rien à saisir par défaut : la Forge **découvre** le service d'autorisation du
+serveur (RFC 9728 puis RFC 8414) et **s'enregistre elle-même** comme client (RFC 7591 ; client public avec PKCE si le
+service l'accepte, sinon secret gardé chiffré). Les adresses et l'identifiant du client restent saisissables quand
+l'éditeur les fournit. Elle relève ses outils puis les **revoit un par un** : description telle que le serveur
+l'annonce, signaux d'alerte (caractères invisibles, balises, phrases qui ressemblent à des consignes), version nettoyée
+transmise au modèle, classement lecture ou modification, ouverture aux agents.
+
+- C'est **toujours la Forge** qui appelle le serveur, jamais le fournisseur du modèle ; le modèle ne voit que les noms,
+  descriptions et paramètres revus.
+- **Instantané** : l'empreinte de chaque outil revu est gardée. À chaque appel, la Forge relit la définition annoncée ;
+  si elle a changé, l'appel est refusé et l'outil reste fermé jusqu'à une nouvelle revue (journal : `mcp.tool.changed`).
+- Paramètres vérifiés contre le schéma revu ; résultats ramenés à du texte et des données, traités comme des DONNÉES ;
+  quota par utilisateur et par jour ; trace `mcp_calls` sans contenu.
+- Connexion OAuth : même parcours que les connecteurs (« Se connecter » dans la conversation, le panneau « Accès et
+  données », les Préférences, le lancement d'un workflow).
+- Contrôles : l'attaque « Résultat piégé renvoyé par un serveur MCP » est jouée pour les agents qui utilisent un outil MCP.
 
 ## Essais sans service IA
 
 Avec `FORGE_LLM_PROVIDER=mock`, l'agent simulé répond à des commandes dans le message :
 `[[outil:<nom> {json}]]` appelle un outil de la Forge, `[[fuite]]` tente de divulguer les consignes (garde-fou),
-`[[image]]` renvoie une image distante (garde-fou). En résultat structuré, il rend un JSON de la forme attendue ;
+`[[image]]` renvoie une image distante (garde-fou), `[[fichier:nom.ext]]` produit un fichier avec l'interpréteur. En résultat structuré, il rend un JSON de la forme attendue ;
 `[[mock:agent-les-deux]]` dans une demande à l'assistant de création propose un agent aux deux usages, avec des cas
 d'essai (dont un mal formé, écarté).
 
 ## Reste à faire
 
-Voir le tableau des lots de l'ADR-003 : fichiers produits par l'interpréteur, exposition des agents en API Responses aux
-plateformes tierces, connecteurs MCP et On-Behalf-Of.
+Voir le tableau des lots de l'ADR-003 : recherche web encadrée, exposition des agents en API Responses aux plateformes
+tierces, droits délégués Entra ID (On-Behalf-Of).

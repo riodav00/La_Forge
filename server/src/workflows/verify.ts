@@ -10,7 +10,7 @@
  *
  * Elle produit aussi le résumé en français du plan, sans IA, pour qu'il soit fidèle à ce qui s'exécutera.
  */
-import { connectorAvailability, currentConnectors, findOperation, type ConnectorsDoc } from '../core/connectors.ts';
+import { connectorAvailability, connectorUsableBy, currentConnectors, findOperation, type ConnectorsDoc } from '../core/connectors.ts';
 import { checkField, ConnectorError } from '../connectors/gateway.ts';
 import {
   canRead,
@@ -49,6 +49,7 @@ import { studioEnabled } from '../studio/settings.ts';
 import { agentSpec, getAgent } from '../studio/store.ts';
 import { effectiveShape, shapeHasPath, shapePaths, type OutputShape } from '../studio/spec.ts';
 import { agentResultRefs, refReadable } from './agentRefs.ts';
+import { agentResultKind } from './agentStep.ts';
 
 export interface Issue {
   /** Étape concernée (null : le plan dans son ensemble). */
@@ -250,7 +251,7 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
         if (!s.header && s.as !== 'csv' && s.as !== 'excel') warn(s.id, `Option « sans ligne d'en-tête » sans effet pour le format « ${s.as} »`);
       }
       if (s.type === 'read_store' || s.type === 'write_store') checkStoreStep(s, err, warn);
-      if (s.type === 'agent') checkAgentStep(s, err, warn);
+      if (s.type === 'agent') checkAgentStep(s, err, warn, plan);
       if (s.type === 'transform') {
         if (RESERVED_ROOTS.includes(s.as) || loops.includes(s.as)) err(s.id, `Nom de ligne « ${s.as} » déjà utilisé : choisissez-en un autre`);
         if (s.items.kind === 'literal' && s.items.value !== null) err(s.id, 'Le traitement doit porter sur une liste issue du workflow (une référence)');
@@ -279,6 +280,13 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
         if (!s.steps.length) warn(s.id, 'Boucle sans étape');
       }
       if (s.type === 'set') for (const k of Object.keys(s.values)) varsSet.add(k);
+      if (s.type === 'append') varsSet.add(s.list);
+      if (s.type === 'append_file') checkAppendFile(s, plan, err, warn);
+      if (s.type === 'append' || s.type === 'append_file') {
+        if (s.add === 'rows' && s.value?.kind === 'literal') err(s.id, 'Lignes à ajouter : une liste issue du workflow est attendue (une référence)');
+        if (s.add === 'row' && s.value?.kind === 'literal' && s.value.value !== null && !Object.keys(s.columns).length)
+          warn(s.id, 'Ligne ajoutée : une valeur fixe donne une colonne « valeur » ; ajoutez plutôt des colonnes');
+      }
       done.add(s.id);
       for (const c of children(s)) visit(c.steps, s.type === 'for_each' ? [...loops, s.as] : loops);
       // Colonnes récupérées par une boucle : évaluées à la fin de chaque passage (l'élément et les étapes du passage sont connus).
@@ -301,14 +309,16 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
 
   const operations = planOperations(plan);
   const stores = planStores(plan);
+  // Opérations qui modifient un service externe : listées à part (confirmation au lancement, non faites en simulation).
+  const writes = new Set(operations.filter((o) => findOperation(o, doc)?.operation.effect === 'write'));
   const touched = (e: 'read' | 'write') => [...used].filter(([, set]) => set.has(e)).map(([id]) => `emplacement:${id}`).sort();
   return {
     ok: !issues.some((i) => i.severity === 'error'),
     issues,
     operations,
     effects: {
-      read: [...operations, ...touched('read'), ...stores.read.map((x) => `espace:${x}`), ...planAgents(plan).map((x) => `agent:${x}`)],
-      write: [...touched('write'), ...stores.write.map((x) => `espace:${x}`)],
+      read: [...operations.filter((o) => !writes.has(o)), ...touched('read'), ...stores.read.map((x) => `espace:${x}`), ...planAgents(plan).map((x) => `agent:${x}`)],
+      write: [...[...writes].sort().map((o) => `operation:${o}`), ...touched('write'), ...stores.write.map((x) => `espace:${x}`)],
     },
     summary: describePlan(plan, doc),
   };
@@ -319,32 +329,39 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
  * silencieux, comme quand l'agent changeait de forme sans prévenir les workflows).
  */
 function agentPathIssues(plan: Plan, err: (id: string, m: string) => void) {
+  // Forme du résultat de chaque étape agent : celle de la fiche (json), ou « reponse » (texte, fichiers).
   const shapes = new Map<string, { name: string; shape: OutputShape } | null>();
-  const shapeOf = (id: string) => {
-    if (!shapes.has(id)) {
-      const a = agentInfo(id);
-      shapes.set(id, a && a.structured ? { name: a.name, shape: effectiveShape(a.shape) } : null);
-    }
-    return shapes.get(id);
-  };
+  const deposits = new Set<string>();
+  walk(plan.steps, (st) => {
+    if (st.type !== 'agent') return;
+    // Étapes qui déposent les fichiers produits : leur résultat porte aussi « fichiers » (nom, chemin, taille, simulé).
+    if (st.files_to) deposits.add(st.id);
+    const a = agentInfo(st.agent);
+    if (!a) return shapes.set(st.id, null);
+    const kind = agentResultKind({ usages: { structured: a.structured, conversation: true } }, st.result);
+    if (kind === 'json' && !a.structured) return shapes.set(st.id, null);
+    shapes.set(st.id, { name: a.name, shape: kind === 'json' ? effectiveShape(a.shape) : { reponse: 'string' } });
+  });
+  const shapeOf = (_agent: string, step: string) => shapes.get(step);
+  const FILES_SHAPE: OutputShape = { fichiers: [{ nom: 'string', chemin: 'string', taille: 'number', simule: 'boolean' }] };
   const seen = new Set<string>();
   for (const r of agentResultRefs(plan)) {
-    const s = shapeOf(r.agent);
-    if (!s || refReadable(r, (p) => shapeHasPath(s.shape, p))) continue;
+    const s = shapeOf(r.agent, r.agentStep);
+    if (!s || refReadable(r, (p) => shapeHasPath(s.shape, p) || (deposits.has(r.agentStep) && shapeHasPath(FILES_SHAPE, p)))) continue;
     const key = `${r.stepId}|${r.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    err(r.stepId, `${r.where} : l'agent « ${s.name} » ne rend pas de champ « ${r.path} » (étape « ${r.agentStep} » ; champs : ${shapePaths(s.shape).join(', ')})`);
+    err(r.stepId, `${r.where} : l'agent « ${s.name} » ne rend pas de champ « ${r.path} » (étape « ${r.agentStep} » ; champs : ${[...shapePaths(s.shape), ...(deposits.has(r.agentStep) ? ['fichiers'] : [])].join(', ')})`);
   }
 }
 
 /** Nom et forme du résultat d'un agent (null : introuvable). */
-function agentInfo(id: string): { name: string; structured: boolean; output: string[] | null; shape: OutputShape | undefined; documents: boolean; archived: boolean } | null {
+function agentInfo(id: string): { name: string; structured: boolean; output: string[] | null; shape: OutputShape | undefined; documents: boolean; interpreter: boolean; archived: boolean } | null {
   const a = getAgent(id);
   if (!a) return null;
   try {
     const spec = agentSpec(id);
-    return { name: spec.name, structured: spec.usages.structured, output: spec.output ? Object.keys(spec.output) : null, shape: spec.output, documents: spec.native.documents, archived: Boolean(a.archived) };
+    return { name: spec.name, structured: spec.usages.structured, output: spec.output ? Object.keys(spec.output) : null, shape: spec.output, documents: spec.native.documents, interpreter: spec.native.codeInterpreter, archived: Boolean(a.archived) };
   } catch {
     return null;
   }
@@ -354,18 +371,97 @@ function agentInfo(id: string): { name: string; structured: boolean; output: str
  * Étape « Confier à un agent » : un agent du Studio qui rend un résultat structuré, quelque chose à lui transmettre.
  * Que le propriétaire puisse l'utiliser est revérifié à l'exécution, avec ses droits.
  */
-function checkAgentStep(s: Extract<Step, { type: 'agent' }>, err: (id: string, m: string) => void, warn: (id: string, m: string) => void) {
+function checkAgentStep(s: Extract<Step, { type: 'agent' }>, err: (id: string, m: string) => void, warn: (id: string, m: string) => void, plan: Plan) {
   if (!Object.keys(s.input).length && !s.documents.length) err(s.id, "Transmettez à l'agent au moins un paramètre ou un document");
   if (!studioEnabled()) return err(s.id, "Le Studio d'agents n'est pas ouvert par l'administration");
   const a = agentInfo(s.agent);
   if (!a) return err(s.id, `Agent « ${s.agent} » introuvable dans le Studio`);
+  const kind = agentResultKind({ usages: { structured: a.structured, conversation: true } }, s.result);
+  if (kind === 'files' && !s.files_to) err(s.id, "Choisissez l'emplacement où déposer les fichiers produits par l'agent");
+  if (kind === 'files' && !a.interpreter)
+    err(s.id, `L'agent « ${a.name} » n'utilise pas l'interpréteur de code : il ne peut pas produire de fichier (activez-le dans sa fiche)`);
+  else if (s.files_to && !a.interpreter) warn(s.id, `L'agent « ${a.name} » n'utilise pas l'interpréteur de code : il ne produira pas de fichier à déposer`);
   if (a.archived) err(s.id, `L'agent « ${a.name} » est archivé`);
-  if (!a.structured) err(s.id, `L'agent « ${a.name} » ne rend pas de résultat structuré : ouvrez cet usage dans sa fiche`);
+  if (kind === 'json' && !a.structured)
+    err(s.id, `L'agent « ${a.name} » ne rend pas de résultat structuré : attendez de lui un texte ou des fichiers, ou ouvrez cet usage dans sa fiche`);
   if (s.documents.length && !a.documents) err(s.id, `L'agent « ${a.name} » ne lit pas de documents`);
-  for (const d of s.documents)
-    if (d.path.kind === 'literal' && typeof d.path.value === 'string' && !Object.keys(DOCUMENT_TYPES).includes(extensionOf(d.path.value)))
+  for (const d of s.documents) {
+    if (d.path?.kind === 'literal' && typeof d.path.value === 'string' && !Object.keys(DOCUMENT_TYPES).includes(extensionOf(d.path.value)))
       err(s.id, `Document « ${d.path.value} » : format non lu par les agents (${Object.keys(DOCUMENT_TYPES).join(', ')})`);
-  if (a.structured && !a.output) warn(s.id, `L'agent « ${a.name} » n'a pas de forme de résultat : sa réponse arrivera dans un champ « reponse »`);
+    if (d.list?.kind === 'literal') err(s.id, 'Liste de documents : une liste issue du workflow est attendue (ex. steps.liste)');
+  }
+  const maxDocs = workflowSettings().limits.maxAgentDocuments ?? 20;
+  // Avertir seulement si rien dans le plan ne borne la liste (paquets, limite) sous le plafond.
+  const bounds = listBounds(plan);
+  for (const d of s.documents) {
+    if (!d.list || d.list.kind === 'literal') continue;
+    const n = bounds.size(d.list);
+    if (n === null)
+      warn(s.id, `Liste de fichiers confiée à l'agent : ${maxDocs} fichiers au plus par demande (au-delà, l'étape échoue). Pour un gros dossier, découpez la liste en paquets (calcul « Découper en paquets ») et confiez chaque paquet dans une boucle`);
+    else if (n > maxDocs)
+      warn(s.id, `Liste de fichiers confiée à l'agent : jusqu'à ${n} fichiers par demande, ${maxDocs} au plus (au-delà, l'étape échoue). Réduisez la taille des paquets ou la limite`);
+  }
+  if (kind === 'json' && a.structured && !a.output) warn(s.id, `L'agent « ${a.name} » n'a pas de forme de résultat : sa réponse arrivera dans un champ « reponse »`);
+}
+
+/**
+ * Bornes connues d'avance d'une liste du plan : un traitement qui limite (« limiter » à N), un élément de boucle sur
+ * des paquets (« Découper en paquets » de N), une valeur retenue qui en vient. null : pas de borne connue.
+ */
+export function listBounds(plan: Plan) {
+  const loops = new Map<string, Value>();
+  const vars = new Map<string, Value[]>();
+  const steps = new Map<string, Step>();
+  walk(plan.steps, (x) => {
+    steps.set(x.id, x);
+    if (x.type === 'for_each') loops.set(x.as, x.items);
+    if (x.type === 'set') for (const [k, v] of Object.entries(x.values)) vars.set(k, [...(vars.get(k) ?? []), v]);
+  });
+  const worst = (vs: (number | null)[]) => (vs.length && vs.every((n) => n !== null) ? Math.max(...(vs as number[])) : null);
+  // Nombre d'éléments de la liste v.
+  const size = (v: Value, depth = 0): number | null => {
+    if (depth > 8) return null;
+    if (v.kind !== 'ref') return null;
+    const p = v.path;
+    if (p.startsWith('vars.') && !p.slice(5).includes('.')) return worst((vars.get(p.slice(5)) ?? []).map((x) => size(x, depth + 1)));
+    if (p.startsWith('steps.') && !p.slice(6).includes('.')) {
+      const st = steps.get(p.slice(6));
+      if (st?.type !== 'transform') return null;
+      // Aucune opération d'un traitement n'allonge la liste : la plus petite borne l'emporte.
+      const limits = st.operations.flatMap((o) => (o.op === 'limit' ? [o.count] : []));
+      const from = size(st.items, depth + 1);
+      const all = [...limits, ...(from === null ? [] : [from])];
+      return all.length ? Math.min(...all) : null;
+    }
+    const items = loops.get(p);
+    return items ? elementSize(items, depth + 1) : null;
+  };
+  // Nombre d'éléments de chacun des éléments de la liste v (paquets).
+  const elementSize = (v: Value, depth: number): number | null => {
+    if (depth > 8) return null;
+    if (v.kind === 'calc' && v.fn === 'chunk') {
+      const n = v.args[1];
+      const k = n?.kind === 'literal' ? Number(typeof n.value === 'string' ? n.value.trim().replace(',', '.') : n.value) : NaN;
+      return n?.kind === 'literal' && n.value !== '' && n.value !== null && Number.isFinite(k) ? Math.max(1, Math.trunc(k)) : null;
+    }
+    if (v.kind === 'ref' && v.path.startsWith('vars.') && !v.path.slice(5).includes('.'))
+      return worst((vars.get(v.path.slice(5)) ?? []).map((x) => elementSize(x, depth + 1)));
+    return null;
+  };
+  return { size: (v: Value) => size(v) };
+}
+
+/** « Ajouter à un fichier » : extension cohérente avec le format, permise dans l'emplacement. */
+function checkAppendFile(s: Extract<Step, { type: 'append_file' }>, plan: Plan, err: (id: string, m: string) => void, warn: (id: string, m: string) => void) {
+  if (s.path.kind === 'literal' && typeof s.path.value === 'string') {
+    const ext = extensionOf(s.path.value);
+    const allowed = s.as === 'excel' ? ['.xlsx'] : ['.csv', '.tsv', '.txt'];
+    const loc = plan.locations.find((l) => l.id === s.location);
+    if (!allowed.includes(ext)) err(s.id, `Le format « ${s.as === 'excel' ? 'Excel' : 'CSV'} » s'écrit dans un fichier ${allowed.join(', ')}, pas « ${ext || 'sans extension'} »`);
+    else if (loc?.accept && !loc.accept.includes(ext)) err(s.id, `Extension « ${ext} » non permise dans l'emplacement « ${loc.label} »`);
+  }
+  if (s.as === 'excel' && s.delimiter) warn(s.id, 'Séparateur sans effet pour un fichier Excel');
+  if (s.as === 'csv' && s.sheet) warn(s.id, 'Nom de feuille sans effet pour un fichier CSV');
 }
 
 /** Étape sur un espace d'outil : l'outil existe, déclare l'espace, du bon type ; champs utiles au type de lecture ou d'écriture. */
@@ -422,7 +518,7 @@ function checkConnectorStep(s: Extract<Step, { type: 'connector' }>, doc: Connec
   const a = connectorAvailability(c);
   if (!a.available) err(s.id, `Connecteur « ${c.name} » indisponible : ${a.reason}`);
   // Un connecteur réservé à certains types d'outils ne s'ouvre aux workflows que s'il les cite (« workflows »).
-  if (c.skills && !c.skills.includes('workflows')) err(s.id, `Le connecteur « ${c.name} » est réservé à certains outils : il n'est pas ouvert aux workflows`);
+  if (!connectorUsableBy(c, 'workflows')) err(s.id, `Le connecteur « ${c.name} » est réservé à certains outils : il n'est pas ouvert aux workflows`);
   for (const name of Object.keys(s.input)) if (!(name in op.input)) err(s.id, `Paramètre « ${name} » inconnu de l'opération « ${op.label} »`);
   for (const [name, f] of Object.entries(op.input)) {
     const v = s.input[name];
@@ -492,7 +588,7 @@ export function safetyChecks(plan: Plan, doc: ConnectorsDoc = currentConnectors(
       else {
         const a = connectorAvailability(found.connector);
         if (!a.available) connectorIssues.push(`« ${found.connector.name} » est indisponible : ${a.reason}`);
-        if (found.connector.skills && !found.connector.skills.includes('workflows')) connectorIssues.push(`« ${found.connector.name} » n'est pas ouvert aux workflows`);
+        if (!connectorUsableBy(found.connector, 'workflows')) connectorIssues.push(`« ${found.connector.name} » n'est pas ouvert aux workflows`);
       }
     }
     for (const { location, need } of stepLocations(s)) {
@@ -681,15 +777,23 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
           const found = findOperation(s.operation, doc);
           const label = found ? `« ${found.operation.label} » (${found.connector.name})` : `« ${s.operation} »`;
           const params = Object.entries(s.input).map(([k, v]) => `${k} = ${valueText(v)}`);
-          lines.push({ depth, text: `Interroger ${label}${params.length ? ` avec ${params.join(', ')}` : ''}.` });
+          const verb = found?.operation.effect === 'write' ? 'Modifier dans' : 'Interroger';
+          const note = found?.operation.effect === 'write' ? ' (modification du service, non faite en simulation)' : '';
+          lines.push({ depth, text: `${verb} ${label}${params.length ? ` avec ${params.join(', ')}` : ''}${note}.` });
           break;
         }
         case 'agent': {
           const name = agentInfo(s.agent)?.name ?? s.agent;
           const params = Object.entries(s.input).map(([k, v]) => `${k} = ${valueText(v)}`);
-          const docs = s.documents.map((d) => `${valueText(d.path)} de « ${loc(d.location)} »`);
+          const docs = s.documents.map((d) => (d.list ? `tous les fichiers de ${valueText(d.list)} (« ${loc(d.location)} »)` : `${valueText(d.path!)} de « ${loc(d.location)} »`));
           const given = [...(params.length ? [`les paramètres ${params.join(', ')}`] : []), ...(docs.length ? [`${docs.length > 1 ? 'les documents' : 'le document'} ${docs.join(', ')}`] : [])];
-          lines.push({ depth, text: `Confier à l'agent IA « ${name} »${given.length ? ` ${given.join(' et ')}` : ''}, pour un résultat structuré sans modification de données.` });
+          const info = agentInfo(s.agent);
+          const kind = agentResultKind({ usages: { structured: info?.structured ?? true, conversation: true } }, s.result);
+          const what = { json: 'un résultat structuré', text: 'une réponse rédigée', files: 'des fichiers' }[kind];
+          lines.push({
+            depth,
+            text: `Confier à l'agent IA « ${name} »${given.length ? ` ${given.join(' et ')}` : ''}, pour ${what} sans modification de données${s.files_to ? ` ; les fichiers qu'il produit sont déposés dans « ${loc(s.files_to)} »` : ''}.`,
+          });
           break;
         }
         case 'for_each':
@@ -764,6 +868,22 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
               s.write === 'record'
                 ? `Enregistrer ${[...(s.value ? [valueText(s.value)] : []), ...Object.entries(s.fields ?? {}).map(([k, v]) => `${k} = ${valueText(v)}`)].join(', ')} dans ${where}${s.record_id ? ` (élément ${valueText(s.record_id)})` : ''}.`
                 : `Déposer ${valueText(s.content ?? { kind: 'literal', value: null })} dans le fichier ${valueText(s.name ?? { kind: 'literal', value: '' })} de ${where}${s.as === 'text' ? '' : ` (${FORMAT_LABEL[s.as]})`} (remplace le fichier du même nom).`,
+          });
+          break;
+        }
+        case 'append':
+        case 'append_file': {
+          const cols = Object.entries(s.columns).map(([k, v]) => `${k} = ${valueText(v)}`);
+          const what =
+            s.add === 'rows'
+              ? `les lignes de ${valueText(s.value!)}${cols.length ? ` (avec ${cols.join(', ')})` : ''}`
+              : `une ligne${s.value ? ` ${valueText(s.value)}` : ''}${cols.length ? `${s.value ? ' avec' : ''} ${cols.join(', ')}` : ''}`;
+          lines.push({
+            depth,
+            text:
+              s.type === 'append'
+                ? `Ajouter ${what} à la liste « ${s.list} » (en mémoire, lue ensuite dans vars.${s.list}).`
+                : `Ajouter ${what} au fichier ${valueText(s.path)} de « ${loc(s.location)} » (${s.as === 'excel' ? 'Excel' : 'CSV'}, écrit au fur et à mesure, visible à la fin de l'exécution seulement${s.if_exists === 'fail' ? ", échec s'il existe déjà" : ", nouveau nom s'il existe déjà"}).`,
           });
           break;
         }

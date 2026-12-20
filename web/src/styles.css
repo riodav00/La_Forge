@@ -773,6 +773,7 @@ label.case { display: flex; gap: 8px; align-items: center; font-weight: 400; fon
 .choix-source { display: flex; gap: 8px; flex-wrap: wrap; }
 .choix-source label.case { border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 6px 12px; margin: 0; }
 .choix-source label.case.choisi { border-color: var(--encre); box-shadow: var(--anneau); }
+.choix-source label.case.indisponible { opacity: .5; }
 .groupe-fonctions { margin: 16px 0 4px; color: var(--texte-doux); font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
 label.fonction { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); margin: 6px 0; cursor: pointer; font-weight: 400; }
 label.fonction:hover { border-color: var(--bord-fort); }
@@ -944,6 +945,7 @@ pre.valeur-vue { white-space: pre-wrap; word-break: break-word; max-height: 260p
 .puces-wf { margin: 4px 0 2px; padding-left: 18px; white-space: normal; }
 .puces-wf li { margin: 2px 0; }
 .puces-wf li.erreur { color: var(--rouge); }
+.puces-wf li.attention { color: var(--orange); }
 .verif-wf { margin-top: 6px; }
 .actions-bulle { display: flex; gap: 8px; }
 .verrouille { opacity: .55; pointer-events: none; transition: opacity .2s; }
@@ -1200,6 +1202,11 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .agent-evenement { font-size: .84rem; padding: 6px 10px; border-radius: var(--rayon-sm); background: var(--fond); color: var(--texte); }
 .agent-evenement.error, .agent-evenement.budget { background: var(--rouge-fond); color: var(--rouge); }
 .agent-evenement.guard, .agent-evenement.refused { background: var(--orange-fond); color: var(--orange-texte); }
+.agent-fichier { align-self: flex-start; max-width: 90%; border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: var(--carte); padding: 8px 10px; display: grid; gap: 6px; font-size: .86rem; }
+.agent-fichier.refuse { background: var(--orange-fond); color: var(--orange-texte); border-color: transparent; }
+.agent-fichier-ligne { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-fichier-nom { font-weight: 500; overflow-wrap: anywhere; }
+.agent-fichier-apercu { max-width: 100%; max-height: 320px; border-radius: 4px; background: var(--carte); }
 .agent-evenement.connect { background: var(--regler-fond); color: var(--regler-texte); border: 1px solid var(--regler-bord); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .agent-evenement.connect.fait { background: var(--fond); color: var(--texte); border-color: var(--bord); }
 /* Réglages d'un agent : une ligne par service ou capacité, libellé aligné (les longs libellés passent à la ligne). */

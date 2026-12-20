@@ -26,7 +26,7 @@ function runAiEquivalent(r: RunRow) {
 }
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
-import { connectorAvailability, currentConnectors } from '../core/connectors.ts';
+import { connectorAvailability, connectorUsableBy, currentConnectors } from '../core/connectors.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { CALC } from '../workflows/calc.ts';
 import { AGGREGATES, FILE_FORMATS, FORMAT_READ_EXTENSIONS, FORMAT_WRITE_EXTENSIONS, WRITE_EXTENSIONS } from '../workflows/plan.ts';
@@ -84,7 +84,7 @@ export function workflowRoutes(app: FastifyInstance) {
   app.get('/api/workflows/catalog', async (req) => {
     const user = requireUser(req);
     const s = workflowSettings();
-    const open = currentConnectors().content.connectors.filter((c) => !c.skills || c.skills.includes('workflows'));
+    const open = currentConnectors().content.connectors.filter((c) => connectorUsableBy(c, 'workflows'));
     // Quotas de l'agent par connecteur (fiche du connecteur) : une exécution ne peut pas aller au-delà.
     const quotas = open.map((c) => connectorQuota(c, user.id));
     const operations = open
@@ -404,7 +404,7 @@ export function workflowRoutes(app: FastifyInstance) {
   app.get('/api/admin/workflow-settings', async (req) => {
     requireAdmin(req);
     const quotas = currentConnectors().content.connectors
-      .filter((c) => !c.skills || c.skills.includes('workflows'))
+      .filter((c) => connectorUsableBy(c, 'workflows'))
       .map((c) => ({ id: c.id, name: c.name, status: c.status, perUserPerDay: c.limits.perUserPerDay, perUserPerMinute: c.limits.perUserPerMinute }));
     return { settings: workflowSettings(), initial: initialWorkflowSettings(), defaults: DEFAULTS, ...workflowSettingsVersion(), quotas };
   });

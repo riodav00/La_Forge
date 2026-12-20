@@ -5,18 +5,21 @@
  * exécute elle-même les outils qui touchent au SI (connecteurs, espaces de stockage) après avoir revalidé chaque appel.
  */
 import { z } from 'zod';
-import { findOperation, OPERATION_REF } from '../core/connectors.ts';
+import { findOperation, OPERATION_REF, connectorUsableBy } from '../core/connectors.ts';
 import { connectorAvailability } from '../core/connectors.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import { canEdit, canView, isUsable } from '../catalog/access.ts';
 import type { User } from '../core/auth.ts';
 import { studioSettings } from './settings.ts';
+import { mcpAvailability, mcpServer } from '../mcp/store.ts';
 
 const ID = /^[a-z][a-z0-9_-]{0,31}$/;
 
 export const AgentToolSchema = z.discriminatedUnion('kind', [
   /** Opération du catalogue des connecteurs, appelée par la passerelle (droits de l'utilisateur ou compte de la Forge). */
   z.object({ kind: z.literal('connector'), operation: z.string().regex(OPERATION_REF, 'opération attendue sous la forme "connecteur.operation"') }).strict(),
+  /** Outil d'un serveur MCP enregistré et revu par l'administration (« serveur/outil »), appelé par la Forge. */
+  z.object({ kind: z.literal('mcp'), tool: z.string().regex(/^[a-z][a-z0-9-]{1,31}\/[A-Za-z0-9_.-]{1,64}$/, 'outil attendu sous la forme "serveur/outil"') }).strict(),
   /** Espace de stockage d'une application : lecture, ou lecture et écriture (écritures confirmées par l'utilisateur). */
   z
     .object({
@@ -210,7 +213,7 @@ export function verifySpec(spec: AgentSpec, owner: User): SpecIssue[] {
   const warn = (message: string) => issues.push({ level: 'warning', message });
   const seen = new Set<string>();
   for (const t of spec.tools) {
-    const key = t.kind === 'connector' ? t.operation : `${t.tool}/${t.store}`;
+    const key = t.kind === 'connector' ? t.operation : t.kind === 'mcp' ? `mcp:${t.tool}` : `${t.tool}/${t.store}`;
     if (seen.has(key)) err(`Outil en double : ${key}`);
     seen.add(key);
     if (t.kind === 'connector') {
@@ -221,8 +224,19 @@ export function verifySpec(spec: AgentSpec, owner: User): SpecIssue[] {
       }
       const avail = connectorAvailability(found.connector);
       if (!avail.available) warn(`« ${found.connector.name} » indisponible : ${avail.reason ?? 'coupé'}`);
-      // Portée du connecteur (champ « skills » du catalogue) : la valeur « agents » ouvre le connecteur aux agents.
-      if (found.connector.skills && !found.connector.skills.includes('agents')) err(`Le connecteur « ${found.connector.name} » n'est pas ouvert aux agents`);
+      // Portée du connecteur (« usableBy », ou l'ancien champ « skills ») : « agents » ouvre le connecteur aux agents.
+      if (!connectorUsableBy(found.connector, 'agents')) err(`Le connecteur « ${found.connector.name} » n'est pas ouvert aux agents`);
+    } else if (t.kind === 'mcp') {
+      const [sid, name] = t.tool.split('/');
+      const s = mcpServer(sid);
+      const tool = s?.tools.find((x) => x.name === name);
+      if (!s || !tool) err(`Outil MCP « ${t.tool} » inconnu`);
+      else if (!tool.enabled) err(`L'outil « ${tool.label} » de « ${s.name} » n'est pas ouvert par l'administration`);
+      else {
+        const avail = mcpAvailability(s);
+        if (!avail.available) warn(`« ${s.name} » indisponible : ${avail.reason ?? 'coupé'}`);
+        if (tool.drift) warn(`L'outil « ${tool.label} » de « ${s.name} » a changé depuis sa revue : fermé jusqu'à une nouvelle revue par l'administration`);
+      }
     } else {
       const found = toolStores(t.tool);
       if (!found || !canView(found.tool, owner)) {

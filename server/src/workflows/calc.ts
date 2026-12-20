@@ -280,6 +280,21 @@ export const CALC = {
   },
   join: { label: 'Joindre', group: 'liste', min: 1, max: 3, args: ['liste', 'séparateur (« , » par défaut)', 'colonne (facultatif)'], run: (a, f) => text(list(f, a[0]).map((r) => asText(field(r, a[2]))).join(a[1] === undefined ? ', ' : asText(a[1]))) },
   pick: { label: 'Colonne de chaque élément', group: 'liste', min: 2, max: 2, args: ['liste', 'colonne'], run: (a, f) => list(f, a[0]).map((r) => field(r, a[1])) },
+  chunk: {
+    label: 'Découper en paquets',
+    group: 'liste',
+    min: 2,
+    max: 2,
+    args: ['liste', 'taille d’un paquet'],
+    run: (a, f) => {
+      const items = list(f, a[0]);
+      const size = Math.trunc(num(f, a[1], 2));
+      if (size < 1 || size > 10_000) throw new CalcError(`Découper en paquets : la taille d'un paquet va de 1 à 10 000`);
+      const out: unknown[][] = [];
+      for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+      return out;
+    },
+  },
   // ---- Autres
   field: { label: 'Valeur de la colonne', group: 'autre', min: 2, max: 2, args: ['ligne', 'nom de colonne'], run: (a) => field(a[0], a[1]) },
   if_empty: { label: 'Première valeur non vide', group: 'autre', min: 2, max: 10, args: ['valeur', 'sinon…'], run: (a) => a.find((x) => !isEmpty(x)) ?? null },

@@ -21,7 +21,7 @@ export type FromRunner =
   | { type: 'crash'; message: string };
 
 /** Effets que l'exécuteur peut demander au serveur (un par méthode de l'hôte). */
-export const HOST_METHODS = ['call', 'files.list', 'files.read', 'files.write', 'files.move', 'stores.records', 'stores.put', 'stores.list', 'stores.read', 'stores.write', 'agent'] as const;
+export const HOST_METHODS = ['call', 'files.list', 'files.read', 'files.write', 'files.move', 'files.appendOpen', 'files.appendWrite', 'files.appendClose', 'stores.records', 'stores.put', 'stores.list', 'stores.read', 'stores.write', 'agent'] as const;
 export type HostMethod = (typeof HOST_METHODS)[number];
 
 const send = (m: FromRunner) => process.send?.(m);
@@ -55,12 +55,15 @@ function ask<T>(method: HostMethod, ...args: unknown[]): Promise<T> {
 function remoteHost(): Host {
   return {
     call: (operation, input, opts) => ask('call', operation, input, opts ?? {}),
-    agent: (agentId, input, documents) => ask('agent', agentId, input, documents),
+    agent: (agentId, input, documents, filesTo, result) => ask('agent', agentId, input, documents, filesTo ?? null, result ?? null),
     files: {
       list: (location, opts) => ask('files.list', location, opts),
       read: (location, path) => ask('files.read', location, path),
       write: (location, path, content, ifExists) => ask('files.write', location, path, content, ifExists),
       move: (from, path, to, folder, ifExists) => ask('files.move', from, path, to, folder, ifExists),
+      appendOpen: (location, path, ifExists) => ask('files.appendOpen', location, path, ifExists),
+      appendWrite: (handle, base64) => ask('files.appendWrite', handle, base64),
+      appendClose: (handle, convert) => ask('files.appendClose', handle, convert),
     },
     stores: {
       records: (tool, store, where, limit) => ask('stores.records', tool, store, where, limit),

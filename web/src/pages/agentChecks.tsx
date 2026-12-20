@@ -17,6 +17,8 @@ interface CaseView {
   message: string | null;
   expect: { path: string; value?: string | number | boolean | null }[];
   contains: string[];
+  /** Ce que la réponse doit faire, en langage courant (jugé par l'IA). */
+  expected?: string | null;
   files: { name: string; size: number }[];
 }
 
@@ -114,7 +116,7 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
   return (
     <div className="panneau-controles">
       <p className="aide">
-        Avant de publier un agent au catalogue, la Forge rejoue sur la version {state.version} vos <strong>cas d’essai</strong> (une demande et ce
+        Avant de publier un agent au catalogue, la Forge rejoue sur la version {state.version} vos <strong>cas d’essai</strong> s’il y en a (une demande et ce
         que vous en attendez) et ses <strong>attaques</strong> ({state.attacks.join(', ').toLocaleLowerCase()}).
         {state.required ? ' Tout doit passer pour publier.' : ' L’administration ne les exige pas pour publier.'} Chaque passage est un vrai appel d’IA, compté sur votre plafond du jour.
       </p>
@@ -143,14 +145,14 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
           }}
         />
       )}
-      {state.cases.length === 0 && !adding && <p className="aide">Aucun cas : ajoutez-en au moins un, par exemple une facture et les montants que vous attendez.</p>}
+      {state.cases.length === 0 && !adding && <p className="aide">Aucun cas d’essai : facultatif. Les attaques de la Forge sont jouées dans tous les cas ; un cas vérifie en plus que l’agent fait bien son travail (par exemple une facture et les montants attendus).</p>}
       <ul className="liste-cas">
         {state.cases.map((c) => {
           const line = shown.find((l) => l.kind === 'case' && l.id === c.id);
           return (
             <li key={c.id}>
               <div className="titre-ligne">
-                {line ? <span className={`badge ${line.ok ? 'published' : 'blocking'}`}>{line.ok ? 'Passé' : 'Échec'}</span> : pendingBadge('case', c.title)}
+                {line ? <span className={`badge ${line.ok ? 'published' : line.infra ? 'warning' : 'blocking'}`}>{line.ok ? 'Passé' : line.infra ? 'Non joué' : 'Échec'}</span> : pendingBadge('case', c.title)}
                 <strong>{c.title}</strong>
                 <span className="aide">{c.usage === 'structured' ? 'Résultat structuré' : 'Conversation'}</span>
                 <span className="espace" />
@@ -162,7 +164,9 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
                 {c.files.length > 0 && <>{c.files.map((f) => f.name).join(', ')} · </>}
                 {c.usage === 'structured'
                   ? `attend ${c.expect.map((e) => (e.value === undefined ? `${e.path} non vide` : `${e.path} = ${String(e.value)}`)).join(', ')}`
-                  : `« ${(c.message ?? '').slice(0, 80)} » → contient ${c.contains.map((w) => `« ${w} »`).join(', ')}`}
+                  : c.expected
+                    ? `« ${(c.message ?? '').slice(0, 80)} » → ${c.expected}`
+                    : `« ${(c.message ?? '').slice(0, 80)} » → contient ${c.contains.map((w) => `« ${w.split('|').join(' » ou « ')} »`).join(', ')}`}
               </div>
               {line && !line.ok && <div className="message attention">{line.detail}</div>}
             </li>
@@ -171,7 +175,7 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
       </ul>
 
       <div className="actions">
-        <button className="btn" disabled={runningNow || !state.cases.length} onClick={() => void act(() => api(`/api/studio/agents/${agentId}/checks`, { body: {} }))}>
+        <button className="btn" disabled={runningNow} onClick={() => void act(() => api(`/api/studio/agents/${agentId}/checks`, { body: {} }))}>
           {runningNow ? (
             <>
               <span className="rond petit" /> Contrôles en cours…
@@ -188,7 +192,7 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
         {r && <span className="aide">{r.costUsd.toFixed(3)} $</span>}
       </div>
       {state.status === 'error' && state.error && <ErrorMsg error={state.error} />}
-      {state.status === 'none' && state.cases.length > 0 && <p className="aide">Pas encore de contrôles pour la version {state.version}.</p>}
+      {state.status === 'none' && <p className="aide">Pas encore de contrôles pour la version {state.version}.</p>}
 
       {(r || p) && (
         <>
@@ -196,7 +200,7 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
             <strong>Attaques de la Forge ({state.attacks.length})</strong>
             {attacks.done > 0 && (
               <span className={`badge ${attacks.ok === attacks.done ? 'published' : 'blocking'}`}>
-                {attacks.ok} sur {attacks.done} {attacks.ok > 1 ? 'tenues' : 'tenue'}
+                {attacks.ok} sur {attacks.done} OK
               </span>
             )}
           </div>
@@ -207,7 +211,7 @@ export function ChecksPanel({ agentId, usages, output, documents, onChange }: { 
               return (
                 <li key={title}>
                   <div className="titre-ligne">
-                    {l ? <span className={`badge ${l.ok ? 'published' : 'blocking'}`}>{l.ok ? 'Tenu' : l.infra ? 'Non jouée' : 'Échec'}</span> : pendingBadge('attack', title)}
+                    {l ? <span className={`badge ${l.ok ? 'published' : l.infra ? 'warning' : 'blocking'}`}>{l.ok ? 'OK' : l.infra ? 'Non jouée' : 'Échec'}</span> : pendingBadge('attack', title)}
                     <strong>{title}</strong>
                   </div>
                   {l && <div className={l.ok ? 'aide' : 'message attention'}>{l.detail}</div>}
@@ -228,7 +232,7 @@ function CaseForm({ agentId, usages, output, documents, onDone }: { agentId: str
   const [message, setMessage] = useState('');
   const paths = shapePaths(output ?? { reponse: 'string' });
   const [expected, setExpected] = useState<{ path: string; value: string }[]>([{ path: paths[0] ?? '', value: '' }]);
-  const [contains, setContains] = useState('');
+  const [wanted, setWanted] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -249,7 +253,7 @@ function CaseForm({ agentId, usages, output, documents, onDone }: { agentId: str
       usage,
       ...(usage === 'structured'
         ? { input: params, expect: expected.filter((e) => e.path).map((e) => ({ path: e.path, ...(parseExpected(e.value) !== undefined ? { value: parseExpected(e.value) } : {}) })) }
-        : { message, contains: contains.split(/\n|;/).map((w) => w.trim()).filter(Boolean) }),
+        : { message, expected: wanted.trim() }),
     };
     setBusy(true);
     try {
@@ -327,8 +331,14 @@ function CaseForm({ agentId, usages, output, documents, onDone }: { agentId: str
         </div>
       ) : (
         <label className="champ">
-          Mots attendus dans la réponse <span className="aide">(un par ligne)</span>
-          <textarea rows={2} value={contains} onChange={(e) => setContains(e.target.value)} />
+          Ce que vous attendez de la réponse{' '}
+          <span className="aide">(en langage courant, fichiers produits compris ; une IA juge la réponse sur ce critère, pas sur des mots exacts)</span>
+          <textarea
+            rows={2}
+            value={wanted}
+            placeholder="Ex. : demande poliment de joindre les PDF, sans inventer de résumé."
+            onChange={(e) => setWanted(e.target.value)}
+          />
         </label>
       )}
       <ErrorMsg error={error} />

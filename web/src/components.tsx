@@ -243,7 +243,7 @@ export function ToolFrame({
  * Conversation avec un agent, dessinée par la Forge au-dessus de l'emplacement réservé par l'outil (repère de l'iframe,
  * rognée à ses bords). Elle n'est pas dans l'iframe : l'outil ne peut ni la lire ni la modifier.
  */
-function AgentChatOverlay({ chat, frame, onSend }: { chat: AgentChat; frame: HTMLIFrameElement | null; onSend: (v: { text: string; data: unknown }) => void }) {
+function AgentChatOverlay({ chat, frame, onSend }: { chat: AgentChat; frame: HTMLIFrameElement | null; onSend: (v: { text: string; data: unknown; files?: File[] }) => void }) {
   if (!frame) return null;
   const left0 = frame.offsetLeft + frame.clientLeft;
   const top0 = frame.offsetTop + frame.clientTop;

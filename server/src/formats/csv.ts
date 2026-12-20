@@ -108,6 +108,16 @@ export function columnsOf(rows: readonly unknown[]): string[] {
   return cols;
 }
 
+/**
+ * Lignes CSV pour des colonnes fixées (fichier rempli au fil de l'exécution) : l'en-tête (avec le BOM UTF-8 attendu
+ * par Excel) si header, sinon les lignes de données. Chaque ligne se termine par CRLF.
+ */
+export function csvLines(rows: readonly unknown[], columns: readonly string[], delimiter = ';', header = false): string {
+  const quote = (s: string) => (s.includes(delimiter) || /["\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  if (header) return `\ufeff${columns.map(quote).join(delimiter)}\r\n`;
+  return rows.map((r) => `${columns.map((c) => quote(cellText(r && typeof r === 'object' && !Array.isArray(r) ? (r as Row)[c] : null))).join(delimiter)}\r\n`).join('');
+}
+
 /** CSV lisible par Excel (UTF-8 avec BOM, « ; », décimales avec virgule). */
 export function toCsv(rows: readonly unknown[], opts: { delimiter?: string } = {}): string {
   const d = opts.delimiter || ';';

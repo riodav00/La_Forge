@@ -6,6 +6,7 @@ import { findOperation } from '../core/connectors.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import { effectiveNative, type AgentSpec } from './spec.ts';
 import { isTrustedModel, studioSettings } from './settings.ts';
+import { mcpToolInfo } from '../mcp/store.ts';
 
 export interface TrustFactor {
   points: number;
@@ -37,6 +38,11 @@ export function trustScore(spec: AgentSpec, opts: { model?: string | null; audie
       if (s?.personal) personal = true;
       if (t.access === 'read_write') writes++;
       readsSi++;
+    } else if (t.kind === 'mcp') {
+      const m = mcpToolInfo(t.tool);
+      readsSi++;
+      if (m?.tool.effect === 'write') writes++;
+      if (m && m.server.auth.type !== 'oauth') forgeAccount++;
     } else {
       const found = findOperation(t.operation);
       readsSi++;

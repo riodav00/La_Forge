@@ -21,6 +21,7 @@ import { toolErrorRoutes } from './toolErrorRoutes.ts';
 import { capabilityAdminRoutes } from './capabilityAdminRoutes.ts';
 import { connectorRoutes } from './connectorRoutes.ts';
 import { oauthRoutes } from './oauthRoutes.ts';
+import { mcpRoutes } from './mcpRoutes.ts';
 import { userRoutes } from './userRoutes.ts';
 import { workflowRoutes } from './workflowRoutes.ts';
 import { studioRoutes } from '../studio/routes.ts';
@@ -52,6 +53,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   capabilityAdminRoutes(app);
   connectorRoutes(app);
   oauthRoutes(app);
+  mcpRoutes(app);
   workflowRoutes(app);
   // Studio (ADR-003) : routes toujours déclarées, inactives tant que l'administration ne l'ouvre pas.
   studioRoutes(app);

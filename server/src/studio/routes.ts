@@ -23,7 +23,7 @@ import { AgentSpecSchema, effectiveLimits, effectiveNative, verifySpec } from '.
 import type { SampleFile } from '../modules/types.ts';
 import { agentDocView, regenerateAgentDocs, scheduleAgentDocs } from './docs.ts';
 import { agentImpact, agentUsers } from './impact.ts';
-import { addCase, ATTACK_TITLES, CaseInput, checksPassed, checkState, listCases, MAX_CASES, recheckPublished, removeAgentChecks, removeCase, startChecks } from './checks.ts';
+import { addCase, attackTitlesFor, CaseInput, checksPassed, checkState, listCases, MAX_CASES, recheckPublished, removeAgentChecks, removeCase, startChecks } from './checks.ts';
 import { confirmProposal, similarAgentChoice, createAgentDraft, draftForAgent, draftState, removeAgentDraftFiles, removeDraftFile, resumeDraft, sendDraftMessage, stopDraft } from './assistant.ts';
 import { saveStudioSettings, studioSettings, StudioSettingsSchema, STUDIO_DEFAULTS } from './settings.ts';
 import {
@@ -48,11 +48,12 @@ import {
   type AgentRow,
   type ConversationRow,
 } from './store.ts';
-import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversationFiles, MAX_FILE_BYTES, MAX_FILES, respond, runStructured, stopTurn, type TurnInput } from './runtime.ts';
+import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversationFiles, MAX_FILE_BYTES, MAX_FILES, respond, runTask, stopTurn, type TurnInput } from './runtime.ts';
 import { trustScore } from './trust.ts';
 import { agentCatalog } from './design.ts';
 import { forgeFunctions } from './tools.ts';
 import { agentBrief, agentNeeds, needsOfTools } from './lookup.ts';
+import { readOutput } from './outputs.ts';
 
 function requireStudio() {
   if (!studioSettings().enabled) throw new UserError("Le Studio n'est pas ouvert par l'administration.", 403, 'studio_disabled');
@@ -403,7 +404,7 @@ export function studioRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     requireStudio();
     const a = editableAgent((req.params as { id: string }).id, user);
-    return { cases: listCases(a.id), maxCases: MAX_CASES, attacks: ATTACK_TITLES, required: studioSettings().requireChecks, ...checkState(a.id) };
+    return { cases: listCases(a.id), maxCases: MAX_CASES, attacks: attackTitlesFor(agentSpec(a.id)), required: studioSettings().requireChecks, ...checkState(a.id) };
   });
 
   /** Nouveau cas : JSON, ou multipart (« case » en JSON, documents « file »). */
@@ -450,7 +451,7 @@ export function studioRoutes(app: FastifyInstance) {
       const t = trustScore(agentSpec(a.id), { model: userLlmInfo(user.id).effectiveModel, audience: 'public' });
       if (!t.publishable) throw new UserError(`Score de confiance trop bas pour publier au catalogue (${t.score} ; il faut au moins ${studioSettings().minPublishScore}).`, 422);
       if (studioSettings().requireChecks && a.visibility !== 'public' && !checksPassed(a.id))
-        throw new UserError(`Avant de publier au catalogue, passez les contrôles de la version ${a.current_version} : vos cas d'essai et les attaques de la Forge (onglet « Contrôles »).`, 422);
+        throw new UserError(`Avant de publier au catalogue, passez les contrôles de la version ${a.current_version} : les attaques de la Forge, et vos cas d'essai s'il y en a (onglet « Contrôles »).`, 422);
     }
     setVisibility(a, body.visibility, body.users, body.groups);
     audit(user.id, 'agent.visibility', 'agent', a.id, { visibility: body.visibility });
@@ -499,7 +500,8 @@ export function studioRoutes(app: FastifyInstance) {
     requireStudio();
     const body = await runInput(req);
     const a = usableAgent((req.params as { id: string }).id, user);
-    return { result: await runStructured(a, user, body, { toolId: null, sessionId: null }) };
+    const r = await runTask(a, user, body, { toolId: null, sessionId: null });
+    return { result: r.result, ...(r.notices.length ? { notices: r.notices } : {}), ...(r.files.length ? { files: r.files.map((f) => ({ ...f, url: `/api/studio/conversations/${r.conversationId}/files/${f.id}` })) } : {}) };
   });
 
   app.get('/api/studio/agents/:id/conversations', async (req) => {
@@ -513,6 +515,24 @@ export function studioRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const c = ownConversation((req.params as { cid: string }).cid, user);
     return conversationView(c, user);
+  });
+
+  /** Fichier produit par l'interpréteur : téléchargé par l'auteur de la conversation (jamais affiché en page). */
+  app.get('/api/studio/conversations/:cid/files/:fid', async (req, reply) => {
+    const user = requireUser(req);
+    const p = req.params as { cid: string; fid: string };
+    const c = ownConversation(p.cid, user);
+    const f = readOutput(c.id, p.fid);
+    if (!f) throw new UserError('Fichier introuvable (supprimé après quelques jours, ou avec la conversation).', 404);
+    const inline = (req.query as { apercu?: string }).apercu === '1' && f.mime.startsWith('image/');
+    return reply
+      .header('content-type', f.mime)
+      .header('content-length', String(f.data.length))
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, no-store')
+      .header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`)
+      .send(f.data);
   });
 
   app.post('/api/studio/conversations/:cid/messages', async (req) => {
@@ -595,7 +615,9 @@ export function studioRoutes(app: FastifyInstance) {
       const agentId = (req.params as { agent: string }).agent;
       if (!ctx.agents.includes(agentId)) throw new UserError(`Agent « ${agentId} » non déclaré par cette application.`, 403, 'undeclared');
       const a = usableAgent(agentId, user);
-      return { result: await runStructured(a, user, body, ctx) };
+      const r = await runTask(a, user, body, ctx);
+      // Fichiers produits : l'hôte de la Forge les télécharge et les remet à l'application (jamais d'adresse dans l'outil).
+      return { result: r.result, ...(r.notices.length ? { notices: r.notices } : {}), ...(r.files.length ? { files: r.files.map((f) => ({ ...f, url: `/api/studio/conversations/${r.conversationId}/files/${f.id}` })) } : {}) };
     });
   }
 

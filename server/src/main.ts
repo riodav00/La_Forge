@@ -15,6 +15,7 @@ import { purgeToolErrors } from './core/toolErrors.ts';
 import { loadPrompts } from './core/promptTemplates.ts';
 import { migrateStudio } from './studio/store.ts';
 import { recoverInterruptedTurns } from './studio/runtime.ts';
+import { purgeOutputs } from './studio/outputs.ts';
 import { studioSettings } from './studio/settings.ts';
 import { startRecheckTimer } from './studio/checks.ts';
 import { one } from './core/db.ts';
@@ -39,6 +40,9 @@ async function main() {
   if (turns) console.log(`  ${turns} réponse(s) d'agent interrompue(s) par l'arrêt du serveur.`);
   purgeRuns();
   purgeToolErrors();
+  const outputs = purgeOutputs();
+  if (outputs) console.log(`  ${outputs} fichier(s) produit(s) par les agents effacé(s) (conservation dépassée).`);
+  setInterval(() => purgeOutputs(), 6 * 3_600_000).unref();
   const storage = cleanupToolStorage();
   if (storage.removed) console.log(`  Espaces de stockage : ${storage.removed} fichier(s) orphelin(s) supprimé(s).`);
   if (storage.missing) console.log(`  Espaces de stockage : ${storage.missing} fichier(s) manquant(s) sur disque (voir data/tool-storage).`);

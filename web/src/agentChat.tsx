@@ -19,6 +19,7 @@ export type AgentMessage =
   | { id: number; at: string; role: 'assistant'; text: string; json?: unknown; costUsd?: number | null; model?: string; native?: string[] }
   | { id: number; at: string; role: 'tool'; label: string; ok: boolean; write: boolean; confirmed: boolean | null }
   | { id: number; at: string; role: 'event'; kind: 'connect'; text: string; connector: string; name: string }
+  | { id: number; at: string; role: 'file'; fileId: string | null; name: string; mime: string; size: number; rejected?: string }
   | { id: number; at: string; role: 'event'; kind: 'guard' | 'error' | 'budget' | 'confirm' | 'refused' | 'info'; text: string };
 
 export interface ConversationView {
@@ -49,7 +50,7 @@ export function AgentConversation({
   conversationId: string;
   title?: string | null;
   /** Présent dans une application : bouton « Envoyer à l'application » sous chaque réponse. */
-  onSendToApp?: (value: { text: string; data: unknown }) => void;
+  onSendToApp?: (value: { text: string; data: unknown; files?: File[] }) => void;
   compact?: boolean;
   /** Volet d'essai du Studio : coût et modèle de chaque réponse. */
   showCost?: boolean;
@@ -189,6 +190,7 @@ export function AgentConversation({
                 </div>
               </div>
             );
+          if (m.role === 'file') return <ProducedFileCard key={m.id} conversationId={conversationId} file={m} onSendToApp={onSendToApp} />;
           if (m.role === 'tool')
             return (
               <div key={m.id} className={`agent-outil${m.ok ? '' : ' echec'}`}>
@@ -279,6 +281,62 @@ function ConnectEvent({ connector, name, text }: { connector: string; name: stri
           Se connecter à « {name} »
         </button>
       )}
+      {problem && <div className="aide">{problem}</div>}
+    </div>
+  );
+}
+
+const formatSize = (n: number) => (n < 1024 ? `${n} o` : n < 1024 * 1024 ? `${Math.round(n / 1024)} Ko` : `${(n / 1024 / 1024).toFixed(1)} Mo`);
+
+/**
+ * Fichier produit par l'interpréteur de code, rapatrié et contrôlé par la Forge : téléchargement (aperçu pour une
+ * image), ou motif du refus. Dans une application : « Envoyer à l'application » lui remet le fichier.
+ */
+function ProducedFileCard({
+  conversationId,
+  file,
+  onSendToApp,
+}: {
+  conversationId: string;
+  file: Extract<AgentMessage, { role: 'file' }>;
+  onSendToApp?: (value: { text: string; data: unknown; files?: File[] }) => void;
+}) {
+  const [sent, setSent] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  if (!file.fileId)
+    return (
+      <div className="agent-fichier refuse">
+        <strong>{file.name}</strong> — fichier produit par l’agent, refusé par la Forge : {file.rejected}
+      </div>
+    );
+  const url = `/api/studio/conversations/${conversationId}/files/${file.fileId}`;
+  const send = async () => {
+    setProblem(null);
+    try {
+      const res = await fetch(url, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`fichier indisponible (${res.status})`);
+      onSendToApp?.({ text: '', data: null, files: [new File([await res.blob()], file.name, { type: file.mime })] });
+      setSent(true);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
+  return (
+    <div className="agent-fichier">
+      {file.mime.startsWith('image/') && <img src={`${url}?apercu=1`} alt={file.name} className="agent-fichier-apercu" />}
+      <div className="agent-fichier-ligne">
+        <span className="agent-fichier-nom" title="Fichier produit par l’agent, contrôlé par la Forge">
+          {file.name} <span className="aide">· {formatSize(file.size)}</span>
+        </span>
+        <a className="btn secondaire petit" href={url} download={file.name}>
+          Télécharger
+        </a>
+        {onSendToApp && (
+          <button type="button" className="btn secondaire petit" disabled={sent} onClick={() => void send()}>
+            {sent ? 'Envoyé à l’application' : 'Envoyer à l’application'}
+          </button>
+        )}
+      </div>
       {problem && <div className="aide">{problem}</div>}
     </div>
   );

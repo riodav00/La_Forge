@@ -5,6 +5,8 @@ import { ConditionInput, ValueInput, type ValueCtx } from './ValueInput.tsx';
 import { connectorTitle } from './ConnectorPalette.tsx';
 import {
   AGGREGATE_LABEL,
+  agentResultKind,
+  type AgentResultKind,
   FORMAT_LABEL,
   OPERATION_LABEL,
   RECOVERABLE,
@@ -283,6 +285,28 @@ export function StepForm(p: FormProps<Step>) {
     case 'agent':
       body = <AgentForm {...(p as FormProps<StepOf<'agent'>>)} />;
       break;
+    case 'append':
+      body = (
+        <>
+          <Field label="Nom de la liste" hint={`Lue ensuite dans vars.${step.list || 'nom'} ; plusieurs cartes peuvent ajouter à la même liste (ex. une ligne normale, une ligne d’alerte).`}>
+            <input
+              type="text"
+              className="mono"
+              maxLength={32}
+              value={step.list}
+              onChange={(e) => onChange({ ...step, list: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '') })}
+            />
+          </Field>
+          <AppendFields step={step} ctx={ctx} onChange={(x) => onChange({ ...step, ...x })} />
+          <p className="aide">
+            La liste reste en mémoire pendant l’exécution : à la fin, déposez-la en une fois (« Déposer un fichier », contenu vars.{step.list || 'nom'}). Pour de gros volumes, préférez « Ajouter à un fichier ».
+          </p>
+        </>
+      );
+      break;
+    case 'append_file':
+      body = <AppendFileForm {...(p as FormProps<StepOf<'append_file'>>)} />;
+      break;
   }
   return (
     <div className="formulaire-etape">
@@ -349,6 +373,87 @@ function OnErrorField({ step, ctx, onChange }: { step: RecoverableStep; ctx: Val
         </Field>
       )}
     </div>
+  );
+}
+
+type AppendPart = Pick<StepOf<'append'>, 'add' | 'value' | 'columns'>;
+
+/** Ce qu'on ajoute : une ligne (colonnes nommées, ou une valeur) ou toutes les lignes d'une liste. */
+function AppendFields({ step, ctx, onChange }: { step: AppendPart; ctx: ValueCtx; onChange: (x: Partial<AppendPart>) => void }) {
+  return (
+    <>
+      <Field label="Ajouter">
+        <select
+          value={step.add}
+          onChange={(e) =>
+            onChange(e.target.value === 'rows' ? { add: 'rows', value: step.value ?? ref('steps'), columns: {} } : { add: 'row', value: undefined, columns: Object.keys(step.columns).length ? step.columns : { colonne: lit('') } })
+          }
+        >
+          <option value="row">Une ligne (ses colonnes)</option>
+          <option value="rows">Toutes les lignes d’une liste</option>
+        </select>
+      </Field>
+      {step.add === 'rows' ? (
+        <Field label="Lignes à ajouter" hint="Une liste : lignes lues dans un fichier, résultat d’un traitement, d’un agent…">
+          <ValueInput value={step.value} onChange={(value) => onChange({ value })} ctx={ctx} />
+        </Field>
+      ) : (
+        <Field label="Colonnes de la ligne" hint="Une colonne par valeur (nom du fichier, montant…).">
+          <PairsInput values={step.columns} onChange={(columns) => onChange({ columns })} ctx={ctx} columns />
+        </Field>
+      )}
+      {step.add === 'rows' && (
+        <Field label="Colonnes ajoutées à chaque ligne (facultatif)" hint="Ex. « Source » = le nom du fichier en cours.">
+          <PairsInput values={step.columns} onChange={(columns) => onChange({ columns })} ctx={ctx} columns allowEmpty addLabel="colonne" />
+        </Field>
+      )}
+    </>
+  );
+}
+
+/** « Ajouter à un fichier » : un CSV ou un Excel écrit au fur et à mesure, visible sous son nom à la fin seulement. */
+function AppendFileForm({ step, plan, ctx, onChange }: FormProps<StepOf<'append_file'>>) {
+  const setFormat = (as: 'csv' | 'excel') => {
+    let path = step.path;
+    const ext = as === 'excel' ? '.xlsx' : '.csv';
+    if (path.kind === 'literal' && typeof path.value === 'string' && !path.value.toLowerCase().endsWith(ext)) path = lit(`${path.value.replace(/\.[^./\\]*$/, '') || 'fusion'}${ext}`);
+    onChange({ ...step, as, path, delimiter: undefined, sheet: undefined });
+  };
+  return (
+    <>
+      <Field label="Emplacement">
+        <LocationSelect plan={plan} value={step.location} need="write" onChange={(location) => onChange({ ...step, location })} />
+      </Field>
+      <Field label="Format" hint={step.as === 'csv' ? 'Écrit au fil de l’eau : les colonnes sont fixées par les premières lignes.' : 'Construit à la fin de l’exécution : les colonnes peuvent varier d’une ligne à l’autre.'}>
+        <select value={step.as} onChange={(e) => setFormat(e.target.value === 'excel' ? 'excel' : 'csv')}>
+          <option value="csv">CSV (.csv)</option>
+          <option value="excel">Excel (.xlsx)</option>
+        </select>
+      </Field>
+      <Field label="Nom du fichier" hint="Plusieurs cartes qui visent le même fichier y ajoutent toutes leurs lignes.">
+        <ValueInput value={step.path} onChange={(path) => onChange({ ...step, path })} ctx={ctx} kinds={['literal', 'template', 'ref', 'calc']} />
+      </Field>
+      <AppendFields step={step} ctx={ctx} onChange={(x) => onChange({ ...step, ...x })} />
+      {step.as === 'csv' && (
+        <Field label="Séparateur">
+          <select value={step.delimiter ?? ''} onChange={(e) => onChange({ ...step, delimiter: e.target.value || undefined })}>
+            <option value="">Point-virgule (Excel en France)</option>
+            <option value=",">Virgule</option>
+            <option value={'\t'}>Tabulation</option>
+            <option value="|">Barre verticale</option>
+          </select>
+        </Field>
+      )}
+      {step.as === 'excel' && (
+        <Field label="Nom de la feuille (facultatif)">
+          <input type="text" maxLength={31} value={step.sheet ?? ''} onChange={(e) => onChange({ ...step, sheet: e.target.value || undefined })} />
+        </Field>
+      )}
+      <IfExistsField value={step.if_exists} onChange={(if_exists) => onChange({ ...step, if_exists })} />
+      <p className="aide">
+        Le fichier n’apparaît dans l’emplacement qu’à la fin d’une exécution réussie ; en cas d’échec, rien n’est déposé. Résultat : steps.{step.id}.total, .fichier.
+      </p>
+    </>
   );
 }
 
@@ -496,18 +601,26 @@ function StoreSelect({ step, catalog, write, onPick }: { step: { tool: string; s
   );
 }
 
-/** Étape « Confier à un agent IA » : l'agent, ses paramètres et les documents à lui confier. */
+const RESULT_LABEL: Record<AgentResultKind, string> = { json: 'Champs structurés (JSON)', text: 'Texte rédigé', files: 'Fichiers produits' };
+const RESULT_HINT: Record<AgentResultKind, string> = {
+  json: 'Les champs de la fiche de l’agent, réutilisables un par un dans les cartes suivantes.',
+  text: 'Une réponse rédigée, lue ensuite dans « reponse ».',
+  files: 'Les fichiers que l’agent produit avec l’interpréteur de code (Excel, CSV, graphique…), déposés dans un emplacement ; son message dans « reponse ».',
+};
+
+/** Étape « Confier à un agent IA » : l'agent, ce qu'on en attend, ses paramètres et les documents à lui confier. */
 function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'agent'>>) {
   const agents = catalog.agents ?? [];
   const agent = agents.find((a) => a.id === step.agent);
   const readable = plan.locations.filter((l) => l.access !== 'write');
   const docs = step.documents;
   const setDoc = (i: number, d: StepOf<'agent'>['documents'][number]) => onChange({ ...step, documents: docs.map((x, j) => (j === i ? d : x)) });
+  const kind = agentResultKind(step, agent);
   return (
     <>
-      <Field label="Agent IA" hint="Agents du Studio qui rendent un résultat structuré, utilisés avec vos droits.">
+      <Field label="Agent IA" hint="Agents du Studio que vous pouvez utiliser, avec vos droits.">
         <select value={step.agent} onChange={(e) => onChange({ ...step, agent: e.target.value })}>
-          {!agent && <option value={step.agent}>{step.agent} (introuvable ou sans résultat structuré)</option>}
+          {!agent && <option value={step.agent}>{step.agent} (introuvable)</option>}
           {agents.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
@@ -516,9 +629,41 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
         </select>
         {agent?.description && <span className="aide">{agent.description}</span>}
       </Field>
-      {agent && (
+      <Field label="Résultat attendu" hint={RESULT_HINT[kind]}>
+        <div className="choix-source" role="radiogroup" aria-label="Résultat attendu">
+          {(['json', 'text', 'files'] as const).map((k) => {
+            const why = k === 'json' && agent && !agent.structured ? 'Cet agent ne rend pas de résultat structuré (à ouvrir dans sa fiche, onglet Usages).' : k === 'files' && agent && !agent.interpreter ? 'Cet agent n’utilise pas l’interpréteur de code : il ne produit pas de fichier (à activer dans sa fiche).' : null;
+            return (
+              <label key={k} className={`case${kind === k ? ' choisi' : ''}${why ? ' indisponible' : ''}`} title={why ?? undefined}>
+                <input
+                  type="radio"
+                  name={`resultat-${step.id}`}
+                  checked={kind === k}
+                  disabled={Boolean(why) && kind !== k}
+                  onChange={() => {
+                    const writable = plan.locations.find((l) => l.access !== 'read');
+                    onChange({ ...step, result: k, ...(k === 'files' && !step.files_to && writable ? { files_to: writable.id } : {}) });
+                  }}
+                />
+                {RESULT_LABEL[k]}
+              </label>
+            );
+          })}
+        </div>
+        {agent && (!agent.structured || !agent.interpreter) && (
+          <span className="aide">
+            {[
+              !agent.structured && 'Champs structurés : cet agent ne rend pas de résultat structuré (fiche de l’agent › Réglages › Usages).',
+              !agent.interpreter && 'Fichiers produits : cet agent ne produit pas de fichier ; activez « Fichiers produits » dans sa fiche (Réglages › Usages).',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          </span>
+        )}
+      </Field>
+      {agent && kind === 'json' && agent.structured && (
         <div className="aide">
-          Résultat : {agent.shape} — à réutiliser ensuite avec steps.{step.id}.{agent.paths.find((p) => p.includes('.0.')) ?? agent.paths[0]}.
+          Champs : {agent.shape} — à réutiliser ensuite avec steps.{step.id}.{agent.paths.find((p) => p.includes('.0.')) ?? agent.paths[0]}.
           {agent.paths.some((p) => p.includes('.0.')) && ' Une liste d’objets se parcourt avec « Pour chaque élément » ou se traite avec « Traiter une liste ».'}
         </div>
       )}
@@ -530,7 +675,7 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
         hint={
           agent && !agent.documents
             ? 'Cet agent ne lit pas de documents.'
-            : `5 au plus : ${(catalog.agentDocuments ?? []).join(' ')}. Ils sont lus dans un emplacement du workflow au moment de l'étape.`
+            : `${(catalog.agentDocuments ?? []).join(' ')}. Un fichier, ou tous les fichiers d’une liste (fichiers listés : 20 au plus par demande, au-delà découpez la liste avec le calcul « Découper en paquets » et une boucle). Ils sont lus dans un emplacement du workflow au moment de l'étape.`
         }
       >
         {docs.map((d, i) => (
@@ -543,7 +688,19 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
                 </option>
               ))}
             </select>
-            <ValueInput value={d.path} onChange={(path) => setDoc(i, { ...d, path })} ctx={ctx} />
+            <select
+              value={d.list ? 'list' : 'path'}
+              aria-label="Un fichier ou une liste"
+              onChange={(e) => setDoc(i, e.target.value === 'list' ? { location: d.location, list: d.path?.kind === 'ref' ? d.path : ref('steps') } : { location: d.location, path: lit('') })}
+            >
+              <option value="path">Un fichier</option>
+              <option value="list">Les fichiers d’une liste</option>
+            </select>
+            {d.list ? (
+              <ValueInput value={d.list} onChange={(list) => setDoc(i, { location: d.location, list })} ctx={ctx} />
+            ) : (
+              <ValueInput value={d.path} onChange={(path) => setDoc(i, { location: d.location, path })} ctx={ctx} />
+            )}
             <button type="button" className="btn lien" title="Retirer" onClick={() => onChange({ ...step, documents: docs.filter((_, j) => j !== i) })}>
               <IconX />
             </button>
@@ -561,6 +718,23 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
           </button>
         )}
       </Field>
+      {(kind === 'files' || agent?.interpreter || step.files_to) && (
+        <Field
+          label={kind === 'files' ? 'Déposer les fichiers dans' : 'Fichiers produits par l’agent'}
+          hint={`Ses fichiers (tableau, graphique…), contrôlés par la Forge, sont déposés ici sous leur nom (jamais d’écrasement). Ils sont listés ensuite dans steps.${step.id}.fichiers.`}
+        >
+          <select value={step.files_to ?? ''} onChange={(e) => onChange({ ...step, files_to: e.target.value || undefined })}>
+            {kind === 'files' ? !step.files_to && <option value="">Choisissez un emplacement</option> : <option value="">Ne pas les garder</option>}
+            {plan.locations
+              .filter((l) => l.access !== 'read')
+              .map((l) => (
+                <option key={l.id} value={l.id}>
+                  Déposer dans « {l.label} »
+                </option>
+              ))}
+          </select>
+        </Field>
+      )}
       <p className="aide">
         Chaque passage sur cette carte est une demande à l’IA (coût compté dans le bilan, simulations comprises). L’agent ne modifie aucune donnée : déposez ou
         enregistrez son résultat avec les cartes suivantes.

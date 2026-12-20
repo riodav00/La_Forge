@@ -58,6 +58,7 @@ Ci-dessous, les champs d'un connecteur, tels qu'en mode expert :
 | `apiVersion`, `docsUrl` | version de l'API décrite et lien vers sa documentation |
 | `auth` | `none` · `api-key` (`in: header\|query`, `name`, `secret`) · `bearer` (`secret`) · `oauth2-client-credentials` · `oauth2-authorization-code` (voir « OAuth 2.0 ») · `entra-delegated` (`scopes`) |
 | `skills` | facultatif : skills autorisés pour ce connecteur (sinon, tous ceux qui ouvrent l'accès « connecteurs ») |
+| `usableBy` | facultatif : `apps`, `workflows`, `agents` — où le connecteur est utilisable. Absent : règle historique (`skills`, où les valeurs `workflows` et `agents` ouvrent le connecteur à ces outils), sinon partout |
 | `timeoutMs`, `maxResponseKb` | délai et taille maximale de la réponse |
 | `limits` | `perUserPerMinute`, `perUserPerDay` (quotas par utilisateur), `maxPerSecond` (débit total vers le fournisseur) |
 | `operations[]` | voir ci-dessous |
@@ -67,8 +68,9 @@ Chaque opération décrit :
 | Champ | Rôle |
 |---|---|
 | `id`, `label`, `description` | identifiant (`connecteur.operation` dans le code de l'outil) et libellés |
-| `method`, `path` | `GET` uniquement à ce stade. Chemin relatif ; `{nom}` est remplacé par l'entrée **obligatoire** de même nom (minuscules, chiffres, `_`), encodée. Toute autre variable (`{userId}`…) est refusée à l'enregistrement : la renommer comme une entrée, ou écrire dans le chemin la valeur fixe que donne la documentation (ex. valeur désignant l'utilisateur connecté). L'assistant rapproche lui-même `{userId}` de l'entrée `user_id` (ou de celle dont `param` vaut `userId`) |
-| `input` | entrées permises : `type` (`string`, `integer`, `number`, `boolean`), `required`, `minLength`, `maxLength` (200 par défaut), `pattern`, `enum`, `min`, `max`, `param` (nom envoyé à l'API). **Tout autre paramètre est refusé.** |
+| `method`, `path` | `GET` (lecture) ou `POST`, `PUT`, `PATCH`, `DELETE` (modification). Chemin relatif ; `{nom}` est remplacé par l'entrée **obligatoire** de même nom (minuscules, chiffres, `_`), encodée. Toute autre variable (`{userId}`…) est refusée à l'enregistrement : la renommer comme une entrée, ou écrire dans le chemin la valeur fixe que donne la documentation (ex. valeur désignant l'utilisateur connecté). L'assistant rapproche lui-même `{userId}` de l'entrée `user_id` (ou de celle dont `param` vaut `userId`) |
+| `effect` | `read` (GET) ou `write` (autres méthodes), obligatoirement cohérent avec la méthode. Une opération `write` n'est **jamais** ouverte aux applications ; dans un agent, l'utilisateur confirme **chaque** appel ; dans un workflow, elle n'est pas faite en simulation (résultat `simule: true`) et figure parmi les modifications confirmées au lancement réel. Elle n'est **jamais rejouée** après un échec (risque de doublon). La passerelle refuse elle-même une modification sans contexte d'écriture (`write_not_confirmed`) |
+| `input` | entrées permises : `type` (`string`, `integer`, `number`, `boolean`), `required`, `minLength`, `maxLength` (200 par défaut), `pattern`, `enum`, `min`, `max`, `param` (nom envoyé à l'API), `in` (`query` par défaut, ou `body` : champ du corps JSON, pour une modification). **Tout autre paramètre est refusé.** |
 | `output.pick` | **facultatif**. Sans lui, la réponse est transmise **en entier**. Avec lui, la réponse est restreinte aux champs listés (`total`, `items[].code`, `items[].adresse.ville`), sur décision de la DSI, par exemple pour une API interne qui renvoie plus que nécessaire. |
 | `output.fields` | **facultatif** : description des champs utiles, pour l'IA qui écrit l'outil. Ne filtre rien. |
 | `withFolderData` | `true` si l'opération peut servir dans un outil qui **lit aussi un dossier** : les données lues peuvent alors partir vers l'API. Valeur par défaut : `false`, et la déclaration est refusée. |
@@ -299,8 +301,9 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
 
 ## Pas encore fait
 
-- **Écriture et envoi** (`effect: create`, `send`) : ils demanderont une confirmation affichée par l'hôte, hors de
-  l'iframe, et un jeton signé à usage unique (ADR, N2 et N3).
+- **Écriture depuis une application** : refusée (seuls les agents, avec confirmation, et les workflows, au lancement
+  réel confirmé, modifient un service). L'assistant d'import OpenAPI ne propose encore que les lectures : une
+  opération de modification se déclare dans le formulaire (méthode, entrées « corps JSON »).
 - **Validation par un administrateur avant publication** des outils qui utilisent un connecteur. Elle deviendra nécessaire
   avec les droits délégués, quand un outil partagé agira avec les droits de chaque utilisateur.
 - **Entra ID** (droits délégués, consentement administrateur) et **Azure Key Vault**. Entra ID deviendra un préréglage de

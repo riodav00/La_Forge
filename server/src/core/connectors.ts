@@ -37,6 +37,8 @@ const InputFieldSchema = z
     required: z.boolean().default(false),
     /** Nom du paramètre envoyé à l'API, s'il diffère du nom vu par l'outil. */
     param: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/).optional(),
+    /** Où l'entrée est envoyée (écriture) : chemin ou requête (par défaut), ou champ du corps JSON. */
+    in: z.enum(['query', 'body']).optional(),
     minLength: z.number().int().min(0).optional(),
     maxLength: z.number().int().min(1).max(2000).default(200),
     pattern: z.string().max(200).optional(),
@@ -51,14 +53,19 @@ const OperationSchema = z
     id: z.string().regex(OP_ID, 'identifiant en minuscules, sans espace (ex. "lire_fiche")'),
     label: z.string().min(1).max(120),
     description: z.string().max(1000).default(''),
-    method: z.literal('GET'),
+    /** GET : lecture ; POST, PUT, PATCH, DELETE : modification (effect « write »), confirmée par l'utilisateur. */
+    method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
     /** Chemin relatif à baseUrl ; « {nom} » est remplacé par l'entrée de même nom (encodée). */
     path: z
       .string()
       .regex(/^\/[A-Za-z0-9/_.{}-]*$/, 'chemin commençant par « / »')
       .refine((p) => !p.includes('..'), 'chemin sans « .. »'),
-    /** Seule la lecture existe à ce stade : la création et l'envoi demanderont une confirmation par l'utilisateur. */
-    effect: z.literal('read').default('read'),
+    /**
+     * read : consultation ; write : modifie des données du service (création, envoi, suppression). Une écriture est
+     * toujours confirmée par l'utilisateur (agent), jamais faite en simulation (workflow), jamais ouverte aux applications.
+     * Doit correspondre à la méthode (GET ⇔ read).
+     */
+    effect: z.enum(['read', 'write']).default('read'),
     input: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), InputFieldSchema).default({}),
     /**
      * Réponse transmise à l'outil. Par défaut : la réponse complète de l'API (lecture).
@@ -164,6 +171,11 @@ const ConnectorSchema = z
     auth: AuthSchema.default({ type: 'none' }),
     /** Skills autorisés à utiliser ce connecteur (absent : tous ceux qui ouvrent l'accès « connector »). */
     skills: z.array(z.string()).optional(),
+    /**
+     * Où le connecteur est utilisable : applications, workflows, agents (absent : partout, sauf restriction par
+     * « skills »). Les opérations d'écriture ne sont jamais ouvertes aux applications.
+     */
+    usableBy: z.array(z.enum(['apps', 'workflows', 'agents'])).min(1).max(3).optional(),
     timeoutMs: z.number().int().min(1000).max(60_000).default(10_000),
     /**
      * Nouvelles tentatives après un délai dépassé, une coupure réseau, un service saturé (429) ou en erreur (5xx) ;
@@ -196,6 +208,10 @@ const ConnectorSchema = z
       if (!SECRET_NAME.test(name))
         ctx.addIssue({ code: 'custom', message: `${c.id} : le nom du secret doit commencer par CONNECTOR_ (ex. CONNECTOR_ANNUAIRE_KEY), reçu « ${name} »` });
     for (const o of c.operations) {
+      if ((o.method === 'GET') !== (o.effect === 'read'))
+        ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : ${o.method === 'GET' ? 'une lecture (GET) a l’effet « read »' : `une modification (${o.method}) a l’effet « write »`}` });
+      for (const [name, f] of Object.entries(o.input))
+        if (f.in === 'body' && o.method === 'GET') ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id}.${name} : pas de corps pour une lecture (GET)` });
       for (const m of o.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)) {
         if (!o.input[m[1]]?.required) ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : « {${m[1]}} » doit être une entrée obligatoire` });
       }
@@ -541,12 +557,23 @@ export function connectorAvailability(c: Connector, opts: { test?: boolean } = {
   return { available: true, reason: null };
 }
 
+/**
+ * Le connecteur est-il ouvert à cet usage ? « usableBy » s'il est renseigné ; sinon l'ancien champ « skills » (qui
+ * nommait « workflows » et « agents » comme des skills) ; sinon partout.
+ */
+export function connectorUsableBy(c: Pick<Connector, 'usableBy' | 'skills'>, use: 'apps' | 'workflows' | 'agents', skillId?: string): boolean {
+  if (c.usableBy) return c.usableBy.includes(use);
+  if (!c.skills) return true;
+  return use === 'apps' ? (skillId ? c.skills.includes(skillId) : true) : c.skills.includes(use);
+}
+
 /** Opérations qu'un outil de ce skill peut déclarer : accès « connector » ouvert, connecteur disponible et permis au skill. */
 export function allowedOperations(skill: Pick<Skill, 'id' | 'capabilities'> | undefined, doc: ConnectorsDoc = currentConnectors().content): string[] {
   if (!skill || !allowedCapabilities(skill).includes('connector')) return [];
   return doc.connectors
-    .filter((c) => (!c.skills || c.skills.includes(skill.id)) && connectorAvailability(c).available)
-    .flatMap((c) => c.operations.map((o) => `${c.id}.${o.id}`));
+    .filter((c) => connectorUsableBy(c, 'apps', skill.id) && connectorAvailability(c).available)
+    // Une application ne modifie jamais un service : seules les lectures lui sont ouvertes.
+    .flatMap((c) => c.operations.filter((o) => o.effect === 'read').map((o) => `${c.id}.${o.id}`));
 }
 
 /**
@@ -580,7 +607,7 @@ export interface OperationInfo {
   provider: string;
   label: string;
   description: string;
-  effect: 'read';
+  effect: 'read' | 'write';
   available: boolean;
   reason: string | null;
   /** Identifiant du connecteur, et s'il demande à chaque utilisateur de se connecter (OAuth 2.0 Authorization Code). */

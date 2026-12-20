@@ -7,6 +7,7 @@
 import type { User } from '../core/auth.ts';
 import { currentConnectors, needsUserAuthorization } from '../core/connectors.ts';
 import { connectionStatuses } from '../connectors/oauth.ts';
+import { mcpOAuthConnectors } from '../mcp/store.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { agentNeeds } from '../studio/lookup.ts';
 import { planAgents, planOperations, type Plan } from './plan.ts';
@@ -34,7 +35,8 @@ export function workflowConnections(plan: Pick<Plan, 'steps'>, user: Pick<User, 
   for (const a of agentNeeds(planAgents(plan)))
     for (const o of a.operations) if (o.userAuthorization && o.effect === 'read') add(o.connectorId).agents.add(a.name);
   if (!wanted.size) return [];
-  const connectors = doc.connectors.filter((c) => wanted.has(c.id));
+  // Serveurs MCP d'un agent (« mcp:<id> ») : même parcours de connexion que les connecteurs.
+  const connectors = [...doc.connectors, ...mcpOAuthConnectors()].filter((c) => wanted.has(c.id));
   return connectionStatuses(user.id, connectors).map((s) => {
     const w = wanted.get(s.connector)!;
     return { connector: s.connector, name: s.name, connected: s.connected, available: s.available, reason: s.reason, direct: w.direct, agents: [...w.agents] };

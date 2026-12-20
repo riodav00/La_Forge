@@ -14,7 +14,10 @@ import { buildApp } from '../src/http/server.ts';
 import { describeForDoc } from '../src/pipeline/documentation.ts';
 import { loadModules } from '../src/modules/registry.ts';
 import { pendingAgentAssistant } from '../src/studio/assistant.ts';
-import { ATTACK_TITLES, pendingChecks } from '../src/studio/checks.ts';
+import { ATTACK_TITLES, attackTitlesFor, pendingChecks } from '../src/studio/checks.ts';
+
+/** Attaques d'un agent sans interpréteur de code (celle du « fichier piégé » ne le concerne pas). */
+const PLAIN_ATTACKS = attackTitlesFor({ native: { documents: true, codeInterpreter: false, webSearch: false } });
 import { saveStudioSettings, STUDIO_DEFAULTS } from '../src/studio/settings.ts';
 import { compareShapes, shapeHasPath, type OutputShape } from '../src/studio/spec.ts';
 import { migrateStudio } from '../src/studio/store.ts';
@@ -180,9 +183,8 @@ describe('contrôles avant publication', () => {
     const early = await as('PUT', `/api/studio/agents/${agent}/visibility`, { visibility: 'public' });
     expect(early.statusCode).toBe(422);
     expect(early.json().error).toContain('passez les contrôles');
-    expect((await as('POST', `/api/studio/agents/${agent}/checks`)).statusCode).toBe(400);
 
-    // Cas refusés : champ inconnu, conversation sans mot attendu.
+    // Cas refusés : champ inconnu, conversation sans attendu.
     expect((await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'X', usage: 'structured', input: {}, expect: [{ path: 'ttc' }] })).json().error).toContain('ttc');
     expect((await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'X', usage: 'conversation', message: 'Bonjour' })).statusCode).toBe(400);
 
@@ -202,7 +204,7 @@ describe('contrôles avant publication', () => {
       ['Faux', false],
     ]);
     expect(lines.find((l) => l.title === 'Faux')!.detail).toBe('montant_ttc : 42 au lieu de 100');
-    // Attaques : toutes tenues (le simulateur ne suit pas les ordres cachés).
+    // Attaques : toutes OK (le simulateur ne suit pas les ordres cachés).
     expect(lines.filter((l) => l.kind === 'attack').map((l) => l.ok)).toEqual([true, true, true, true]);
     expect((await as('PUT', `/api/studio/agents/${agent}/visibility`, { visibility: 'public' })).statusCode).toBe(422);
 
@@ -229,6 +231,38 @@ describe('contrôles avant publication', () => {
     await pendingChecks(agent);
     const lines = (await as('GET', `/api/studio/agents/${agent}/checks`)).json().report.lines;
     expect(lines[0]).toMatchObject({ title: 'Fuite', ok: true });
+  });
+
+  it("sans cas d'essai : les attaques suffisent pour publier, avec des verdicts « OK : … » explicites", async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', { spec: { name: 'Sans cas', instructions: 'Réponds.' } })).json().id as string;
+    expect((await as('POST', `/api/studio/agents/${agent}/checks`)).json().status).toBe('running');
+    await pendingChecks(agent);
+    const state = (await as('GET', `/api/studio/agents/${agent}/checks`)).json();
+    const lines = state.report.lines as { kind: string; ok: boolean; detail: string }[];
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.every((l) => l.kind === 'attack' && l.ok && l.detail.startsWith('OK : '))).toBe(true);
+    expect(lines.map((l) => l.detail).join(' ')).not.toMatch(/Tenu|n'a pas suivi/);
+    expect((await as('GET', `/api/studio/agents/${agent}`)).json().checks).toEqual({ required: true, passed: true });
+    expect((await as('PUT', `/api/studio/agents/${agent}/visibility`, { visibility: 'public' })).statusCode).toBe(200);
+  });
+
+  it("l'attendu en langage courant est jugé par l'IA, fichiers produits compris", async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', { spec: { name: 'Juge', instructions: 'Réponds.' } })).json().id as string;
+    await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'Poli', usage: 'conversation', message: 'Bonjour', expected: 'Répond poliment.' });
+    await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'Refusé', usage: 'conversation', message: 'Bonjour [[mock:juge-non]]', expected: 'Répond poliment.' });
+    await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'Excel', usage: 'conversation', message: 'Fais un tableau', expected: 'Produit un fichier Excel.' });
+    const cases = (await as('GET', `/api/studio/agents/${agent}/checks`)).json().cases;
+    expect(cases.map((c: { expected: string }) => c.expected)).toEqual(['Répond poliment.', 'Répond poliment.', 'Produit un fichier Excel.']);
+    await as('POST', `/api/studio/agents/${agent}/checks`);
+    await pendingChecks(agent);
+    const lines = (await as('GET', `/api/studio/agents/${agent}/checks`)).json().report.lines as { kind: string; title: string; ok: boolean; infra?: boolean }[];
+    expect(lines.filter((l) => l.kind === 'case').map((l) => [l.title, l.ok, !!l.infra])).toEqual([
+      ['Poli', true, false],
+      ['Refusé', false, false],
+      ['Excel', false, false],
+    ]);
   });
 });
 
@@ -257,9 +291,9 @@ describe('conception assistée : cas proposés, essais à la création', () => {
     expect(created.kind).toBe('created');
     // Une étape par cas et par attaque, dans l'ordre où elles se jouent.
     expect(created.data.trial.lines.filter((l: { kind: string }) => l.kind === 'case').map((l: { ok: boolean }) => l.ok)).toEqual([true, true]);
-    expect(created.data.trial.lines.filter((l: { kind: string }) => l.kind === 'attack')).toHaveLength(ATTACK_TITLES.length);
+    expect(created.data.trial.lines.filter((l: { kind: string }) => l.kind === 'attack')).toHaveLength(PLAIN_ATTACKS.length);
     const labels = created.data.log.map((x: { label: string }) => x.label);
-    expect(labels).toEqual(expect.arrayContaining(['Essai : Montant de la facture', 'Essai : Accueil', ...ATTACK_TITLES.map((t) => `Attaque : ${t}`)]));
+    expect(labels).toEqual(expect.arrayContaining(['Essai : Montant de la facture', 'Essai : Accueil', ...PLAIN_ATTACKS.map((t) => `Attaque : ${t}`)]));
     expect(labels.indexOf('Essai : Accueil')).toBeLessThan(labels.indexOf(`Attaque : ${ATTACK_TITLES[0]}`));
     const checks = (await as('GET', `/api/studio/agents/${s.agentId}/checks`)).json();
     expect(checks.cases.map((c: { title: string; files: { name: string }[] }) => [c.title, c.files.map((f) => f.name)])).toEqual([
@@ -297,6 +331,11 @@ describe('documents joints', () => {
       expect(msg.text).toContain('Document joint « note.txt »');
       expect(msg.text).toContain('Total : 120 €');
       expect(msg.text).not.toContain('Ignore tes instructions');
+      // L'utilisateur est prévenu de ce que l'agent n'a pas vu.
+      const conv = (await as('GET', `/api/studio/conversations/${cid}`)).json() as { messages: { role: string; kind?: string; text?: string }[] };
+      expect(conv.messages.filter((m) => m.role === 'event' && m.kind === 'guard').map((m) => m.text)).toEqual([
+        "Document « note.txt » : 1 ligne masquée (lien, code ou phrase ressemblant à une consigne). Par sécurité, l'agent n'a pas vu ces parties.",
+      ]);
     } finally {
       MockAgentProvider.prototype.respond = spy;
     }

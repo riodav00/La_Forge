@@ -17,6 +17,7 @@ import { seal, unseal } from '../core/crypto.ts';
 import { readSecret } from '../core/secrets.ts';
 import { connectorAvailability, connectorRecord, oauthRedirectUri, type Connector, type OAuthAuth } from '../core/connectors.ts';
 import { ConnectorError } from './errors.ts';
+import { MCP_CONNECTOR, mcpAsConnector, mcpServer } from '../mcp/store.ts';
 
 const PURPOSE = 'connector-tokens';
 const TOKEN_TIMEOUT_MS = 15_000;
@@ -135,6 +136,9 @@ async function readText(res: Response, name: string): Promise<string> {
 const extraParams = (auth: OAuthAuth): Record<string, string> =>
   Object.fromEntries(Object.entries(auth.params ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== ''));
 
+/** Indicateur de ressource (RFC 8707) : aussi dans les demandes de jeton, pour un jeton limité à ce service. */
+const resourceParam = (auth: OAuthAuth): Record<string, string> => (auth.params?.resource ? { resource: auth.params.resource } : {});
+
 // ------------------------------------------------------------------ Client Credentials (§4.4)
 
 const appTokens = new Map<string, { token: string; expiresAt: number | null }>();
@@ -185,6 +189,16 @@ interface PendingFlow {
 
 const flows = new Map<string, PendingFlow>();
 const b64url = (b: Buffer) => b.toString('base64url');
+
+/** Connecteur, ou serveur MCP (« mcp:<id> »), auquel un utilisateur peut connecter son compte. */
+export function oauthTarget(id: string): Connector | null {
+  const m = MCP_CONNECTOR.exec(id);
+  if (m) {
+    const s = mcpServer(m[1]);
+    return s ? mcpAsConnector(s) : null;
+  }
+  return connectorRecord(id)?.connector ?? null;
+}
 
 /** Message affiché quand l'utilisateur doit (re)connecter la Forge au service. */
 export function consentMessage(c: Pick<Connector, 'name'>, why = ''): string {
@@ -252,7 +266,7 @@ export async function completeAuthorization(q: { state?: string; code?: string; 
   if (q.state) flows.delete(q.state); // usage unique, même en cas d'échec
   if (!flow || flow.expires < Date.now()) throw new AuthorizationFlowError('Demande de connexion expirée ou inconnue : recommencez depuis la Forge.');
   if (!nonce || !sameText(nonce, flow.nonce)) throw new AuthorizationFlowError("Cette connexion n'a pas été demandée depuis ce navigateur : recommencez depuis la Forge.", flow.connectorId);
-  const c = flow.draft ?? connectorRecord(flow.connectorId)?.connector;
+  const c = flow.draft ?? oauthTarget(flow.connectorId);
   if (!c || c.auth.type !== 'oauth2-authorization-code') throw new AuthorizationFlowError('Connecteur introuvable.', flow.connectorId);
   const auth = codeAuth(c);
   if (q.error) {
@@ -263,7 +277,7 @@ export async function completeAuthorization(q: { state?: string; code?: string; 
   if (authBinding(auth) !== flow.binding) throw new AuthorizationFlowError(`La configuration du service « ${c.name} » a changé pendant la connexion : recommencez.`, c.id);
   let t: TokenResponse;
   try {
-    t = await requestToken(c, auth, { grant_type: 'authorization_code', code: q.code, redirect_uri: oauthRedirectUri(), code_verifier: flow.verifier });
+    t = await requestToken(c, auth, { grant_type: 'authorization_code', code: q.code, redirect_uri: oauthRedirectUri(), code_verifier: flow.verifier, ...resourceParam(auth) });
   } catch (e) {
     throw new AuthorizationFlowError((e as Error).message, c.id);
   }
@@ -325,7 +339,7 @@ export async function userToken(c: Connector, userId: number, force = false): Pr
   if (pending) return pending;
   const p = (async () => {
     try {
-      const t = await requestToken(c, auth, { grant_type: 'refresh_token', refresh_token: refresh });
+      const t = await requestToken(c, auth, { grant_type: 'refresh_token', refresh_token: refresh, ...resourceParam(auth) });
       saveTokens(userId, c.id, binding, t, refresh);
       run("UPDATE connector_tokens SET last_used_at = datetime('now') WHERE user_id = ? AND connector_id = ?", [userId, c.id]);
       return t.accessToken;
