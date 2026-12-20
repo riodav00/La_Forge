@@ -59,7 +59,7 @@ export function AssistantPanel(p: {
   onWorking: (working: boolean) => void;
   onFocusStep: (stepId: string) => void;
   /** Message envoyé depuis un autre panneau (ex. « analyser cette exécution ») ; key change à chaque demande. */
-  ask?: { key: number; text: string } | null;
+  ask?: { key: number; text: string; diagnose?: boolean } | null;
 }) {
   const [state, setState] = useState<AssistantState | null>(null);
   const [text, setText] = useState('');
@@ -118,9 +118,9 @@ export function AssistantPanel(p: {
     }
   };
 
-  const send = async (message = text, joined: File[] = files) => {
+  const send = async (message = text, joined: File[] = files, diagnose = false) => {
     if (!message.trim()) return;
-    let body: unknown = { message };
+    let body: unknown = diagnose ? { message, diagnose } : { message };
     if (joined.length) {
       const form = new FormData();
       form.append('message', message);
@@ -165,7 +165,7 @@ export function AssistantPanel(p: {
   useEffect(() => {
     if (!p.ask || asked.current === p.ask.key || !state || state.working) return;
     asked.current = p.ask.key;
-    void send(p.ask.text);
+    void send(p.ask.text, [], Boolean(p.ask.diagnose));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.ask, state]);
 
@@ -195,6 +195,13 @@ export function AssistantPanel(p: {
         <div className="actions-bulle">
           <button className="btn" onClick={() => void act('/confirm')}><IconCheck /> C'est bien ça, construire le workflow</button>
           <span className="aide">ou écrivez ci-dessous ce qu'il faut changer</span>
+        </div>
+      );
+    if (m.kind === 'answer' && typeof m.data?.fix === 'string')
+      return (
+        <div className="actions-bulle">
+          <button className="btn" onClick={() => void send(`Applique la correction proposée : ${m.data!.fix as string}`)}>Appliquer cette correction</button>
+          <span className="aide">l’assistant vous montrera d’abord ce qu’il va changer</span>
         </div>
       );
     if ((m.kind === 'error' || m.kind === 'stopped') && m.data?.phase && m.data?.retry !== false)
@@ -365,6 +372,12 @@ function Bubble({
             <div className="apropos">
               <span className="etiquette">Diagnostic de la dernière exécution</span>
               {d.diagnosis}
+            </div>
+          )}
+          {typeof d.fix === 'string' && (
+            <div className="apropos">
+              <span className="etiquette">Correction proposée (rien n’est modifié)</span>
+              {d.fix}
             </div>
           )}
           {scenario && (

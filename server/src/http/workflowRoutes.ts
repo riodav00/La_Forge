@@ -226,8 +226,8 @@ export function workflowRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- Assistant IA (conversation)
 
   /** Message et pièces jointes : JSON {message}, ou formulaire (champ message, fichiers). */
-  async function messageAndFiles(req: FastifyRequest): Promise<{ message: string; files: SampleFile[] }> {
-    if (!req.isMultipart()) return { ...z.object({ message: z.string().max(4000) }).parse(req.body), files: [] };
+  async function messageAndFiles(req: FastifyRequest): Promise<{ message: string; files: SampleFile[]; diagnose?: boolean }> {
+    if (!req.isMultipart()) return { ...z.object({ message: z.string().max(4000), diagnose: z.boolean().optional() }).parse(req.body), files: [] };
     let message = '';
     const files: SampleFile[] = [];
     for await (const part of req.parts()) {
@@ -258,8 +258,8 @@ export function workflowRoutes(app: FastifyInstance) {
   app.post('/api/workflows/:id/assistant', async (req) => {
     const user = requireUser(req);
     const id = (req.params as { id: string }).id;
-    const { message, files } = await messageAndFiles(req);
-    sendAssistantMessage(id, user, message, files);
+    const { message, files, diagnose } = await messageAndFiles(req);
+    sendAssistantMessage(id, user, message, files, { diagnose });
     return assistantState(id);
   });
 

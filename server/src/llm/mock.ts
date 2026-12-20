@@ -206,6 +206,16 @@ export class MockProvider implements LlmProvider {
     if (everything.includes('[[mock:workflow-garbage]]')) return 'Voici votre workflow : (pas de JSON)';
     const failed = /: (échec|erreur)/.test(section(last, 'Dernières exécutions \\(journal\\)'));
     const diagnosis = failed ? `D'après le journal, la dernière exécution a échoué : ${section(last, 'Dernières exécutions \\(journal\\)').split('\n')[0].replace(/^- /, '')}` : undefined;
+    if (request.startsWith('(Diagnostic seul')) {
+      const server = /arrêt du serveur/.test(request);
+      return JSON.stringify({
+        status: 'scenario', // ignoré en diagnostic seul : la Forge n'en garde que la réponse et la correction
+        message: server ? "L'exécution a été coupée par un arrêt du serveur : relancez-la." : 'Voici la cause probable.',
+        diagnosis: diagnosis ?? "Je n'ai pas trouvé d'erreur dans le journal.",
+        ...(server ? {} : { fix: 'Ajouter une valeur de repli à la carte en erreur.' }),
+        scenario: { title: 'x', summary: 'x', steps: ['x'], changes: [], assumptions: [] },
+      });
+    }
     if (/\?\s*$/.test(request) && /^(comment|pourquoi|quel|quelle|que |qu['’]|à quoi|est-ce que)/i.test(request))
       return JSON.stringify({ status: 'answer', message: `Réponse simulée à « ${request} » : le workflow s'exécute à la demande, sans IA.`, diagnosis });
     if (/courriel|e-?mail|\bmail\b|internet|site web/i.test(request))

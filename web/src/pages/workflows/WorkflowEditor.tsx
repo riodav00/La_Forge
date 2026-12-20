@@ -140,7 +140,7 @@ function WorkflowEditorPage() {
   const [tab, setTab] = useState<SideTab>('assistant');
   /** L'assistant prépare une proposition : les cartes ne se modifient pas pendant ce temps. */
   const [aiBusy, setAiBusy] = useState(false);
-  const [assistantAsk, setAssistantAsk] = useState<{ key: number; text: string } | null>(null);
+  const [assistantAsk, setAssistantAsk] = useState<{ key: number; text: string; diagnose?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>((location.state as { info?: string } | null)?.info ?? null);
   const [saving, setSaving] = useState(false);
@@ -776,7 +776,8 @@ function WorkflowEditorPage() {
                           ? () => {
                               setAssistantAsk({
                                 key: Date.now(),
-                                text: `L'exécution n°${run.id} (${run.mode === 'simulation' ? 'simulation' : 'réelle'}, version ${run.version}) n'a pas abouti${run.failedStep ? ` à l'étape « ${run.failedStep} »` : ''}${run.message ? ` : ${run.message}` : ''}. Trouve la cause dans le journal et propose une correction.`,
+                                diagnose: true,
+                                text: `Pourquoi l'exécution n°${run.id} (${run.mode === 'simulation' ? 'simulation' : 'réelle'}, version ${run.version}) n'a-t-elle pas abouti${run.failedStep ? ` à l'étape « ${run.failedStep} »` : ''} ?${run.message ? ` Message : ${run.message.replace(/\.+$/, '')}.` : ''}`,
                               });
                               setSelected(null);
                               setTab('assistant');

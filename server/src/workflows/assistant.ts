@@ -213,13 +213,14 @@ function editable(workflowId: string, user: User) {
 }
 
 /** Message de l'agent : analyse de la demande (scénario, questions, réponse ou refus). */
-export function sendAssistantMessage(workflowId: string, user: User, message: string, files: SampleFile[] = []): void {
+export function sendAssistantMessage(workflowId: string, user: User, message: string, files: SampleFile[] = [], opts: { diagnose?: boolean } = {}): void {
   const w = editable(workflowId, user);
   const text = message.trim();
   if (text.length < 2) throw new UserError('Votre message est vide.');
   if (text.length > MAX_MESSAGE) throw new UserError('Votre message est trop long (4 000 caractères maximum).');
   const names = addAttachments(workflowId, files);
-  addMessage(workflowId, 'user', 'message', text, names.length ? { files: names } : undefined);
+  const data = { ...(names.length ? { files: names } : {}), ...(opts.diagnose ? { diagnose: true } : {}) };
+  addMessage(workflowId, 'user', 'message', text, Object.keys(data).length ? data : undefined);
   audit(user.id, 'workflow.assistant.message', 'workflow', workflowId, { version: w.current_version, ...(names.length ? { files: names } : {}) });
   launch(workflowId, user, 'analyze', analyze);
 }
@@ -334,6 +335,8 @@ const AnalysisSchema = z.object({
   questions: z.array(QuestionSchema).max(3).default([]),
   /** Savoir-faire (skill « workflows ») retenu pour construire le scénario. */
   skill: z.string().max(80).optional(),
+  /** Diagnostic seul : correction du workflow proposée (rien n'est modifié tant que l'agent ne la demande pas). */
+  fix: z.string().max(1500).optional(),
 });
 type Analysis = z.infer<typeof AnalysisSchema>;
 
@@ -463,6 +466,18 @@ async function analyze(job: Job): Promise<void> {
   const message = analysis.message.trim();
   const log = finalLog(workflowId);
   const diagnosis = analysis.diagnosis?.trim() || undefined;
+  if (diagnoseOnly(workflowId) && analysis.status !== 'refused') {
+    // Diagnostic seul : jamais de scénario ni de construction ; une correction éventuelle est proposée, à demander d'un clic.
+    const fix = analysis.fix?.trim() || (analysis.status === 'scenario' ? analysis.scenario?.changes.join(' ').trim() : '') || undefined;
+    addMessage(workflowId, 'assistant', 'answer', message || diagnosis || "Je n'ai pas trouvé la cause dans le journal.", {
+      diagnosis: message ? diagnosis : undefined,
+      ...(fix ? { fix } : {}),
+      diagnose: true,
+      log,
+    });
+    audit(user.id, 'workflow.assistant.diagnosis', 'workflow', workflowId, { fix: Boolean(fix) });
+    return;
+  }
   if (analysis.status === 'scenario' && analysis.scenario) {
     const chosen = pickSkill(skills, analysis.skill);
     const skill = chosen ? { id: chosen.id, version: chosen.version, name: chosen.skill.name } : undefined;
@@ -718,6 +733,12 @@ function repairRequest(req: LlmRequest, feedback: { text: string; raw?: string }
 const HISTORY = 12;
 const HISTORY_CHARS = 12_000;
 
+/** Le dernier message de l'agent demande seulement un diagnostic (bouton « Faire analyser l'erreur »). */
+function diagnoseOnly(workflowId: string): boolean {
+  const last = listMessages(workflowId).filter((m) => m.role === 'user').at(-1);
+  return last?.data?.diagnose === true;
+}
+
 function analysisRequest(workflowId: string, plan: Plan | null, version: number, runs: string | null, skills: WorkflowSkill[], user: User, dataBlock: string | null): LlmRequest {
   const previous = listMessages(workflowId);
   const lastUser = previous.map((m) => m.role).lastIndexOf('user');
@@ -743,6 +764,7 @@ function analysisRequest(workflowId: string, plan: Plan | null, version: number,
     series: rounds,
     series_epuisees: rounds >= MAX_QUESTION_ROUNDS,
     series_max: MAX_QUESTION_ROUNDS,
+    diagnostic: previous[lastUser].data?.diagnose === true,
     demande: previous[lastUser].text,
   });
   return { purpose: 'workflow', system: analysisPrompt(skills), messages: [...history, { role: 'user', content: turn }], json: true, temperature: 0.2 };
@@ -860,6 +882,7 @@ function assistantText(m: AssistantMessage): string {
   }
   if (m.kind === 'questions') lines.push(...((d.questions as { question: string }[] | undefined) ?? []).map((q) => `- ${q.question}`));
   if (typeof d.diagnosis === 'string') lines.push(`Diagnostic : ${d.diagnosis}`);
+  if (typeof d.fix === 'string') lines.push(`Correction proposée (non appliquée) : ${d.fix}`);
   return lines.join('\n');
 }
 

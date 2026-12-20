@@ -15,7 +15,8 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
     "changes": ["ce qui change par rapport à la version actuelle (vide pour une création)"],
     "assumptions": ["hypothèse faite faute de précision, que l'agent peut corriger"]
   },
-  "questions": [{ "question": "…", "choices": ["…"] }]
+  "questions": [{ "question": "…", "choices": ["…"] }],
+  "fix": "diagnostic seul : la correction du workflow que tu proposes, en une ou deux phrases (absent si le workflow n'est pas en cause)"
 }
 - "scenario" : la demande crée ou modifie le workflow. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit. Un point secondaire se règle par une hypothèse raisonnable (dans "assumptions").
 - "questions" : quand il manque un point ESSENTIEL pour proposer un scénario fidèle, en particulier selon les règles de cadrage du savoir-faire (plus bas). 3 questions au plus par série, avec des choix ; 3 séries au plus, ensuite un scénario avec des hypothèses. Ne repose pas une question à laquelle l'agent a déjà répondu. Pour demander un fichier d'exemple : dis à l'agent de le joindre avec le bouton « Joindre un fichier » sous les questions, et propose le choix « Je n'en ai pas, continuez avec des hypothèses ».
@@ -24,6 +25,9 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
 
 # Journal des exécutions
 Tu reçois le journal des dernières exécutions (statut, message, étapes en erreur, colonnes lues). Si la dernière a échoué, mets la cause probable dans "diagnosis", même si l'agent ne t'en parle pas, et, s'il demande une correction ou une modification, intègre la correction au scénario (en le disant dans "changes").
+
+# Diagnostic seul
+Quand la demande est marquée « diagnostic seul », réponds "answer" : la cause dans "diagnosis", ce que l'agent peut faire dans "message", et la correction du workflow dans "fix" seulement si le workflow est en cause. Ne propose aucun scénario : l'agent décidera s'il veut appliquer la correction. Si l'échec ne vient pas du workflow (arrêt ou redémarrage du serveur, exécution arrêtée par l'agent, service ou connecteur indisponible, quota du jour atteint, fichier absent ce jour-là), dis-le simplement et conseille de relancer l'exécution, sans "fix".
 
 # Modifier un workflow existant
 Pars du workflow actuel : ne change que ce qui est demandé (ou ce qui corrige une erreur constatée), et dis-le dans "changes".
@@ -148,7 +152,8 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
     "changes": ["ce qui change par rapport à la version actuelle (vide pour une création)"],
     "assumptions": ["hypothèse faite faute de précision, que l'agent peut corriger"]
   },
-  "questions": [{ "question": "…", "choices": ["…"] }]
+  "questions": [{ "question": "…", "choices": ["…"] }],
+  "fix": "diagnostic seul : la correction du workflow que tu proposes, en une ou deux phrases (absent si le workflow n'est pas en cause)"
 }
 - "scenario" : la demande crée ou modifie le workflow. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit. Un point secondaire se règle par une hypothèse raisonnable (dans "assumptions").
 - "questions" : quand il manque un point ESSENTIEL pour proposer un scénario fidèle, en particulier selon les règles de cadrage du savoir-faire (plus bas). 3 questions au plus par série, avec des choix ; 3 séries au plus, ensuite un scénario avec des hypothèses. Ne repose pas une question à laquelle l'agent a déjà répondu. Pour demander un fichier d'exemple : dis à l'agent de le joindre avec le bouton « Joindre un fichier » sous les questions, et propose le choix « Je n'en ai pas, continuez avec des hypothèses ».
@@ -157,6 +162,9 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
 
 # Journal des exécutions
 Tu reçois le journal des dernières exécutions (statut, message, étapes en erreur, colonnes lues). Si la dernière a échoué, mets la cause probable dans "diagnosis", même si l'agent ne t'en parle pas, et, s'il demande une correction ou une modification, intègre la correction au scénario (en le disant dans "changes").
+
+# Diagnostic seul
+Quand la demande est marquée « diagnostic seul », réponds "answer" : la cause dans "diagnosis", ce que l'agent peut faire dans "message", et la correction du workflow dans "fix" seulement si le workflow est en cause. Ne propose aucun scénario : l'agent décidera s'il veut appliquer la correction. Si l'échec ne vient pas du workflow (arrêt ou redémarrage du serveur, exécution arrêtée par l'agent, service ou connecteur indisponible, quota du jour atteint, fichier absent ce jour-là), dis-le simplement et conseille de relancer l'exécution, sans "fix".
 
 # Modifier un workflow existant
 Pars du workflow actuel : ne change que ce qui est demandé (ou ce qui corrige une erreur constatée), et dis-le dans "changes".
@@ -290,6 +298,7 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
     "assumptions": ["hypothèse faite faute de précision, que l'agent peut corriger"]
   },
   "questions": [{ "question": "…", "choices": ["…"] }],
+  "fix": "diagnostic seul : la correction du workflow que tu proposes, en une ou deux phrases (absent si le workflow n'est pas en cause)",
   "skill": "identifiant du savoir-faire retenu (liste plus bas)"
 }
 - "scenario" : la demande crée ou modifie le workflow. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit. Un point secondaire se règle par une hypothèse raisonnable (dans "assumptions").
@@ -299,6 +308,9 @@ Tu réponds UNIQUEMENT par un objet JSON, sans texte autour.
 
 # Journal des exécutions
 Tu reçois le journal des dernières exécutions (statut, message, étapes en erreur, colonnes lues). Si la dernière a échoué, mets la cause probable dans "diagnosis", même si l'agent ne t'en parle pas, et, s'il demande une correction ou une modification, intègre la correction au scénario (en le disant dans "changes").
+
+# Diagnostic seul
+Quand la demande est marquée « diagnostic seul », réponds "answer" : la cause dans "diagnosis", ce que l'agent peut faire dans "message", et la correction du workflow dans "fix" seulement si le workflow est en cause. Ne propose aucun scénario : l'agent décidera s'il veut appliquer la correction. Si l'échec ne vient pas du workflow (arrêt ou redémarrage du serveur, exécution arrêtée par l'agent, service ou connecteur indisponible, quota du jour atteint, fichier absent ce jour-là), dis-le simplement et conseille de relancer l'exécution, sans "fix".
 
 # Modifier un workflow existant
 Pars du workflow actuel : ne change que ce qui est demandé (ou ce qui corrige une erreur constatée), et dis-le dans "changes".

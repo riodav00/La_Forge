@@ -126,6 +126,26 @@ describe('Assistant des workflows', () => {
     expect((await as('GET', `/api/workflows/${id}`)).json().currentVersion).toBe(1);
   });
 
+  it("analyse une exécution en échec sans rien construire, et ne propose une correction que si le workflow est en cause", async () => {
+    const as = await session('alice');
+    const id = await create(as, 'Traiter mes fichiers');
+    const ask = async (message: string) => {
+      const r = await as('POST', `/api/workflows/${id}/assistant`, { message, diagnose: true });
+      expect(r.statusCode).toBe(200);
+      await pendingAssistant(id);
+      return (await state(as, id)).messages.at(-1);
+    };
+    const before = calls('workflow_build');
+    let m = await ask("Pourquoi l'exécution n°53 n'a-t-elle pas abouti ? Message : Exécution interrompue par un arrêt du serveur.");
+    expect(m).toMatchObject({ kind: 'answer', data: { diagnose: true } });
+    expect(m.data.fix).toBeUndefined();
+    m = await ask("Pourquoi l'exécution n°54 n'a-t-elle pas abouti à l'étape « lire » ?");
+    expect(m).toMatchObject({ kind: 'answer', data: { fix: 'Ajouter une valeur de repli à la carte en erreur.' } });
+    expect(calls('workflow_build')).toBe(before);
+    expect((await as('POST', `/api/workflows/${id}/assistant/confirm`, {})).statusCode).toBe(409);
+    expect((await as('GET', `/api/workflows/${id}`)).json().currentVersion).toBe(1);
+  });
+
   it("corrige automatiquement, en 3 essais au plus : plan incohérent, chemin dangereux, réponse coupée", async () => {
     const as = await session('alice');
     for (const [marker, failed] of [

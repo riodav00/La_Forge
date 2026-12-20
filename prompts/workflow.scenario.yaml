@@ -18,6 +18,7 @@ variables:
   contexte: contexte de la demande (prompt « workflow.commun », texte « contexte »)
   series: nombre de séries de questions auxquelles l'agent a déjà répondu
   series_epuisees: vrai si ce nombre atteint le maximum (un scénario devient obligatoire)
+  diagnostic: vrai si l'agent demande seulement l'analyse d'une exécution en échec (bouton « Faire analyser l'erreur »)
   demande: dernier message de l'agent
 texts:
   system: |-
@@ -37,7 +38,8 @@ texts:
         "changes": ["ce qui change par rapport à la version actuelle (vide pour une création)"],
         "assumptions": ["hypothèse faite faute de précision, que l'agent peut corriger"]
       },
-      "questions": [{ "question": "…", "choices": ["…"] }]{{#if choix_savoir_faire}},
+      "questions": [{ "question": "…", "choices": ["…"] }],
+      "fix": "diagnostic seul : la correction du workflow que tu proposes, en une ou deux phrases (absent si le workflow n'est pas en cause)"{{#if choix_savoir_faire}},
       "skill": "identifiant du savoir-faire retenu (liste plus bas)"{{/if}}
     }
     - "scenario" : la demande crée ou modifie le workflow. Le déroulé doit être réalisable avec les étapes et connecteurs décrits plus bas : nomme les emplacements, les colonnes, les opérations de connecteurs et le format produit. Un point secondaire se règle par une hypothèse raisonnable (dans "assumptions").
@@ -47,6 +49,9 @@ texts:
 
     # Journal des exécutions
     Tu reçois le journal des dernières exécutions (statut, message, étapes en erreur, colonnes lues). Si la dernière a échoué, mets la cause probable dans "diagnosis", même si l'agent ne t'en parle pas, et, s'il demande une correction ou une modification, intègre la correction au scénario (en le disant dans "changes").
+
+    # Diagnostic seul
+    Quand la demande est marquée « diagnostic seul », réponds "answer" : la cause dans "diagnosis", ce que l'agent peut faire dans "message", et la correction du workflow dans "fix" seulement si le workflow est en cause. Ne propose aucun scénario : l'agent décidera s'il veut appliquer la correction. Si l'échec ne vient pas du workflow (arrêt ou redémarrage du serveur, exécution arrêtée par l'agent, service ou connecteur indisponible, quota du jour atteint, fichier absent ce jour-là), dis-le simplement et conseille de relancer l'exécution, sans "fix".
 
     # Modifier un workflow existant
     Pars du workflow actuel : ne change que ce qui est demandé (ou ce qui corrige une erreur constatée), et dis-le dans "changes".
@@ -66,4 +71,5 @@ texts:
     ## Questions déjà posées
     {{#if series_epuisees}}L'agent a répondu à {{series}} séries de questions : propose maintenant un scénario ("questions" n'est plus possible), en complétant par des hypothèses.{{else}}L'agent a répondu à {{series}} série(s) de questions ({{series_max}} au plus) : n'en pose de nouvelles que pour un point essentiel encore flou.{{/if}}{{/if}}
     ## Demande de l'utilisateur
-    {{demande}}
+    {{#if diagnostic}}(Diagnostic seul : explique la cause et propose au besoin une correction, sans scénario.)
+    {{/if}}{{demande}}

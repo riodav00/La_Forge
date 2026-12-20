@@ -57,7 +57,11 @@ Le déroulé est celui de la fabrication des outils, et réutilise ses briques (
 | `answer` | Une réponse à une question sur le workflow. Rien ne change. |
 | `refused` | La demande sort du cadre (courriel, Internet libre, écriture dans une application, code…) : le motif et une alternative. Rien ne change. |
 
-Si la dernière exécution a échoué, l'IA ajoute d'elle-même un **diagnostic** (champ `diagnosis`), affiché au-dessus de sa réponse. Une exécution en échec propose aussi « Faire analyser l'erreur par l'assistant » dans l'onglet Exécutions.
+Si la dernière exécution a échoué, l'IA ajoute d'elle-même un **diagnostic** (champ `diagnosis`), affiché au-dessus de sa réponse. Une exécution en échec propose aussi « Faire analyser l'erreur par l'assistant » dans l'onglet Exécutions : c'est un
+**diagnostic seul** (message marqué `diagnose`), comme une question sur une application. L'IA explique la cause sans
+scénario ni construction ; si le workflow est en cause, elle décrit une correction (champ `fix`, « rien n'est modifié »)
+que le bouton « Appliquer cette correction » transmet comme une demande ordinaire (scénario à valider, puis construction).
+Un échec extérieur au workflow (arrêt du serveur, service indisponible, quota atteint) donne seulement le conseil de relancer.
 
 **2. Construction**, une fois le scénario validé : jusqu'à `pipeline.maxAttempts` essais (3), chacun suivi dans le journal :
 
