@@ -694,6 +694,8 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 .volet-acces-entete .badge { display: inline-flex; align-items: center; gap: 4px; }
 .volet-acces-intro { margin: -6px 0 0; }
 .volet-section { display: grid; gap: 8px; }
+/* Ce qu'un agent de l'outil utilise (accès hérités), sous sa ligne. */
+.acces-herites { flex-basis: 100%; margin: 2px 0 0; padding-left: 18px; font-size: .8rem; color: var(--texte); display: grid; gap: 2px; }
 .volet-section h4 { margin: 2px 0 0; font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; color: var(--texte-doux); display: flex; align-items: center; gap: 6px; }
 .volet-section .message { margin: 0; padding: 8px 12px; }
 .espace-stockage { border: 1px solid var(--bord); border-radius: var(--rayon-sm); background: var(--carte); padding: 10px 12px; display: grid; gap: 4px; }
@@ -889,6 +891,7 @@ input.pastille-ref { font-family: ui-monospace, 'Cascadia Code', Consolas, monos
 .liaison .chemin-liaison { overflow-wrap: anywhere; }
 .liaison .ok-liaison { color: var(--vert); }
 .lanceur { display: grid; gap: 4px; margin-bottom: 12px; }
+.connexions-wf { display: grid; gap: 6px; margin: 6px 0; font-size: .86rem; }
 .lanceur-boutons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .bilan-exec { display: grid; gap: 8px; margin: 8px 0 12px; }
 .resultat-exec { border: 1px solid var(--bord-leger); border-radius: var(--rayon-sm); padding: 8px; }
@@ -1197,6 +1200,14 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .agent-evenement { font-size: .84rem; padding: 6px 10px; border-radius: var(--rayon-sm); background: var(--fond); color: var(--texte); }
 .agent-evenement.error, .agent-evenement.budget { background: var(--rouge-fond); color: var(--rouge); }
 .agent-evenement.guard, .agent-evenement.refused { background: var(--orange-fond); color: var(--orange-texte); }
+.agent-evenement.connect { background: var(--regler-fond); color: var(--regler-texte); border: 1px solid var(--regler-bord); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.agent-evenement.connect.fait { background: var(--fond); color: var(--texte); border-color: var(--bord); }
+/* Réglages d'un agent : une ligne par service ou capacité, libellé aligné (les longs libellés passent à la ligne). */
+.liste-interrupteurs { display: grid; gap: 6px; }
+.liste-interrupteurs .interrupteur { display: flex; align-items: flex-start; }
+.liste-interrupteurs .interrupteur input[type=checkbox] { margin-top: 1px; }
+/* Essai d'un agent : panneau « Accès et données » entre l'essai et le volet de l'agent. */
+.corps-outil > .volet-acces { border-right: 1px solid var(--bord); }
 .agent-confirmation { border: 1px solid var(--orange-bord); background: var(--orange-fond); border-radius: var(--rayon); padding: 10px 12px; }
 .agent-confirmation-titre { font-weight: 600; color: var(--orange-texte); margin-bottom: 4px; }
 .agent-confirmation p { margin: 4px 0; }
@@ -1237,15 +1248,15 @@ details.similaires .liste-similaires { margin-top: 10px; }
 /* Studio : assistant de création d'un agent (frise des phases, comme les applications et les workflows) */
 .assistant-agent { height: calc(100vh - 230px); position: relative; }
 /* Page d'un agent : disposée comme celle d'une application (essai au centre, volet à droite). */
-.zone-essai { padding: 14px 18px 0; gap: 10px; background: var(--fond); }
+.zone-essai { padding: 14px 18px 0; gap: 10px; background: var(--fond); min-width: 340px; }
 .zone-essai .agent-conv { flex: 1; min-height: 0; max-width: 920px; width: 100%; margin: 0 auto 14px; }
 .zone-essai > .message { max-width: 920px; width: 100%; margin: 0 auto; }
 .essai-tete { display: flex; align-items: center; gap: 10px; max-width: 920px; width: 100%; margin: 0 auto; flex-wrap: wrap; }
 .volet-agent { width: 500px; }
 .volet-agent .assistant-agent { height: calc(100% - 52px); min-height: 420px; }
 .volet-agent { display: flex; flex-direction: column; }
-.volet-agent .onglets { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: thin; }
-.volet-agent .onglets > button { padding-left: 6px; padding-right: 6px; font-size: .88rem; white-space: nowrap; flex: none; }
+.volet-agent .onglets { flex-wrap: wrap; gap: 0; }
+.volet-agent .onglets > button { padding-left: 5px; padding-right: 5px; font-size: .88rem; white-space: nowrap; flex: none; }
 .volet-agent .studio-champs .carte { padding: 12px 14px; }
 .pastille-confiance { width: auto !important; padding: 0 10px !important; gap: 6px; font-weight: 600; font-size: .86rem; color: var(--encre) !important; border-color: var(--bord) !important; }
 .pastille-confiance .feu { margin-top: 0; }
@@ -1259,8 +1270,8 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .panneau-confiance .feu { margin-right: 4px; }
 .chat-agent .assistant-agent { height: calc(100vh - 260px); }
 .agent-conv { position: relative; }
-.phases-agent { display: flex; gap: 6px; list-style: none; margin: 0 0 4px; padding: 0; flex-wrap: wrap; }
-.phases-agent li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--bord); border-radius: 999px; font-size: .8rem; color: var(--texte-doux); background: var(--surface); }
+.phases-agent { display: flex; gap: 4px; list-style: none; margin: 0 0 4px; padding: 0; flex-wrap: wrap; }
+.phases-agent li { display: flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--bord); border-radius: 999px; font-size: .78rem; white-space: nowrap; color: var(--texte-doux); background: var(--surface); }
 .phases-agent li .num { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; background: var(--fond); font-size: .72rem; font-weight: 600; }
 .phases-agent li.courante { border-color: var(--accent, var(--bord-fort)); color: var(--texte); font-weight: 600; }
 .phases-agent li.faite { color: var(--vert); border-color: var(--vert-bord); background: var(--vert-fond); }
@@ -1271,3 +1282,12 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .studio-ligne input[type=text] { flex: 1 1 auto; min-width: 8em; }
 .studio-ligne select { flex: 0 0 11em; width: 11em; }
 .studio-ligne .btn { flex: 0 0 auto; }
+
+/* Studio : contrôles avant publication, impact d'une modification */
+.panneau-controles { display: flex; flex-direction: column; gap: 10px; }
+.liste-cas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.liste-cas > li { border: 1px solid var(--bord); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.liste-cas .message { margin: 0; }
+.impact-agent ul ul { margin: 2px 0 0 1.2em; padding: 0; }
+.impact-agent code { font-size: .9em; }
+.liste-cas .titre-ligne { justify-content: flex-start; gap: 8px; }

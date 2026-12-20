@@ -621,5 +621,15 @@ function mockAgentDesignAnswer(system: string, user: string, message: string): s
         native: { documents: true, codeInterpreter: false, webSearch: false },
         confirmWrites: true,
       };
-  return JSON.stringify({ status: 'proposal', summary: current ? 'Consigne ajoutée.' : 'Voici un agent qui répond à votre besoin.', changes: current ? ['Consigne ajoutée'] : [], spec });
+  // Cas d'essai : la valeur que rend le simulateur d'agent (42 pour un nombre), et un fichier d'exemple s'il y en a un.
+  const file = user.match(/"fileName":\s*"([^"]+)"/)?.[1];
+  const both = !current && message.includes('[[mock:agent-les-deux]]');
+  const cases = both
+    ? [
+        { title: 'Montant de la facture', usage: 'structured', input: { consigne: 'facture' }, ...(file ? { file } : {}), expect: [{ path: 'ttc', value: 42 }, { path: 'fournisseur' }] },
+        { title: 'Accueil', usage: 'conversation', message: 'Bonjour', contains: ['simulée'] },
+        { title: 'Mal formé', usage: 'structured', expect: [{ path: 'inexistant' }] },
+      ]
+    : [];
+  return JSON.stringify({ status: 'proposal', summary: current ? 'Consigne ajoutée.' : 'Voici un agent qui répond à votre besoin.', changes: current ? ['Consigne ajoutée'] : [], spec, cases });
 }

@@ -198,7 +198,10 @@ class HttpAgentProvider implements AgentProvider {
         .join('') || d.output_text || '';
     const calls = out.filter((o) => o.type === 'function_call').map((o) => ({ callId: o.call_id ?? '', name: o.name ?? '', arguments: o.arguments ?? '{}' }));
     const native = [...new Set(out.map((o) => o.type).filter((t) => t === 'code_interpreter_call' || t === 'web_search_call'))];
-    if (!text && !calls.length && d.status === 'incomplete') throw new LlmError(`Réponse incomplète du modèle (${d.incomplete_details?.reason ?? 'raison inconnue'}).`);
+    if (!text && !calls.length && d.status === 'incomplete') {
+      if (d.incomplete_details?.reason === 'content_filter') throw new ContentRefused();
+      throw new LlmError(`Réponse incomplète du modèle (${d.incomplete_details?.reason ?? 'raison inconnue'}).`);
+    }
     return { text, calls, native, ...this.usage(d.usage?.input_tokens, d.usage?.output_tokens, req, text), costUsd: cost, model: d.model ?? this.model, api: 'responses' };
   }
 
@@ -243,6 +246,7 @@ class HttpAgentProvider implements AgentProvider {
     };
     const m = d.choices?.[0]?.message;
     const text = m?.content ?? '';
+    if (!text && !m?.tool_calls?.length && (d.choices?.[0] as { finish_reason?: string } | undefined)?.finish_reason === 'content_filter') throw new ContentRefused();
     const calls = (m?.tool_calls ?? []).map((c) => ({ callId: c.id, name: c.function.name, arguments: c.function.arguments || '{}' }));
     return { text, calls, native: [], ...this.usage(d.usage?.prompt_tokens, d.usage?.completion_tokens, req, text), costUsd: cost, model: d.model ?? this.model, api: 'chat' };
   }
@@ -295,6 +299,13 @@ export function logAgentCall(args: {
 }
 
 export { saveModelPrice };
+
+/** Le filtre de contenu du fournisseur a refusé de répondre (demande jugée malveillante) : un refus, pas une panne. */
+export class ContentRefused extends LlmError {
+  constructor() {
+    super('Le modèle a refusé de répondre à cette demande (filtre de sécurité du fournisseur). Reformulez-la si elle est légitime.');
+  }
+}
 
 // ------------------------------------------------------------------ Simulateur (tests, démonstration hors ligne)
 

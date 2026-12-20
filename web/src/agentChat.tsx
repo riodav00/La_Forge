@@ -9,11 +9,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, ApiError } from './api.ts';
 import { Composer, useFileDrop } from './chat.tsx';
 import { Markdown } from './documentation.tsx';
+import { connectionStatuses, openConnection } from './connections.ts';
+
+/** Une connexion a changé depuis la conversation : le panneau « Accès et données » de l'essai se met à jour. */
+export const AGENT_CONNECTION_CHANGED = 'forge-agent-connection';
 
 export type AgentMessage =
   | { id: number; at: string; role: 'user'; text: string; files?: { name: string; size: number }[] }
   | { id: number; at: string; role: 'assistant'; text: string; json?: unknown; costUsd?: number | null; model?: string; native?: string[] }
   | { id: number; at: string; role: 'tool'; label: string; ok: boolean; write: boolean; confirmed: boolean | null }
+  | { id: number; at: string; role: 'event'; kind: 'connect'; text: string; connector: string; name: string }
   | { id: number; at: string; role: 'event'; kind: 'guard' | 'error' | 'budget' | 'confirm' | 'refused' | 'info'; text: string };
 
 export interface ConversationView {
@@ -194,6 +199,7 @@ export function AgentConversation({
               </div>
             );
           if (m.kind === 'confirm') return null;
+          if (m.kind === 'connect') return <ConnectEvent key={m.id} connector={m.connector} name={m.name} text={m.text} />;
           return (
             <div key={m.id} className={`agent-evenement ${m.kind}`}>{m.text}</div>
           );
@@ -233,6 +239,47 @@ export function AgentConversation({
             }
           : {})}
       />
+    </div>
+  );
+}
+
+/**
+ * Un service demande la connexion personnelle de l'utilisateur : « Se connecter » ouvre la fenêtre de la Forge (la même
+ * que pour les applications) ; la connexion sert ensuite à tous ses outils et agents.
+ */
+function ConnectEvent({ connector, name, text }: { connector: string; name: string; text: string }) {
+  const [state, setState] = useState<'unknown' | 'todo' | 'done'>('unknown');
+  const [problem, setProblem] = useState<string | null>(null);
+  const check = useCallback(async () => {
+    const [c] = await connectionStatuses([connector]);
+    setState(c?.connected ? 'done' : 'todo');
+    if (c && !c.available) setProblem(`Service indisponible : ${c.reason}`);
+  }, [connector]);
+  useEffect(() => {
+    void check().catch(() => setState('todo'));
+    window.addEventListener(AGENT_CONNECTION_CHANGED, check);
+    return () => window.removeEventListener(AGENT_CONNECTION_CHANGED, check);
+  }, [check]);
+  const connect = async () => {
+    setProblem(null);
+    try {
+      const r = await openConnection(connector);
+      await check();
+      window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED));
+      if (!r.ok && r.message) setProblem(r.message);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
+  return (
+    <div className={`agent-evenement connect${state === 'done' ? ' fait' : ''}`}>
+      {state === 'done' ? <>Connecté à « {name} » : renvoyez votre message pour que l'agent reprenne.</> : text}
+      {state === 'todo' && (
+        <button type="button" className="btn petit" onClick={() => void connect()}>
+          Se connecter à « {name} »
+        </button>
+      )}
+      {problem && <div className="aide">{problem}</div>}
     </div>
   );
 }

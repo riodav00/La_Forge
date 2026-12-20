@@ -14,9 +14,11 @@ import { all } from '../core/db.ts';
 import { compilePattern, currentPolicy } from '../core/policy.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import { LlmBudgetError, LlmError } from '../llm/types.ts';
-import { maskSuspiciousText } from '../pipeline/profile.ts';
+import * as XLSX from 'xlsx';
+import { extractText } from '../pipeline/documents.ts';
+import { maskSuspiciousText, readWorkbook } from '../pipeline/profile.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
-import { agentProviderFor, logAgentCall, type AgentFile, type AgentItem, type AgentProvider, type AgentResponse } from './provider.ts';
+import { agentProviderFor, ContentRefused, logAgentCall, type AgentFile, type AgentItem, type AgentProvider, type AgentResponse } from './provider.ts';
 import { effectiveLimits, effectiveNative, type AgentSpec, type ObjectShape, type OutputShape, type ScalarType } from './spec.ts';
 import { studioEnabled } from './settings.ts';
 import {
@@ -36,6 +38,7 @@ import {
   type ConversationRow,
   type StoredMessage,
 } from './store.ts';
+import { ConnectorError } from '../connectors/errors.ts';
 import { forgeFunctions, MAX_RESULT_CHARS, toolErrorMessage, type ForgeFunction } from './tools.ts';
 
 export interface TurnInput {
@@ -113,6 +116,33 @@ export function asData(value: unknown, max = MAX_RESULT_CHARS): string {
   return maskSuspiciousText(text.replace(/</g, '\\u003c').replace(/>/g, '\\u003e')).text;
 }
 
+/** Types qu'un modèle lit tels quels en pièce jointe ; les autres documents lui parviennent en texte extrait. */
+const NATIVE_FILE = (mime: string) => mime === 'application/pdf' || mime.startsWith('image/');
+const MAX_DOCUMENT_TEXT = 60_000;
+
+/**
+ * Pièces jointes d'un message : PDF et images tels quels ; Word, PowerPoint, tableurs et textes en texte extrait
+ * localement (les fournisseurs n'acceptent en pièce jointe que les PDF et les images), présenté comme des DONNÉES, les
+ * lignes ressemblant à des consignes masquées.
+ */
+function attach(text: string, files: AgentFile[] | undefined): { text: string; files?: AgentFile[] } {
+  if (!files?.length) return { text };
+  const native = files.filter((f) => NATIVE_FILE(f.mime));
+  const blocks = files
+    .filter((f) => !NATIVE_FILE(f.mime))
+    .map((f) => {
+      const data = Buffer.from(f.data, 'base64');
+      let body: string;
+      if (/\.(xlsx|xls|ods|csv|tsv)$/i.test(f.name)) {
+        const wb = readWorkbook(data, f.name);
+        body = wb.SheetNames.map((n) => `# ${n}\n${XLSX.utils.sheet_to_csv(wb.Sheets[n], { FS: ';' })}`).join('\n\n');
+      } else body = extractText(data, f.name)?.text ?? '';
+      const clean = maskSuspiciousText(body.slice(0, MAX_DOCUMENT_TEXT)).text.replace(/<\/?document>/gi, '');
+      return renderPrompt('agent.execution', 'document_texte', { fichier: f.name.replace(/[<>»«]/g, ''), texte: clean || '(document vide ou illisible)' });
+    });
+  return { text: [text, ...blocks].filter(Boolean).join('\n\n'), ...(native.length ? { files: native } : {}) };
+}
+
 function historyItems(c: ConversationRow, messages: ReturnType<typeof listMessages>): AgentItem[] {
   const files = conversationFiles.get(c.id);
   const items: AgentItem[] = [];
@@ -123,7 +153,7 @@ function historyItems(c: ConversationRow, messages: ReturnType<typeof listMessag
       let text = m.text;
       if (first && context !== null) text = `${renderPrompt('agent.execution', 'contexte', { donnees: asData(context, 8000) })}\n\n${text}`;
       first = false;
-      items.push({ type: 'message', role: 'user', text, ...(files?.get(m.id)?.length ? { files: files.get(m.id) } : {}) });
+      items.push({ type: 'message', role: 'user', ...attach(text, files?.get(m.id)) });
     } else if (m.role === 'assistant') {
       if (m.text) items.push({ type: 'message', role: 'assistant', text: m.text });
     } else if (m.role === 'tool') {
@@ -314,16 +344,31 @@ export async function answerPending(c: ConversationRow, user: User, pendingId: s
   return loop(c, user, spec);
 }
 
+/** Services pour lesquels la connexion a déjà été proposée pendant le tour en cours (évite de la répéter à chaque appel). */
+const consentAsked = new Map<string, Set<string>>();
+
 async function runTool(c: ConversationRow, user: User, fn: ForgeFunction, callId: string, args: Record<string, unknown>, confirmed?: boolean) {
   try {
     const value = await fn.execute(args, { user, agentId: c.agent_id, conversationId: c.id });
     addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: true, write: fn.write, ...(confirmed ? { confirmed } : {}), result: asData(value) });
   } catch (e) {
     addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: false, write: fn.write, result: asData({ erreur: toolErrorMessage(e) }) });
+    // Connexion personnelle absente ou expirée : l'utilisateur se connecte depuis la conversation, une fois par service et par tour.
+    if (e instanceof ConnectorError && e.code === 'consent_required' && fn.connector && !consentAsked.get(c.id)?.has(fn.connector.id)) {
+      consentAsked.set(c.id, new Set([...(consentAsked.get(c.id) ?? []), fn.connector.id]));
+      addMessage(c.id, {
+        role: 'event',
+        kind: 'connect',
+        connector: fn.connector.id,
+        name: fn.connector.name,
+        text: `L'agent a besoin de votre compte « ${fn.connector.name} » : connectez-vous, puis renvoyez votre message.`,
+      });
+    }
   }
 }
 
 async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<TurnResult> {
+  consentAsked.delete(c.id);
   const limits = effectiveLimits(spec);
   const native = effectiveNative(spec);
   const task = workflowTasks.get(c.id);
@@ -362,6 +407,12 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
         logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars, workflowRunId: task?.runId });
         if (controller.signal.aborted) {
           addMessage(c.id, { role: 'event', kind: 'info', text: 'Réponse arrêtée.' });
+          setConversation(c.id, { status: 'idle' });
+          return { status: 'idle' };
+        }
+        if (e instanceof ContentRefused) {
+          addMessage(c.id, { role: 'event', kind: 'refused', text: e.message });
+          audit(user.id, 'agent.guard.refused', 'agent', c.agent_id, { conversation: c.id });
           setConversation(c.id, { status: 'idle' });
           return { status: 'idle' };
         }
@@ -483,6 +534,11 @@ export async function runStructured(
   if (r.status !== 'idle') {
     const last = listMessages(c.id).filter((m) => m.role === 'event').at(-1);
     throw new UserError(last && 'text' in last ? last.text : "L'agent n'a pas pu traiter la demande.", 502, 'agent_error');
+  }
+  if (r.result === undefined) {
+    // Refus du filtre de sécurité du fournisseur : aucun résultat, l'appelant (application, workflow) en est informé.
+    const refused = listMessages(c.id).filter((m) => m.role === 'event' && m.kind === 'refused').at(-1);
+    if (refused && 'text' in refused) throw new UserError(refused.text, 422, 'content_refused');
   }
   return r.result ?? listMessages(c.id).filter((m) => m.role === 'assistant').at(-1)?.text ?? null;
 }

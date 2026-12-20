@@ -16,6 +16,8 @@ import { loadPrompts } from './core/promptTemplates.ts';
 import { migrateStudio } from './studio/store.ts';
 import { recoverInterruptedTurns } from './studio/runtime.ts';
 import { studioSettings } from './studio/settings.ts';
+import { startRecheckTimer } from './studio/checks.ts';
+import { one } from './core/db.ts';
 
 async function main() {
   // Prompts de l'IA (dossier prompts/) : contrôlés dès le démarrage, une erreur arrête le serveur avec le fichier en cause.
@@ -56,6 +58,12 @@ async function main() {
   console.log(`  Studio (agents) : ${studioSettings().enabled ? 'ouvert' : 'fermé (Administration › Studio)'}`);
   console.log(`  Modules actifs : ${reg.enabled.map((m) => m.id).join(', ') || 'aucun'}${reg.disabled.length ? ` | inactifs : ${reg.disabled.map((m) => m.id).join(', ')}` : ''}`);
   console.log(`  Comptes de démonstration : admin/admin, alice/alice, bob/bob\n`);
+
+  // Rejeu périodique des contrôles des agents publiés (au nom de chaque concepteur ; l'audit l'attribue au premier administrateur).
+  startRecheckTimer(
+    () => (studioSettings().enabled ? studioSettings().recheckDays : 0),
+    () => one<{ id: number }>("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1")?.id ?? null,
+  );
 
   const stop = async () => {
     stopAllRuns();

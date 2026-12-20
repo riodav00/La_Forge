@@ -482,7 +482,8 @@ describe('assistant de création d’un agent (pleine page, en tâche de fond)',
     expect(doc.doc).toContain('## Comment l’utiliser');
     expect(doc.spec.summary).toBeTruthy();
     // Un autre utilisateur ne voit pas la fiche technico-fonctionnelle d'un agent public, seulement sa documentation.
-    await call('PUT', `/api/studio/agents/${id}/visibility`, { visibility: 'public' });
+    saveStudioSettings({ ...STUDIO_DEFAULTS, enabled: true, requireChecks: false });
+    expect((await call('PUT', `/api/studio/agents/${id}/visibility`, { visibility: 'public' })).statusCode).toBe(200);
     const bob = await session('bob');
     const seen = (await bob('GET', `/api/studio/agents/${id}/doc`)).json();
     expect(seen.doc).toBeTruthy();

@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../../api.ts';
+import { openConnection } from '../../connections.ts';
 import { formatCo2, formatDate, formatTokens, formatUsd } from '../../components.tsx';
 import { IconLeaf, IconPlay, IconSparkles, IconSquare } from '../../icons.tsx';
 import { RUN_STATUS, minutesText, preview, type Plan, type RunBudget, type RunDetail, type RunStep, type RunSummary, type Verification } from './model.ts';
@@ -100,6 +102,9 @@ export function RunLauncher({
 }) {
   const [inputs, setInputs] = useState<Record<string, unknown>>({});
   const [confirming, setConfirming] = useState(false);
+  const { connections, connect, problem } = useConnections(plan);
+  const missing = connections.filter((c) => !c.connected && c.available);
+  const blocked = disabled ?? (missing.length ? `Connectez-vous d’abord à ${missing.map((c) => `« ${c.name} »`).join(', ')}.` : null);
   // Valeur affichée : celle saisie, sinon la valeur par défaut du plan (appliquée aussi par le serveur si le champ est vide).
   const shown = (i: (typeof plan.trigger.inputs)[number]) => (i.name in inputs ? inputs[i.name] : i.default);
   const values = () => Object.fromEntries(plan.trigger.inputs.map((i) => [i.name, shown(i)]));
@@ -128,6 +133,30 @@ export function RunLauncher({
         </label>
       ))}
       {disabled && <div className="message attention">{disabled}</div>}
+      {connections.length > 0 && (
+        <div className="connexions-wf">
+          <div className="etiquette">Connexions nécessaires</div>
+          {connections.map((c) => (
+            <div key={c.connector} className={`acces-ligne${!c.connected && c.available ? ' a-faire' : ''}`}>
+              <span className={`badge ${c.connected ? 'info' : 'warning'}`}>Connexion</span>
+              <span className="acces-libelle">Votre compte « {c.name} »</span>
+              <span className={`acces-etat ${c.connected ? 'granted' : 'prompt'}`}>
+                {c.connected ? 'connecté' : c.available ? 'à faire avant de lancer' : `indisponible : ${c.reason}`}
+                <span className="aide">
+                  {' · '}
+                  {[c.direct ? 'appels de services du workflow' : '', c.agents.length ? `agent ${c.agents.map((n) => `« ${n} »`).join(', ')}` : ''].filter(Boolean).join(' et ')}
+                </span>
+              </span>
+              {!c.connected && c.available && (
+                <span className="acces-actions">
+                  <button className="btn petit" onClick={() => void connect(c.connector)}>Se connecter</button>
+                </span>
+              )}
+            </div>
+          ))}
+          {problem && <div className="message erreur">{problem}</div>}
+        </div>
+      )}
       <LimitsNotice budget={budget} ownLimits={ownLimits} lastRun={lastRun} />
       <div className="lanceur-boutons">
         {running ? (
@@ -136,10 +165,10 @@ export function RunLauncher({
           </button>
         ) : (
           <>
-            <button className="btn" disabled={Boolean(disabled)} onClick={() => onRun('simulation', values())} title="Lit pour de vrai, mais ne dépose et ne déplace rien">
+            <button className="btn" disabled={Boolean(blocked)} onClick={() => onRun('simulation', values())} title={blocked ?? "Lit pour de vrai, mais ne dépose et ne déplace rien"}>
               <IconPlay /> Tester (simulation)
             </button>
-            <button className="btn secondaire" disabled={Boolean(disabled)} onClick={() => setConfirming(true)}>
+            <button className="btn secondaire" disabled={Boolean(blocked)} title={blocked ?? undefined} onClick={() => setConfirming(true)}>
               Exécuter pour de vrai…
             </button>
           </>
@@ -164,6 +193,43 @@ export function RunLauncher({
       )}
     </div>
   );
+}
+
+interface WorkflowConnection {
+  connector: string;
+  name: string;
+  connected: boolean;
+  available: boolean;
+  reason: string | null;
+  direct: boolean;
+  agents: string[];
+}
+
+/** Connexions personnelles du plan affiché (services du workflow et de ses agents), relues quand il change. */
+function useConnections(plan: Plan) {
+  const [connections, setConnections] = useState<WorkflowConnection[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const key = JSON.stringify(plan.steps);
+  const load = useCallback(
+    () => api<WorkflowConnection[]>('/api/workflows/connections', { body: { plan } }).then(setConnections, () => undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key],
+  );
+  useEffect(() => {
+    const t = window.setTimeout(() => void load(), 300);
+    return () => window.clearTimeout(t);
+  }, [load]);
+  const connect = async (id: string) => {
+    setProblem(null);
+    try {
+      const r = await openConnection(id);
+      await load();
+      if (!r.ok && r.message) setProblem(r.message);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
+  return { connections, connect, problem };
 }
 
 /** Bilan d'une exécution : statut, message, résultats affichés. */

@@ -21,6 +21,8 @@ export interface ForgeFunction extends FunctionTool {
   /** Phrase de confirmation, d'après les paramètres. */
   summary(args: Record<string, unknown>): string;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<unknown>;
+  /** Service appelé (connecteur), pour proposer « Se connecter » quand il demande la connexion de l'utilisateur. */
+  connector?: { id: string; name: string };
 }
 
 export interface ToolContext {
@@ -67,6 +69,7 @@ function connectorFunction(t: Extract<AgentTool, { kind: 'connector' }>): ForgeF
         additionalProperties: false,
       },
       write,
+      connector: { id: c.id, name: c.name },
       summary: (args) => `${op.label} sur « ${c.name} »${info?.userAuthorization ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
       // La passerelle relit le catalogue, valide les entrées, applique quotas et droits ; la déclaration est l'outil de la fiche.
       execute: async (args, ctx) => (await callOperation(t.operation, args, { userId: ctx.user.id, declared: [t.operation] })).value,

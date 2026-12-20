@@ -568,7 +568,11 @@ export function VisibilityPicker(p: {
   setUsers: (u: number[]) => void;
   groups: number[];
   setGroups: (g: number[]) => void;
+  /** Ce qui est partagé : « l'outil » par défaut. */
+  subject?: string;
 }) {
+  const subject = p.subject ?? "l'outil";
+  const Subject = subject.charAt(0).toUpperCase() + subject.slice(1);
   const [dir, setDir] = useState<{ users: { id: number; display_name: string }[]; groups: { id: number; name: string }[] } | null>(null);
   useEffect(() => {
     if (p.visibility === 'shared' && !dir) api<typeof dir>('/api/directory').then(setDir);
@@ -576,7 +580,7 @@ export function VisibilityPicker(p: {
   const toggle = (list: number[], set: (l: number[]) => void, id: number) => set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   return (
     <div>
-      <div className="champ" style={{ marginBottom: 4 }}>Qui peut utiliser l'outil ?</div>
+      <div className="champ" style={{ marginBottom: 4 }}>Qui peut utiliser {subject} ?</div>
       <div className="puces">
         {(
           [
@@ -588,10 +592,10 @@ export function VisibilityPicker(p: {
           <button key={v} type="button" className={`puce ${p.visibility === v ? 'choisie' : ''}`} onClick={() => p.setVisibility(v)}>{l}</button>
         ))}
       </div>
-      {p.visibility === 'shared' && <p className="aide" style={{ margin: '6px 0 0' }}>L'outil arrive directement dans « Mes outils » des personnes choisies (rubrique « Partagés avec moi »).</p>}
+      {p.visibility === 'shared' && <p className="aide" style={{ margin: '6px 0 0' }}>{Subject} arrive directement dans « Mes outils » des personnes choisies (rubrique « Partagés avec moi »).</p>}
       {p.visibility === 'public' && (
         <p className="aide" style={{ margin: '6px 0 0' }}>
-          L'outil apparaît dans le Catalogue, avec sa description et sa documentation : chacun peut l'essayer, et s'y abonner pour le retrouver dans « Mes outils ».
+          {Subject} apparaît dans le Catalogue, avec sa description et sa documentation : chacun peut l'essayer, et s'y abonner pour le retrouver dans « Mes outils ».
         </p>
       )}
       {p.visibility === 'shared' && dir && (

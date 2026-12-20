@@ -461,6 +461,8 @@ function AccessSection({ host, config }: { host: ForgeHost; config: HostConfig }
         const c = host.connections.find((x) => x.connector === id);
         const name = c?.name ?? host.operations.find((o) => o.connectorId === id)?.connector ?? id;
         const needed = Boolean(c && !c.connected && c.available);
+        const viaAgents = host.agentsUsing(id);
+        const own = host.operations.some((o) => o.connectorId === id && o.userAuthorization);
         return (
           <div className={`acces-ligne${needed ? ' a-faire' : ''}`} key={`connexion-${id}`}>
             <span className={`badge ${c?.connected ? 'info' : 'warning'}`}>Connexion</span>
@@ -472,8 +474,11 @@ function AccessSection({ host, config }: { host: ForgeHost; config: HostConfig }
                   ? `connecté${c.since ? ` depuis le ${formatDate(c.since)}` : ''} · utilisé par tous vos outils`
                   : host.connectionNeeded.has(id)
                     ? "connexion nécessaire pour que l'outil interroge ce service"
-                    : 'non connecté'}
+                    : viaAgents.length && !own
+                      ? `connexion nécessaire pour l'agent ${viaAgents.map((n) => `« ${n} »`).join(', ')}`
+                      : 'non connecté'}
               {c && !c.available && <span className="aide"> · indisponible : {c.reason}</span>}
+              {viaAgents.length > 0 && (own || c?.connected) && <span className="aide"> · utilisé aussi par l’agent {viaAgents.map((n) => `« ${n} »`).join(', ')}</span>}
             </span>
             {c && (
               <span className="acces-actions">
@@ -507,6 +512,22 @@ function AccessSection({ host, config }: { host: ForgeHost; config: HostConfig }
             <span className={`acces-etat ${ag && !ag.available ? 'prompt' : 'granted'}`}>
               {ag && !ag.available ? 'indisponible (archivé ou supprimé)' : [ag?.usages.structured ? 'traitements confiés par l’outil (résultat structuré)' : '', ag?.usages.conversation ?? true ? 'conversation affichée par la Forge ; l’outil ne la voit pas' : ''].filter(Boolean).join(' ; ')}
             </span>
+            {ag?.needs && (ag.needs.operations.length > 0 || ag.needs.stores.length > 0) && (
+              <ul className="acces-herites">
+                {ag.needs.operations.map((o) => (
+                  <li key={o.ref}>
+                    {o.effect === 'read' ? 'Lit' : 'Modifie (avec votre accord)'} : {o.label} — {o.connector}
+                    <span className="aide"> · {o.userAuthorization ? 'avec votre compte' : 'avec le compte de la Forge'}{!o.available ? ` · indisponible : ${o.reason}` : ''}</span>
+                  </li>
+                ))}
+                {ag.needs.stores.map((st) => (
+                  <li key={`${st.tool}/${st.store}`}>
+                    {st.access === 'read' ? 'Lit' : 'Lit et modifie (avec votre accord)'} : {st.label} — application « {st.toolName} »
+                    <span className="aide"> · {st.scope === 'shared' ? 'espace commun' : 'vos données'}{st.personal ? ' · données personnelles' : ''}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         );
       })}

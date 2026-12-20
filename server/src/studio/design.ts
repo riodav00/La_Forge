@@ -61,7 +61,32 @@ export const DesignAnswer = z.object({
   summary: z.string().max(1000).optional().default(''),
   changes: z.array(z.string().max(300)).max(12).optional().default([]),
   spec: z.unknown().optional(),
+  /**
+   * Cas d'essai proposés avec la fiche (rejoués par les contrôles avant publication) : une demande, ce qu'on en attend,
+   * et le fichier d'exemple joint s'il y en a un. Un cas mal formé est écarté, sans faire échouer la proposition.
+   */
+  cases: z
+    .array(z.unknown())
+    .max(10)
+    .optional()
+    .catch(undefined)
+    .transform((list) => (list ?? []).flatMap((c) => {
+      const r = DesignCase.safeParse(c);
+      return r.success ? [r.data] : [];
+    }).slice(0, 3)),
 });
+
+export const DesignCase = z.object({
+  title: z.string().trim().min(1).max(120),
+  usage: z.enum(['structured', 'conversation']),
+  input: z.record(z.unknown()).optional(),
+  message: z.string().max(2000).optional(),
+  expect: z.array(z.object({ path: z.string().min(1).max(120), value: z.union([z.string().max(500), z.number(), z.boolean(), z.null()]).optional() }).strict()).max(30).default([]),
+  contains: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  /** Nom d'un fichier d'exemple de la conversation, joint au cas. */
+  file: z.string().max(200).optional(),
+});
+export type DesignCase = z.infer<typeof DesignCase>;
 
 const oneLine = (v: string, max: number) => {
   const t = v.replace(/[\r\n\t]+/g, ' ').replace(/[<>`{}]/g, '').trim();

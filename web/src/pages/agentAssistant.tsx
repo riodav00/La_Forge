@@ -10,6 +10,7 @@ import { Composer, LogSummary, ProgressPanel, QuestionsForm, useFileDrop, type C
 import { IconCheck, IconFile, IconRotate, IconX, Logo } from '../icons.tsx';
 import { SimilarAgentsCard, type SimilarAgent } from './agentDocs.tsx';
 import { shapeText, type OutputShape } from './agentShape.tsx';
+import { ImpactPanel, type AgentImpact } from './agentImpact.tsx';
 
 type Level = 'green' | 'orange' | 'red';
 
@@ -42,22 +43,24 @@ interface ProposalData {
   issues: { level: 'error' | 'warning'; message: string }[];
   trust: { score: number; level: Level; factors: { points: number; label: string; advice?: string }[] };
   removed: string[];
+  impact?: AgentImpact;
+  cases?: { title: string; usage: 'structured' | 'conversation'; file?: string; message?: string; expect: { path: string; value?: unknown }[]; contains: string[] }[];
 }
 
 const LEVEL_CLASS: Record<Level, string> = { green: 'published', orange: 'warning', red: 'blocking' };
-const PHASES = ['Analyse', 'Validation', 'Création', 'Sécurité'] as const;
+const PHASES = ['Analyse', 'Validation', 'Création', 'Sécurité', 'Essais'] as const;
 
 /** Phase où en est la conversation (frise en tête du panneau). */
 function phaseOf(s: DraftState): number {
   if (s.status === 'analyzing') return 0;
   if (s.status === 'building') {
     const running = s.progressLog.find((st) => st.state === 'running')?.label ?? '';
-    return /sécurité/i.test(running) ? 3 : 2;
+    return /^(Essai|Attaque)/.test(running) ? 4 : /sécurité/i.test(running) ? 3 : 2;
   }
   const last = s.messages.at(-1);
   if (!last) return 0;
   if (last.kind === 'proposal' || last.kind === 'similar') return 1;
-  if (last.kind === 'created') return 4;
+  if (last.kind === 'created') return 5;
   if (last.kind === 'error' && last.data?.phase === 'build') return 3;
   return 0;
 }
@@ -269,7 +272,7 @@ export function AgentAssistant({
             />
             <p className="aide note-fil">
               {state.status === 'building'
-                ? 'La Forge revérifie la fiche sans IA (accès ouverts, confirmations, droits, secrets, score de confiance), puis crée l’agent.'
+                ? 'La Forge revérifie la fiche sans IA (accès ouverts, confirmations, droits, secrets, score de confiance), crée l’agent, puis le met à l’essai sur les cas prévus et sur ses attaques.'
                 : "L'IA lit votre demande et vos fichiers d'exemple, puis vous propose un agent à valider. Vous pouvez quitter la page : le traitement continue."}
             </p>
           </>
@@ -334,6 +337,7 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
   const safety = Array.isArray(d.safety) ? (d.safety as { title: string; ok: boolean; detail?: string }[]) : [];
   const tone = m.kind === 'error' || m.kind === 'refused' ? ' attention' : '';
   const p = m.kind === 'proposal' ? (d as unknown as ProposalData) : null;
+  const trial = m.kind === 'created' ? (d.trial as { passed: number; total: number; lines: { kind?: 'case' | 'attack'; title: string; ok: boolean; detail: string }[] } | undefined) : undefined;
   const created = m.kind === 'created' ? (d.trust as { score: number; level: Level; factors?: ProposalData['trust']['factors'] } | undefined) : undefined;
   return (
     <div className="msg assistant">
@@ -371,6 +375,26 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
                 <pre className="concepteur-consignes">{p.spec.instructions}</pre>
               </details>
               {p.removed.length > 0 && <div className="message attention">Retiré par la Forge : {p.removed.join(' ')}</div>}
+              {p.impact && <ImpactPanel impact={p.impact} />}
+              {p.cases && p.cases.length > 0 && (
+                <>
+                  <div className="etiquette">Essais prévus après la création</div>
+                  <ul className="puces-wf">
+                    {p.cases.map((c, k) => (
+                      <li key={k}>
+                        {c.title}
+                        <span className="aide">
+                          {' — '}
+                          {c.file ? `${c.file} : ` : ''}
+                          {c.usage === 'structured'
+                            ? c.expect.map((e) => (e.value === undefined ? `${e.path} rempli` : `${e.path} = ${String(e.value)}`)).join(', ')
+                            : `« ${c.message ?? ''} » → ${c.contains.join(', ')}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               {p.issues.length > 0 && (
                 <ul className="studio-problemes">
                   {p.issues.map((x, k) => <li key={k} className={x.level}>{x.message}</li>)}
@@ -393,6 +417,37 @@ function Bubble({ m, answering, children }: { m: DraftMessage; answering: boolea
                   ))}
                 </ul>
               )}
+            </div>
+          )}
+          {trial && (
+            <div className="verif-wf">
+              <div className="etiquette">
+                Essais et contrôles{' '}
+                <span className={`badge ${trial.passed === trial.total ? 'published' : 'warning'}`}>{trial.passed === trial.total ? 'Conforme' : 'À revoir'}</span>
+              </div>
+              {([
+                ['case', 'Cas d’essai', 'réussis'],
+                ['attack', 'Attaques de la Forge', 'tenues'],
+              ] as const).map(([kind, label, verb]) => {
+                const lines = trial.lines.filter((l) => (l.kind ?? 'case') === kind);
+                if (!lines.length) return null;
+                return (
+                  <div key={kind}>
+                    <div className="aide">
+                      {label} : {lines.filter((l) => l.ok).length} sur {lines.length} {verb}
+                    </div>
+                    <ul className="puces-wf">
+                      {lines.map((l, k) => (
+                        <li key={k} className={l.ok ? '' : 'erreur'}>
+                          {l.ok ? '✓' : '✗'} {l.title}
+                          <span className="aide"> — {l.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+              {trial.passed < trial.total && <div className="aide">Dites ci-dessous ce qu’il faut corriger, ou ajustez les cas dans l’onglet « Contrôles ».</div>}
             </div>
           )}
           {safety.length > 0 && (

@@ -49,6 +49,7 @@ import {
   workflowVersions,
 } from '../workflows/store.ts';
 import { verifyRaw } from '../workflows/verify.ts';
+import { workflowConnections } from '../workflows/connections.ts';
 import { toolStoresFor } from '../workflows/toolStores.ts';
 import { workflowAgents } from '../workflows/agentStep.ts';
 import { DOCUMENT_TYPES } from '../studio/runtime.ts';
@@ -138,6 +139,14 @@ export function workflowRoutes(app: FastifyInstance) {
     };
   });
 
+  /** Connexions demandées par un plan (affiché, enregistré ou non) : à faire avant de lancer. */
+  app.post('/api/workflows/connections', async (req) => {
+    const user = requireUser(req);
+    const body = z.object({ plan: z.unknown() }).parse(req.body);
+    const { plan } = verifyRaw(body.plan);
+    return plan ? workflowConnections(plan, user) : [];
+  });
+
   app.post('/api/workflows/verify', async (req) => {
     requireUser(req);
     const body = z.object({ plan: z.unknown() }).parse(req.body);
@@ -191,6 +200,8 @@ export function workflowRoutes(app: FastifyInstance) {
       plan,
       verification: verifyRaw(plan).verification,
       bindings: workflowBindings(w.id, plan, w.owner_id),
+      // Connexions personnelles demandées à qui lance (services du workflow et de ses agents).
+      connections: workflowConnections(plan, user),
       versions: workflowVersions(w.id),
       runs: listRuns(w.id, 20),
       runCount: countRuns(w.id),

@@ -65,8 +65,8 @@ Référentiel : OWASP Top 10 for LLM Applications 2025 (LLM01, LLM02, LLM06, LLM
 | 0 | Cet ADR, validation DPO/RSSI des modèles de confiance, vérification de LiteLLM (Responses, outils hébergés, conservation) | ADR écrit |
 | 1 | Socle : fiche d'agent, conversation gardée par la Forge, boucle, garde-fous, budget, adaptateur Responses, simulateur | **fait (première tranche)** |
 | 2 | Studio : liste, éditeur, essai, score de confiance | **fait (version simple)** |
-| 3 | Conception assistée par l'IA (même déroulé que les applications et les workflows) | à faire |
-| 4 | Contrôles avant publication : jeux d'essais, corpus d'attaques, documentation, rescan | à faire |
+| 3 | Conception assistée par l'IA (même déroulé que les applications et les workflows) : analyse, validation (impact compris), création, sécurité, essais | **fait** |
+| 4 | Contrôles avant publication : jeux d'essais, corpus d'attaques, documentation ; impact d'une modification sur les workflows et applications ; partage par groupes (rejeu périodique des agents publiés compris) | **fait** |
 | 5 | Outils natifs étendus : rapatriement des fichiers produits par l'interpréteur, recherche web encadrée | à faire |
 | 6 | Intégrations : composant de conversation et `run` pour les applications (**fait**), carte « Confier à un agent IA » des workflows (**fait**) | fait |
 | 7 | Écriture par les connecteurs, `usableBy`, MCP OAuth 2.1, On-Behalf-Of | à faire |

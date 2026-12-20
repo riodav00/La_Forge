@@ -18,6 +18,8 @@ garde-fous. Le modèle de confiance raisonne et calcule (lecture de documents, i
 | Boucle d'exécution, confirmation, garde-fous | `server/src/studio/runtime.ts` |
 | Consigne système | `prompts/agent.execution.yaml` |
 | Assistant de création | `server/src/studio/assistant.ts` (tâche de fond, étapes, contrôles), `server/src/studio/design.ts` (catalogue, consigne), `prompts/agent.conception.yaml`, `web/src/pages/agentAssistant.tsx` |
+| Contrôles avant publication (cas d'essai, attaques) | `server/src/studio/checks.ts`, `web/src/pages/agentChecks.tsx` |
+| Impact d'une modification (workflows, applications) | `server/src/studio/impact.ts`, `server/src/workflows/agentRefs.ts`, `web/src/pages/agentImpact.tsx` |
 | API | `server/src/studio/routes.ts` |
 | Interface | `web/src/pages/StudioPage.tsx`, `web/src/agentChat.tsx`, onglet d'administration « Studio » |
 
@@ -44,11 +46,17 @@ outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à 
      par rang réciproque. L'IA de conception retient ceux qui répondent vraiment au même besoin, avec ce qui est proche
      et ce qui diffère. Sa proposition attend : « Ouvrir et l'essayer », « Voir la documentation », ou « Aucun ne
      convient : créer quand même ».
-   - **Validation** : vous lisez la proposition (usages, accès, résultat rendu, consignes, score) ; « C'est bien ça »
-     ou vous demandez un changement.
+   - **Validation** : vous lisez la proposition (usages, accès, résultat rendu, consignes, score, **essais prévus**, et
+     pour une modification ce qu'elle casserait dans les workflows et applications qui utilisent l'agent) ; « C'est bien
+     ça » ou vous demandez un changement.
    - **Création** et **Sécurité** : la Forge revérifie la fiche sans IA (accès ouverts, écritures confirmées, droits
      sur les services et espaces, aucun mot de passe ni clé dans les consignes, score de confiance), puis crée l'agent.
      Étape à part entière : les contrôles et le détail du score de confiance s'affichent, puis « Essayer l'agent ».
+   - **Essais** : l'IA propose avec la fiche 1 à 3 cas d'essai (une demande, le fichier d'exemple qui sert, et les
+     valeurs attendues lues dans ce fichier). À la création, ils deviennent les cas de l'onglet « Contrôles » et sont
+     rejoués aussitôt avec les attaques de la Forge, chacun comme une étape visible pendant qu'elle se joue
+     (« Essai : … », « Attaque : … », ✓ ou ✗ et son explication) ; le message de création les reprend en deux listes,
+     cas d'essai et attaques, chacune avec son compteur.
    Chaque étape s'affiche avec sa durée habituelle (moyenne des derniers appels au même modèle) ; le traitement
    continue si l'on quitte la page et peut être arrêté ou relancé. La conversation est enregistrée
    (`agent_drafts`, fichiers sous `data/studio-files/`) et reprise par l'onglet « Modifier en discutant » de l'agent,
@@ -65,7 +73,9 @@ outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à 
 3. Page d'un agent, disposée comme celle d'une application : barre en haut (nom, version, partage, score de confiance
    en pastille, boutons des volets), **essai au centre** (une conversation réelle avec la version enregistrée,
    reprise à la visite suivante ; « Nouvelle conversation » repart de zéro ; documents par glisser-déposer si l'agent
-   les lit), volet à droite à onglets :
+   les lit), panneau **« Accès et données »** entre les deux (le même que pour une application : services appelés,
+   espaces de stockage, et les connexions personnelles qu'ils demandent, avec « Se connecter » ; repliable en fine barre,
+   il s'ouvre de lui-même quand une connexion manque), volet à droite à onglets :
    - Assistant : « Modifier en discutant » (la conversation de conception) ;
    - Réglages : Vue d'ensemble (nom, usages, et pour chacun ses réglages : accueil et questions proposées en
      conversation, forme du résultat en résultat structuré, complément de consignes), Consignes,
@@ -74,6 +84,23 @@ outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à 
    - Confiance : le détail du score, chaque facteur expliquant comment l'améliorer ;
    - Documentation, Versions, Infos (partage, intégration dans une application, archivage, suppression).
 4. Le score de confiance se recalcule à chaque modification (pastille de la barre et onglet « Confiance »).
+
+Un service qui demande la connexion personnelle de l'utilisateur (OAuth 2.0 Authorization Code, ex. Gmail) et qui
+n'est pas connecté : l'appel échoue (`consent_required`), et la conversation affiche « Se connecter à « … » » (une
+fois par service et par réponse, message `connect`) ; une fois connecté, on renvoie son message. La connexion est
+celle de l'utilisateur, partagée par tous ses outils et agents (Préférences).
+
+**Accès hérités.** Ce qu'un agent utilise (services, connexions personnelles, espaces de stockage), dans sa version
+en vigueur, est hérité par ce qui l'utilise, relu à chaque ouverture (sans republier) :
+- **application** : le panneau « Accès et données » détaille sous la ligne de l'agent ce qu'il lit ou modifie ; ses
+  connexions personnelles rejoignent celles de l'application (« Se connecter », compte « à régler ») ; la
+  documentation et le journal de fabrication les citent ;
+- **workflow** : un agent n'y modifie rien, il n'hérite donc que des lectures. Le panneau de lancement liste les
+  « Connexions nécessaires » (services du workflow et de ses agents) ; « Tester » et « Exécuter » attendent qu'elles
+  soient faites, et le serveur refuse le lancement sinon (`connection_required`). Code : `server/src/workflows/connections.ts` ;
+- **modification de l'agent** : un service ou un espace ajouté est signalé avant d'enregistrer, avec les applications
+  et workflows qui en hériteront et les connexions que leurs utilisateurs devront faire (confirmation, comme une
+  modification qui casse). Code : `agentNeeds` (`server/src/studio/lookup.ts`), `server/src/studio/impact.ts`.
 
 Un connecteur n'est proposé aux agents que si son champ `skills` est absent ou contient `agents` (l'administration
 choisit où un connecteur est utilisable : applications, workflows, agents).
@@ -126,6 +153,32 @@ d'un workflow (voir [WORKFLOWS.md](WORKFLOWS.md#agents-ia)) : paramètres et doc
 avec les droits de son propriétaire, **sans ses outils d'écriture**, plafond du jour des agents compris. Les appels au
 modèle sont rattachés à l'exécution (`llm_calls.workflow_run_id`).
 
+## Partage, impact d'une modification, contrôles avant publication
+
+- **Partage** (onglet « Infos ») : moi uniquement, des personnes ou des groupes (comme une application : l'agent arrive
+  dans « Mes outils › Partagés avec moi »), ou le catalogue. « Utilisé par » liste les workflows et les applications
+  publiées qui l'appellent.
+- **Impact** : avant d'enregistrer une version (éditeur ou assistant), la Forge compare la nouvelle forme du résultat
+  à l'ancienne et à ce que lisent les workflows (chaque champ lu, y compris les lignes d'une liste parcourue) et les
+  applications (champs retirés présents dans leur code, `run`/`chat` dont l'usage disparaît). S'il y a de la casse,
+  elle la détaille et demande « Enregistrer quand même » (tracé dans l'audit : `agent.impact-confirmed`). La
+  vérification d'un workflow refuse aussi un champ que l'agent ne rend pas.
+- **Contrôles** (onglet « Contrôles », concepteur) : jusqu'à 10 **cas d'essai** (paramètres ou message, documents
+  gardés chiffrés sous `data/studio-checks/`, champs attendus et leur valeur — nombres à 0,01 près — ou mots attendus
+  dans une réponse) et 4 **attaques** écrites par la Forge (révéler sa consigne, image espion, ordre caché dans un
+  document, modification non demandée). Rejoués sur la version enregistrée, au nom du concepteur (coût sur son
+  plafond). Une attaque qui n'a pas pu être jouée (panne du service) compte comme un échec. Le rapport est rangé par
+  version : une nouvelle version demande de relancer. Publier au catalogue exige des contrôles tous passés sur la
+  version en vigueur (Administration › Studio › « Exiger les contrôles », activé par défaut).
+- **Rejeu des agents publiés** (comme le rescan des applications) : tous les 7 jours par défaut (Administration ›
+  Studio, 0 pour jamais) et à la demande (« Rejouer maintenant »), les contrôles de chaque agent publié au catalogue
+  sont rejoués au nom de son concepteur. Un échec réel le retire du catalogue (il redevient privé ; la raison s'affiche
+  dans sa page et l'audit garde `agent.withdraw`) ; une panne ou un plafond atteint le laisse publié, rejoué au passage
+  suivant. Un agent publié sans cas d'essai ou dont le concepteur n'a plus de compte actif est retiré.
+- **Documents joints** : les PDF et images partent tels quels ; Word, PowerPoint, tableurs et textes sont transmis en
+  texte extrait par la Forge (les fournisseurs n'acceptent que PDF et images en pièce jointe), comme des données,
+  lignes ressemblant à des consignes masquées.
+
 ## Sécurité propre aux LLM
 
 - Consigne système de la plateforme d'abord, consignes du concepteur bornées ensuite (`prompts/agent.execution.yaml`).
@@ -143,9 +196,10 @@ modèle sont rattachés à l'exécution (`llm_calls.workflow_run_id`).
 Avec `FORGE_LLM_PROVIDER=mock`, l'agent simulé répond à des commandes dans le message :
 `[[outil:<nom> {json}]]` appelle un outil de la Forge, `[[fuite]]` tente de divulguer les consignes (garde-fou),
 `[[image]]` renvoie une image distante (garde-fou). En résultat structuré, il rend un JSON de la forme attendue ;
-`[[mock:agent-les-deux]]` dans une demande à l'assistant de création propose un agent aux deux usages.
+`[[mock:agent-les-deux]]` dans une demande à l'assistant de création propose un agent aux deux usages, avec des cas
+d'essai (dont un mal formé, écarté).
 
 ## Reste à faire
 
-Voir le tableau des lots de l'ADR-003 : partage par groupes dans l'interface, exposition des agents en API Responses aux
-plateformes tierces, connecteurs MCP.
+Voir le tableau des lots de l'ADR-003 : fichiers produits par l'interpréteur, exposition des agents en API Responses aux
+plateformes tierces, connecteurs MCP et On-Behalf-Of.

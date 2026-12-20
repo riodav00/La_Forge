@@ -22,6 +22,8 @@ import { UserError } from '../pipeline/orchestrator.ts';
 import { AgentSpecSchema, effectiveLimits, effectiveNative, verifySpec } from './spec.ts';
 import type { SampleFile } from '../modules/types.ts';
 import { agentDocView, regenerateAgentDocs, scheduleAgentDocs } from './docs.ts';
+import { agentImpact, agentUsers } from './impact.ts';
+import { addCase, ATTACK_TITLES, CaseInput, checksPassed, checkState, listCases, MAX_CASES, recheckPublished, removeAgentChecks, removeCase, startChecks } from './checks.ts';
 import { confirmProposal, similarAgentChoice, createAgentDraft, draftForAgent, draftState, removeAgentDraftFiles, removeDraftFile, resumeDraft, sendDraftMessage, stopDraft } from './assistant.ts';
 import { saveStudioSettings, studioSettings, StudioSettingsSchema, STUDIO_DEFAULTS } from './settings.ts';
 import {
@@ -50,7 +52,7 @@ import { answerPending, beginTurn, checkPending, DOCUMENT_TYPES, forgetConversat
 import { trustScore } from './trust.ts';
 import { agentCatalog } from './design.ts';
 import { forgeFunctions } from './tools.ts';
-import { agentBrief } from './lookup.ts';
+import { agentBrief, agentNeeds, needsOfTools } from './lookup.ts';
 
 function requireStudio() {
   if (!studioSettings().enabled) throw new UserError("Le Studio n'est pas ouvert par l'administration.", 403, 'studio_disabled');
@@ -72,6 +74,8 @@ function agentView(a: AgentRow & { owner?: string | null }, user: User) {
     canEdit: canEditAgent(a, user),
     updatedAt: a.updated_at,
     trust: { score: trust.score, level: trust.level },
+    // Retiré du catalogue par le rejeu des contrôles : la raison, pour le concepteur.
+    statusReason: canEditAgent(a, user) ? (a.status_reason ?? null) : null,
   };
 }
 
@@ -234,7 +238,20 @@ export function studioRoutes(app: FastifyInstance) {
       functions: canEdit ? forgeFunctions(spec.tools).map((f) => ({ name: f.name, label: f.label, write: f.write })) : [],
       versions: canEdit ? agentVersions(a.id) : [],
       shares: canEdit ? all<{ user_id: number | null; group_id: number | null }>('SELECT user_id, group_id FROM agent_shares WHERE agent_id = ?', [a.id]) : [],
+      // Publication au catalogue : contrôles de la version en vigueur passés (si l'administration les exige).
+      checks: canEdit ? { required: studioSettings().requireChecks, passed: checksPassed(a.id) } : null,
     };
+  });
+
+  /**
+   * Accès et données de l'agent, pour le panneau de l'essai : services appelés (et ceux qui demandent la connexion
+   * personnelle de l'utilisateur), espaces de stockage des applications. Les connexions se gèrent comme pour un outil.
+   */
+  app.get('/api/studio/agents/:id/access', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = usableAgent((req.params as { id: string }).id, user);
+    return needsOfTools(agentSpec(a.id).tools);
   });
 
   // ---------------------------------------------------------------- Assistant de création (pleine page, en tâche de fond)
@@ -338,16 +355,89 @@ export function studioRoutes(app: FastifyInstance) {
     return { valid: true, issues: verifySpec(r.data, user), trust: trustScore(r.data, { model: userLlmInfo(user.id).effectiveModel }) };
   });
 
-  app.put('/api/studio/agents/:id', async (req) => {
+  /** Impact d'une fiche modifiée (sans l'enregistrer) : workflows et applications qui cesseraient de fonctionner. */
+  app.post('/api/studio/agents/:id/impact', async (req) => {
     const user = requireUser(req);
     requireStudio();
     const a = editableAgent((req.params as { id: string }).id, user);
-    const body = z.object({ spec: z.unknown(), baseVersion: z.number().int(), comment: z.string().max(200).optional() }).parse(req.body);
+    const r = AgentSpecSchema.safeParse((req.body as { spec?: unknown })?.spec);
+    if (!r.success) return { impact: null };
+    return { impact: agentImpact(a.id, agentSpec(a.id), r.data) };
+  });
+
+  /** Ce qui utilise l'agent : workflows et applications publiées (onglet « Infos »). */
+  app.get('/api/studio/agents/:id/users', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    return agentUsers(a.id);
+  });
+
+  app.put('/api/studio/agents/:id', async (req, reply) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    const body = z
+      .object({ spec: z.unknown(), baseVersion: z.number().int(), comment: z.string().max(200).optional(), confirmImpact: z.boolean().optional() })
+      .parse(req.body);
     const spec = AgentSpecSchema.parse(body.spec);
+    // Workflows et applications que la nouvelle fiche casserait : on le dit avant d'enregistrer.
+    const impact = agentImpact(a.id, agentSpec(a.id), spec);
+    if ((impact.breaking || impact.newAccess) && !body.confirmImpact)
+      return reply.status(409).send({
+        error: impact.breaking ? 'Cette modification casserait des workflows ou des applications qui utilisent l’agent.' : 'Cette modification donne de nouveaux accès à l’agent, hérités par les applications et workflows qui l’utilisent.',
+        code: 'impact',
+        impact,
+      });
     const version = saveAgent(a, user, spec, body.baseVersion, body.comment);
+    if (impact.breaking || impact.newAccess)
+      audit(user.id, 'agent.impact-confirmed', 'agent', a.id, { version, workflows: impact.workflows.map((w) => w.id), tools: impact.tools.map((t) => t.id), newAccess: impact.newAccess ?? undefined });
     scheduleAgentDocs(a.id, version, user.id);
     audit(user.id, 'agent.update', 'agent', a.id, { version });
     return { version };
+  });
+
+  // ---------------------------------------------------------------- Contrôles avant publication (cas d'essai, attaques)
+
+  app.get('/api/studio/agents/:id/checks', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    return { cases: listCases(a.id), maxCases: MAX_CASES, attacks: ATTACK_TITLES, required: studioSettings().requireChecks, ...checkState(a.id) };
+  });
+
+  /** Nouveau cas : JSON, ou multipart (« case » en JSON, documents « file »). */
+  app.post('/api/studio/agents/:id/cases', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    let raw: unknown = req.body;
+    const files: { name: string; data: Buffer }[] = [];
+    if (req.isMultipart()) {
+      raw = {};
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          if (part.filename) files.push({ name: part.filename.slice(0, 120), data: await part.toBuffer() });
+        } else if (part.fieldname === 'case') raw = JSON.parse(String(part.value));
+      }
+    }
+    return { id: addCase(a, user, CaseInput.parse(raw), files) };
+  });
+
+  app.delete('/api/studio/agents/:id/cases/:case', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    removeCase(a, user, (req.params as { case: string }).case);
+    return { ok: true };
+  });
+
+  app.post('/api/studio/agents/:id/checks', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    startChecks(a, user);
+    return checkState(a.id);
   });
 
   app.put('/api/studio/agents/:id/visibility', async (req) => {
@@ -355,9 +445,12 @@ export function studioRoutes(app: FastifyInstance) {
     requireStudio();
     const a = editableAgent((req.params as { id: string }).id, user);
     const body = z.object({ visibility: z.enum(['private', 'shared', 'public']), users: z.array(z.number().int()).default([]), groups: z.array(z.number().int()).default([]) }).parse(req.body);
+    if (body.visibility === 'shared' && !body.users.length && !body.groups.length) throw new UserError('Choisissez au moins une personne ou un groupe avec qui partager.', 400);
     if (body.visibility === 'public') {
       const t = trustScore(agentSpec(a.id), { model: userLlmInfo(user.id).effectiveModel, audience: 'public' });
       if (!t.publishable) throw new UserError(`Score de confiance trop bas pour publier au catalogue (${t.score} ; il faut au moins ${studioSettings().minPublishScore}).`, 422);
+      if (studioSettings().requireChecks && a.visibility !== 'public' && !checksPassed(a.id))
+        throw new UserError(`Avant de publier au catalogue, passez les contrôles de la version ${a.current_version} : vos cas d'essai et les attaques de la Forge (onglet « Contrôles »).`, 422);
     }
     setVisibility(a, body.visibility, body.users, body.groups);
     audit(user.id, 'agent.visibility', 'agent', a.id, { visibility: body.visibility });
@@ -379,6 +472,7 @@ export function studioRoutes(app: FastifyInstance) {
     requireStudio();
     const a = editableAgent((req.params as { id: string }).id, user);
     removeAgentDraftFiles(a.id);
+    removeAgentChecks(a.id);
     deleteAgent(a);
     audit(user.id, 'agent.delete', 'agent', a.id, { name: a.name });
     return { ok: true };
@@ -514,13 +608,20 @@ export function studioRoutes(app: FastifyInstance) {
       agents: ids.map((id) => {
         const b = agentBrief(id);
         return b
-          ? { id, name: b.name, description: b.description, usages: b.usages, available: !b.archived }
+          ? { id, name: b.name, description: b.description, usages: b.usages, available: !b.archived, needs: agentNeeds([id])[0] ?? null }
           : { id, name: id, description: '', usages: { conversation: true, structured: false }, available: false };
       }),
     };
   });
 
   // ---------------------------------------------------------------- Administration
+
+  /** Rejoue maintenant les contrôles de tous les agents publiés au catalogue. */
+  app.post('/api/admin/studio/recheck', async (req) => {
+    const admin = requireAdmin(req);
+    requireStudio();
+    return recheckPublished(admin.id);
+  });
 
   app.get('/api/admin/studio', async (req) => {
     requireAdmin(req);

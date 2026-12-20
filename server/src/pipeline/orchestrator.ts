@@ -19,7 +19,7 @@ import { currentSkill, withFiles, type Skill } from '../core/skills.ts';
 import { allowedCapabilities, extractCapabilities, isEmpty, NO_CAPABILITIES, type Capabilities, type CapabilityKind } from '../core/capabilities.ts';
 import { PRINT_UNDECLARED, staticAnalysis } from '../checks/static.ts';
 import { allowedOperations, describeOperation } from '../core/connectors.ts';
-import { agentsForAuthor } from '../studio/lookup.ts';
+import { agentNeeds, agentsForAuthor } from '../studio/lookup.ts';
 import { refusalMessage, userReport } from '../core/reportView.ts';
 import { InfraError } from '../checks/runtime.ts';
 import { summarize, type BeforeAfter, type CheckReport, type CheckResult } from '../checks/types.ts';
@@ -1097,6 +1097,17 @@ function describeCapabilities(c: Capabilities | undefined): string[] {
       const d = describeOperation(ref);
       return `Accès déclaré : « ${d?.label ?? ref} » (${d?.connector ?? 'connecteur'}), interrogé par la Forge, en lecture.`;
     }),
+    // Agents intégrés : ce qu'ils utilisent est hérité par l'outil (lu à chaque ouverture, dans leur version en vigueur).
+    ...agentNeeds(c.agents ?? []).flatMap((a) => [
+      `Agent intégré : « ${a.name} »${a.operations.length || a.stores.length ? ', qui utilise :' : ', sans service ni espace de stockage.'}`,
+      ...a.operations.map(
+        (o) =>
+          `  · « ${o.label} » (${o.connector}), ${o.effect === 'read' ? 'en lecture' : 'en modification, confirmée par l’utilisateur'}, ${o.userAuthorization ? 'avec le compte de l’utilisateur (connexion demandée)' : 'avec le compte de la Forge'}.`,
+      ),
+      ...a.stores.map(
+        (st) => `  · espace « ${st.label} » de l'application « ${st.toolName} », ${st.access === 'read' ? 'en lecture' : 'en lecture et modification, confirmée par l’utilisateur'}${st.personal ? ', données personnelles' : ''}.`,
+      ),
+    ]),
   ];
 }
 

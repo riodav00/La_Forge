@@ -52,7 +52,7 @@ export function agentErrorKind(e: unknown): string {
   if (!(e instanceof UserError)) return 'error';
   if (e.code === 'budget') return 'daily_quota';
   if (e.code === 'studio_disabled') return 'unavailable';
-  if (e.code === 'usage' || e.code === 'confirmation_required') return 'refused';
+  if (e.code === 'usage' || e.code === 'confirmation_required' || e.code === 'content_refused') return 'refused';
   if (e.code === 'file') return 'file';
   if (e.status === 404) return 'not_found';
   if (e.status === 413) return 'invalid_input';

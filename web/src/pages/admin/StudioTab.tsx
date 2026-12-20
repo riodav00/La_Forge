@@ -9,6 +9,15 @@ interface StudioSettings {
   native: { documents: boolean; codeInterpreter: boolean; webSearch: boolean };
   limits: { maxToolCallsPerTurn: number; maxTurnsPerConversation: number; maxOutputTokens: number; perUserPerDayUsd: number };
   minPublishScore: number;
+  requireChecks: boolean;
+  recheckDays: number;
+}
+
+interface RecheckSummary {
+  checked: number;
+  withdrawn: { id: string; name: string; reasons: string[] }[];
+  unplayed: { id: string; name: string; reason: string }[];
+  stillCompliant: number;
 }
 
 interface AdminStudio {
@@ -30,6 +39,19 @@ export function StudioTab() {
   const [models, setModels] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [recheck, setRecheck] = useState<RecheckSummary | null>(null);
+  const [rechecking, setRechecking] = useState(false);
+  const doRecheck = async () => {
+    setRechecking(true);
+    setError(null);
+    try {
+      setRecheck(await api<RecheckSummary>('/api/admin/studio/recheck', { body: {} }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRechecking(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -118,6 +140,43 @@ export function StudioTab() {
           Score de confiance minimal pour publier au catalogue
           <input type="number" min={0} max={100} value={form.minPublishScore} onChange={(e) => setForm({ ...form, minPublishScore: Number(e.target.value) })} />
         </label>
+        <label className="interrupteur">
+          <input type="checkbox" checked={form.requireChecks} onChange={(e) => setForm({ ...form, requireChecks: e.target.checked })} /> Exiger les contrôles (cas
+          d’essai du concepteur et attaques de la Forge) passés sur la version en vigueur pour publier un agent au catalogue
+        </label>
+      </div>
+
+      <div className="carte">
+        <h3 style={{ marginTop: 0 }}>Rejeu des contrôles des agents publiés</h3>
+        <p className="aide">
+          Comme le rescan des applications : les cas d’essai et les attaques de chaque agent publié au catalogue sont rejoués, au nom de son
+          concepteur (coût sur son plafond du jour). Un échec retire l’agent du catalogue (il redevient privé, la raison s’affiche dans sa page) ;
+          une panne du service IA le laisse publié, il sera rejoué au passage suivant.
+        </p>
+        <label className="champ" style={{ maxWidth: 320 }}>
+          Rejouer automatiquement tous les … jours (0 : jamais)
+          <input type="number" min={0} max={365} value={form.recheckDays} onChange={(e) => setForm({ ...form, recheckDays: Number(e.target.value) })} />
+        </label>
+        <div className="actions">
+          <button className="btn secondaire" disabled={rechecking || !form.enabled} onClick={() => void doRecheck()}>
+            {rechecking ? 'Rejeu en cours…' : 'Rejouer maintenant'}
+          </button>
+        </div>
+        {recheck && (
+          <div className={`message ${recheck.withdrawn.length ? 'attention' : 'ok'}`}>
+            {recheck.checked} agent(s) rejoué(s) : {recheck.stillCompliant} conforme(s), {recheck.withdrawn.length} retiré(s) du catalogue, {recheck.unplayed.length} non joué(s).
+            {recheck.withdrawn.map((w) => (
+              <div key={w.id}>
+                <a href={`/studio/${w.id}`}>{w.name}</a> retiré : {w.reasons.join(' ; ')}
+              </div>
+            ))}
+            {recheck.unplayed.map((w) => (
+              <div key={w.id}>
+                <a href={`/studio/${w.id}`}>{w.name}</a> non joué : {w.reason}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="carte">

@@ -316,6 +316,13 @@ pendant une exécution ; tout le reste reste déterministe.
   Un champ qui contient seulement un texte JSON (ancienne fiche, « liste de textes ») se relit avec le calcul
   « Lire du JSON » (`parse_json`) dans une carte « Retenir ». Cas type : pour chaque PDF d'un
   dossier, l'agent extrait des champs, la boucle récupère une ligne par fichier, le workflow dépose un tableau.
+- **Champs vérifiés** : la vérification refuse un champ que l'agent ne rend pas (`steps.extraire.ttc` alors que la
+  forme dit `montant_ttc`), y compris dans les lignes d'une de ses listes parcourue par une boucle ou un traitement.
+  Si le concepteur de l'agent change sa forme, le Studio lui montre avant d'enregistrer les workflows et les étapes
+  que cela casserait.
+- **Connexions héritées** : un service lu par l'agent qui demande la connexion personnelle de l'utilisateur (Gmail…)
+  est une connexion du workflow : listée dans « Connexions nécessaires » du panneau de lancement, avec « Se connecter »,
+  et exigée avant de lancer (comme celles des étapes « Appeler un service »).
 - **Agent permis** : utilisable par le propriétaire du workflow, non archivé, avec l'usage **résultat structuré**
   ouvert ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
   avec les droits du propriétaire. Seuls les agents du plan vérifié peuvent être sollicités.

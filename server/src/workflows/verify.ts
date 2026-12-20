@@ -47,6 +47,8 @@ import { toolStores } from './toolStores.ts';
 import { workflowSettings } from './settings.ts';
 import { studioEnabled } from '../studio/settings.ts';
 import { agentSpec, getAgent } from '../studio/store.ts';
+import { effectiveShape, shapeHasPath, shapePaths, type OutputShape } from '../studio/spec.ts';
+import { agentResultRefs, refReadable } from './agentRefs.ts';
 
 export interface Issue {
   /** Étape concernée (null : le plan dans son ensemble). */
@@ -285,6 +287,7 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
     }
   };
   visit(plan.steps, []);
+  agentPathIssues(plan, err);
 
   // Une étape « Arrêter » suivie d'autres étapes au même niveau : celles-ci ne s'exécuteront jamais.
   const unreachable = (steps: readonly Step[]) => {
@@ -311,13 +314,37 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
   };
 }
 
+/**
+ * Champs lus dans le résultat d'un agent qui ne figurent pas dans sa forme : erreur (la lecture rendrait un vide
+ * silencieux, comme quand l'agent changeait de forme sans prévenir les workflows).
+ */
+function agentPathIssues(plan: Plan, err: (id: string, m: string) => void) {
+  const shapes = new Map<string, { name: string; shape: OutputShape } | null>();
+  const shapeOf = (id: string) => {
+    if (!shapes.has(id)) {
+      const a = agentInfo(id);
+      shapes.set(id, a && a.structured ? { name: a.name, shape: effectiveShape(a.shape) } : null);
+    }
+    return shapes.get(id);
+  };
+  const seen = new Set<string>();
+  for (const r of agentResultRefs(plan)) {
+    const s = shapeOf(r.agent);
+    if (!s || refReadable(r, (p) => shapeHasPath(s.shape, p))) continue;
+    const key = `${r.stepId}|${r.path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    err(r.stepId, `${r.where} : l'agent « ${s.name} » ne rend pas de champ « ${r.path} » (étape « ${r.agentStep} » ; champs : ${shapePaths(s.shape).join(', ')})`);
+  }
+}
+
 /** Nom et forme du résultat d'un agent (null : introuvable). */
-function agentInfo(id: string): { name: string; structured: boolean; output: string[] | null; documents: boolean; archived: boolean } | null {
+function agentInfo(id: string): { name: string; structured: boolean; output: string[] | null; shape: OutputShape | undefined; documents: boolean; archived: boolean } | null {
   const a = getAgent(id);
   if (!a) return null;
   try {
     const spec = agentSpec(id);
-    return { name: spec.name, structured: spec.usages.structured, output: spec.output ? Object.keys(spec.output) : null, documents: spec.native.documents, archived: Boolean(a.archived) };
+    return { name: spec.name, structured: spec.usages.structured, output: spec.output ? Object.keys(spec.output) : null, shape: spec.output, documents: spec.native.documents, archived: Boolean(a.archived) };
   } catch {
     return null;
   }

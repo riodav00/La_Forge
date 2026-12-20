@@ -6,11 +6,15 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../components.tsx';
+import { VisibilityPicker } from './SessionPage.tsx';
 import { AgentConversation } from '../agentChat.tsx';
-import { CardIcon, IconArrowLeft, IconBook, IconHistory, IconList, IconMessage, IconMore, IconRotate, IconSettings, IconSparkles, IconX } from '../icons.tsx';
+import { AgentAccessPanel } from './agentAccess.tsx';
+import { CardIcon, IconArrowLeft, IconBook, IconHistory, IconList, IconMessage, IconMore, IconRotate, IconSettings, IconShieldCheck, IconSparkles, IconX } from '../icons.tsx';
+import { ChecksPanel } from './agentChecks.tsx';
 import { StructuredTrial } from './agentTrial.tsx';
 import { AgentAssistant } from './agentAssistant.tsx';
 import { AgentDocPanel } from './agentDocs.tsx';
+import { ImpactPanel, type AgentImpact } from './agentImpact.tsx';
 import { ShapeEditor, type OutputShape } from './agentShape.tsx';
 
 type Level = 'green' | 'orange' | 'red';
@@ -39,6 +43,8 @@ export interface AgentSummary {
   canEdit: boolean;
   updatedAt: string;
   trust: { score: number; level: Level };
+  /** Retiré du catalogue par le rejeu des contrôles : la raison (concepteur seulement). */
+  statusReason?: string | null;
 }
 
 type AgentTool = { kind: 'connector'; operation: string } | { kind: 'store'; tool: string; store: string; access: 'read' | 'read_write' };
@@ -77,6 +83,8 @@ interface AgentDetail extends AgentSummary {
   trust: Trust;
   functions: { name: string; label: string; write: boolean }[];
   versions: { version: number; comment: string | null; created_at: string; author: string | null }[];
+  shares: { user_id: number | null; group_id: number | null }[];
+  checks: { required: boolean; passed: boolean } | null;
 }
 
 interface Catalog {
@@ -171,7 +179,7 @@ export function StudioPage() {
  * l'agent à l'essai au centre, et un volet à droite pour le modifier (assistant, réglages), voir sa confiance, sa
  * documentation, ses versions et son partage.
  */
-type Panel = 'assistant' | 'reglages' | 'confiance' | 'documentation' | 'versions' | 'infos';
+type Panel = 'assistant' | 'reglages' | 'confiance' | 'controles' | 'documentation' | 'versions' | 'infos';
 type Section = 'general' | 'consignes' | 'outils' | 'garde-fous';
 const SECTIONS: [Section, string][] = [
   ['general', "Vue d'ensemble"],
@@ -190,6 +198,7 @@ function AgentEditor({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [impact, setImpact] = useState<AgentImpact | null>(null);
   const [conversation, setConversation] = useState<string | null>(null);
   const [height, setHeight] = useState(600);
   const zone = useRef<HTMLDivElement>(null);
@@ -208,6 +217,10 @@ function AgentEditor({ id }: { id: string }) {
     }
   }, [id]);
   useEffect(() => void load(), [load]);
+  /** Statut des contrôles (onglet « Contrôles ») : relu sans toucher à la fiche en cours d'édition. */
+  const refreshChecks = useCallback(() => {
+    void api<AgentDetail>(`/api/studio/agents/${id}`).then((a) => setAgent((cur) => (cur && cur.version === a.version ? { ...cur, checks: a.checks } : cur)), () => undefined);
+  }, [id]);
 
   // Essai : on reprend la dernière conversation d'essai de la version en cours, sinon on en ouvre une.
   const version = agent?.version;
@@ -261,16 +274,25 @@ function AgentEditor({ id }: { id: string }) {
   const set = (patch: Partial<AgentSpec>) => setSpec({ ...spec, ...patch });
   const toggle = (p: Panel) => setPanel(panel === p ? null : p);
 
-  const save = async () => {
+  const save = async (confirmImpact = false) => {
     setSaving(true);
     setError(null);
     setInfo(null);
     try {
-      const r = await api<{ version: number }>(`/api/studio/agents/${id}`, { method: 'PUT', body: { spec, baseVersion: agent.version } });
+      // Impact d'abord : si la fiche casse des workflows ou des applications, on le montre et on demande confirmation.
+      if (!confirmImpact) {
+        const r = await api<{ impact: AgentImpact | null }>(`/api/studio/agents/${id}/impact`, { body: { spec } });
+        if (r.impact?.breaking || r.impact?.newAccess) {
+          setImpact(r.impact);
+          return;
+        }
+      }
+      const r = await api<{ version: number }>(`/api/studio/agents/${id}`, { method: 'PUT', body: { spec, baseVersion: agent.version, confirmImpact } });
+      setImpact(null);
       setInfo(`Version ${r.version} enregistrée : l’essai repart avec cette version.`);
       await load();
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 409 ? 'Quelqu’un a modifié cet agent entre-temps : rechargez la page.' : (e as Error).message);
+      setError(e instanceof ApiError && e.status === 409 && e.code !== 'impact' ? 'Quelqu’un a modifié cet agent entre-temps : rechargez la page.' : (e as Error).message);
     } finally {
       setSaving(false);
     }
@@ -287,8 +309,8 @@ function AgentEditor({ id }: { id: string }) {
 
   const errors = check?.issues.filter((i) => i.level === 'error') ?? [];
   const trust = check?.trust ?? agent.trust;
-  const tab = (p: Panel, label: string) => (
-    <button className={panel === p ? 'actif' : ''} onClick={() => setPanel(p)}>{label}</button>
+  const tab = (p: Panel, label: string, title?: string) => (
+    <button className={panel === p ? 'actif' : ''} aria-label={title} onClick={() => setPanel(p)}>{label}</button>
   );
   const icon = (p: Panel, title: string, children: ReactNode) => (
     <button className={`btn icone${panel === p ? ' actif' : ''}`} title={title} aria-label={title} onClick={() => toggle(p)}>{children}</button>
@@ -308,7 +330,7 @@ function AgentEditor({ id }: { id: string }) {
         {dirty && (
           <>
             <span className="badge warning">Modifications non enregistrées</span>
-            <button className="btn secondaire petit" onClick={() => setSpec(agent.spec)}>Annuler</button>
+            <button className="btn secondaire petit" onClick={() => { setSpec(agent.spec); setImpact(null); }}>Annuler</button>
             <button className="btn petit" disabled={saving || !check?.valid || errors.length > 0} onClick={() => void save()}>
               {saving ? 'Enregistrement…' : 'Enregistrer'}
             </button>
@@ -323,6 +345,7 @@ function AgentEditor({ id }: { id: string }) {
         </button>
         {editable && icon('assistant', 'Modifier en discutant avec l’assistant', <IconMessage />)}
         {editable && icon('reglages', 'Réglages : consignes, données et outils, garde-fous', <IconSettings />)}
+        {editable && icon('controles', agent.checks?.passed ? 'Contrôles passés pour cette version' : 'Contrôles avant publication : cas d’essai et attaques', <IconShieldCheck />)}
         {icon('documentation', 'Documentation et fiche technico-fonctionnelle', <IconBook />)}
         {icon('versions', 'Historique des versions', <IconHistory />)}
         {icon('infos', 'Partage, intégration dans une application, archivage', <IconMore />)}
@@ -332,6 +355,18 @@ function AgentEditor({ id }: { id: string }) {
         <div className="zone-cadre zone-essai">
           {error && <ErrorMsg error={error} />}
           {info && <div className="message ok">{info}</div>}
+          {agent.statusReason && agent.visibility !== 'public' && (
+            <div className="message attention">{agent.statusReason} Corrigez l’agent ou ses cas d’essai (onglet « Contrôles »), puis republiez-le (onglet « Infos »).</div>
+          )}
+          {impact && dirty && (
+            <>
+              <ImpactPanel impact={impact} />
+              <div className="actions" style={{ marginTop: 0 }}>
+                <button className="btn secondaire petit" onClick={() => setImpact(null)}>Revenir à la fiche</button>
+                <button className="btn petit" disabled={saving} onClick={() => void save(true)}>Enregistrer quand même</button>
+              </div>
+            </>
+          )}
           <div className="essai-tete">
             <strong>Essai</strong>
             {canChat && canRun && (
@@ -362,6 +397,7 @@ function AgentEditor({ id }: { id: string }) {
             <Spinner text="Ouverture de l’essai…" />
           )}
         </div>
+        <AgentAccessPanel agentId={id} version={agent.version} />
 
         {panel && (
           <aside className="volet volet-agent" aria-label="Détails de l'agent">
@@ -369,7 +405,8 @@ function AgentEditor({ id }: { id: string }) {
               {editable && tab('assistant', 'Assistant')}
               {editable && tab('reglages', 'Réglages')}
               {tab('confiance', 'Confiance')}
-              {tab('documentation', 'Documentation')}
+              {editable && tab('controles', 'Contrôles')}
+              {tab('documentation', 'Doc', 'Documentation et fiche technico-fonctionnelle')}
               {tab('versions', 'Versions')}
               {tab('infos', 'Infos')}
               <span className="espace" />
@@ -411,6 +448,9 @@ function AgentEditor({ id }: { id: string }) {
               </>
             )}
             {panel === 'confiance' && <TrustPanel trust={trust} issues={check?.issues ?? []} dirty={dirty} />}
+            {panel === 'controles' && editable && (
+              <ChecksPanel key={agent.version} agentId={id} usages={agent.spec.usages} output={agent.spec.output} documents={agent.spec.native.documents} onChange={refreshChecks} />
+            )}
             {panel === 'documentation' && <AgentDocPanel key={agent.version} agentId={id} compact />}
             {panel === 'versions' && <VersionsPanel agent={agent} />}
             {panel === 'infos' && <ShareTab agent={agent} trust={trust} reload={load} onDeleted={() => navigate('/?type=agents')} setError={setError} />}
@@ -621,6 +661,7 @@ function ToolsTab({ spec, set, catalog, functions }: TabProps & { catalog: Catal
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Capacités du modèle</h3>
         <p className="aide">Exécutées chez le fournisseur du modèle de confiance ; seules celles ouvertes par l’administration sont proposées.</p>
+        <div className="liste-interrupteurs">
         {(
           [
             ['documents', 'Lire les documents joints par l’utilisateur'],
@@ -634,26 +675,34 @@ function ToolsTab({ spec, set, catalog, functions }: TabProps & { catalog: Catal
               disabled={!catalog.native[k]}
               checked={spec.native[k] && catalog.native[k]}
               onChange={(e) => set({ native: { ...spec.native, [k]: e.target.checked } })}
-            />{' '}
-            {label}
-            {!catalog.native[k] && <span className="aide"> — fermé par l’administration</span>}
+            />
+            <span>
+              {label}
+              {!catalog.native[k] && <span className="aide"> — fermé par l’administration</span>}
+            </span>
           </label>
         ))}
+        </div>
       </div>
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Services (connecteurs)</h3>
         <p className="aide">Appelés par la Forge, avec les droits de l’utilisateur quand le service le permet. Une modification est toujours confirmée par l’utilisateur.</p>
         {catalog.operations.length === 0 && <p className="aide">Aucun service ouvert aux agents.</p>}
-        {catalog.operations.map((o) => (
-          <label key={o.ref} className="interrupteur">
-            <input type="checkbox" checked={hasOp(o.ref)} disabled={!o.available && !hasOp(o.ref)} onChange={(e) => toggleOp(o.ref, e.target.checked)} /> {o.label}{' '}
-            <span className="aide">
-              — {o.connector}
-              {o.effect !== 'read' && ' · modifie des données'}
-              {!o.available && ` · indisponible : ${o.reason}`}
-            </span>
-          </label>
-        ))}
+        <div className="liste-interrupteurs">
+          {catalog.operations.map((o) => (
+            <label key={o.ref} className="interrupteur">
+              <input type="checkbox" checked={hasOp(o.ref)} disabled={!o.available && !hasOp(o.ref)} onChange={(e) => toggleOp(o.ref, e.target.checked)} />
+              <span>
+                {o.label}{' '}
+                <span className="aide">
+                  — {o.connector}
+                  {o.effect !== 'read' && ' · modifie des données'}
+                  {!o.available && ` · indisponible : ${o.reason}`}
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
       </div>
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Espaces de stockage de vos applications</h3>
@@ -740,24 +789,68 @@ function ShareTab({ agent, trust, reload, onDeleted, setError }: { agent: AgentD
     }
   };
   const publishable = 'publishable' in trust ? trust.publishable : true;
+  const [visibility, setVisibility] = useState(agent.visibility);
+  const [users, setUsers] = useState(() => agent.shares.flatMap((x) => (x.user_id ? [x.user_id] : [])));
+  const [groups, setGroups] = useState(() => agent.shares.flatMap((x) => (x.group_id ? [x.group_id] : [])));
+  const [usedBy, setUsedBy] = useState<{ workflows: { id: string; name: string; owner: string | null }[]; tools: { id: string; name: string; owner: string | null }[] } | null>(null);
+  useEffect(() => {
+    if (agent.canEdit) api<NonNullable<typeof usedBy>>(`/api/studio/agents/${agent.id}/users`).then(setUsedBy, () => undefined);
+  }, [agent.id, agent.canEdit]);
+  const sameShares = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const changed =
+    visibility !== agent.visibility ||
+    (visibility === 'shared' &&
+      (!sameShares(users, agent.shares.flatMap((x) => (x.user_id ? [x.user_id] : []))) || !sameShares(groups, agent.shares.flatMap((x) => (x.group_id ? [x.group_id] : [])))));
+  const empty = visibility === 'shared' && !users.length && !groups.length;
   return (
     <>
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Qui peut l’utiliser</h3>
-        {(['private', 'public'] as const).map((v) => (
-          <label key={v} className="interrupteur">
-            <input
-              type="radio"
-              disabled={!agent.canEdit || (v === 'public' && !publishable && agent.visibility !== 'public')}
-              checked={agent.visibility === v}
-              onChange={() => void act('/visibility', 'PUT', { visibility: v }).then(async (ok) => { if (ok) await reload(); })}
-            />{' '}
-            {v === 'private' ? 'Moi seul (et mes applications)' : 'Tout le monde, au catalogue'}
-            {v === 'public' && !publishable && <span className="aide"> — score de confiance insuffisant</span>}
-          </label>
-        ))}
+        {agent.canEdit ? (
+          <>
+            <VisibilityPicker visibility={visibility} setVisibility={setVisibility} users={users} setUsers={setUsers} groups={groups} setGroups={setGroups} subject="l'agent" />
+            {visibility === 'public' && agent.visibility !== 'public' && publishable && agent.checks?.required && !agent.checks.passed && (
+              <p className="message attention">Avant de publier au catalogue, passez les contrôles de cette version (onglet « Contrôles » : vos cas d’essai et les attaques de la Forge).</p>
+            )}
+            {visibility === 'public' && !publishable && agent.visibility !== 'public' && (
+              <p className="message attention">Score de confiance insuffisant pour publier au catalogue : relevez-le (onglet « Confiance ») ou partagez avec des personnes ou des groupes.</p>
+            )}
+            {changed && (
+              <div className="actions">
+                <button
+                  className="btn petit"
+                  disabled={empty || (visibility === 'public' && agent.visibility !== 'public' && (!publishable || Boolean(agent.checks?.required && !agent.checks.passed)))}
+                  onClick={() => void act('/visibility', 'PUT', { visibility, users, groups }).then(async (ok) => { if (ok) await reload(); })}
+                >
+                  Enregistrer le partage
+                </button>
+                {empty && <span className="aide">Choisissez au moins une personne ou un groupe.</span>}
+              </div>
+            )}
+          </>
+        ) : (
+          <p>{VISIBILITY_LABEL[agent.visibility]}</p>
+        )}
         <p className="aide">Les conversations restent toujours privées : personne, pas même vous, ne voit celles des autres utilisateurs.</p>
       </div>
+      {usedBy && (
+        <div className="carte">
+          <h3 style={{ marginTop: 0 }}>Utilisé par</h3>
+          {!usedBy.workflows.length && !usedBy.tools.length ? (
+            <p className="aide">Aucun workflow ni aucune application publiée n’utilise cet agent.</p>
+          ) : (
+            <ul className="puces-wf">
+              {usedBy.workflows.map((w) => (
+                <li key={w.id}>Workflow <Link to={`/workflows/${w.id}`}>{w.name}</Link>{w.owner && <span className="aide"> ({w.owner})</span>}</li>
+              ))}
+              {usedBy.tools.map((t) => (
+                <li key={t.id}>Application <Link to={`/outils/${t.id}`}>{t.name}</Link>{t.owner && <span className="aide"> ({t.owner})</span>}</li>
+              ))}
+            </ul>
+          )}
+          <p className="aide">Avant d’enregistrer une version, la Forge vérifie qu’elle ne les casse pas (champ du résultat retiré, usage coupé).</p>
+        </div>
+      )}
       <div className="carte">
         <h3 style={{ marginTop: 0 }}>Utiliser dans une application</h3>
         <p className="aide">

@@ -25,6 +25,10 @@ export const StudioSettingsSchema = z.object({
   }),
   /** Score en dessous duquel un agent ne peut pas être publié au catalogue. */
   minPublishScore: z.number().int().min(0).max(100),
+  /** Publication au catalogue : les contrôles (cas d'essai et attaques) de la version en vigueur doivent être passés. */
+  requireChecks: z.boolean().default(true),
+  /** Rejeu automatique des contrôles des agents publiés au catalogue, tous les N jours (0 : jamais). */
+  recheckDays: z.number().int().min(0).max(365).default(7),
 });
 
 export type StudioSettings = z.infer<typeof StudioSettingsSchema>;
@@ -35,6 +39,8 @@ export const STUDIO_DEFAULTS: StudioSettings = {
   native: { documents: true, codeInterpreter: true, webSearch: false },
   limits: { maxToolCallsPerTurn: 8, maxTurnsPerConversation: 40, maxOutputTokens: 4000, perUserPerDayUsd: 2 },
   minPublishScore: 40,
+  requireChecks: true,
+  recheckDays: 7,
 };
 
 function fromConfig(): StudioSettings {

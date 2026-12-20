@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS agent_pending (
 `);
   const cols = (d.prepare('PRAGMA table_info(llm_calls)').all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes('agent_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN agent_id TEXT; CREATE INDEX IF NOT EXISTS idx_llm_calls_agent ON llm_calls(agent_id);');
+  const agentCols = (d.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
+  // Raison d'un retrait du catalogue par le rejeu des contrôles (effacée quand le concepteur republie).
+  if (!agentCols.includes('status_reason')) d.exec('ALTER TABLE agents ADD COLUMN status_reason TEXT;');
   migrated = d;
 }
 
@@ -94,6 +97,7 @@ export interface AgentRow {
   current_version: number;
   visibility: 'private' | 'shared' | 'public';
   archived: number;
+  status_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -187,7 +191,7 @@ export function listAgents(user: User, opts: { archived?: boolean } = {}): (Agen
 
 export function setVisibility(a: AgentRow, visibility: AgentRow['visibility'], users: number[] = [], groups: number[] = []): void {
   tx(() => {
-    run("UPDATE agents SET visibility = ?, updated_at = datetime('now') WHERE id = ?", [visibility, a.id]);
+    run("UPDATE agents SET visibility = ?, status_reason = NULL, updated_at = datetime('now') WHERE id = ?", [visibility, a.id]);
     run('DELETE FROM agent_shares WHERE agent_id = ?', [a.id]);
     if (visibility === 'shared') {
       for (const u of users) run('INSERT INTO agent_shares (agent_id, user_id) VALUES (?, ?)', [a.id, u]);
@@ -202,7 +206,8 @@ export function deleteAgent(a: AgentRow): void {
 
 // ------------------------------------------------------------------ Conversations
 
-export type Channel = 'studio' | 'tool' | 'task';
+/** check : conversation jouée par les contrôles avant publication (cas, attaques), jamais reprise par l'essai. */
+export type Channel = 'studio' | 'tool' | 'task' | 'check';
 
 export interface ConversationRow {
   id: string;
@@ -259,7 +264,7 @@ export function setConversation(id: string, fields: Partial<Pick<ConversationRow
 export function listConversations(user: User, agentId: string, channel?: Channel, limit = 20) {
   migrateStudio();
   return all<{ id: string; title: string | null; turns: number; updated_at: string; channel: Channel; agent_version: number }>(
-    `SELECT id, title, turns, updated_at, channel, agent_version FROM agent_conversations WHERE user_id = ? AND agent_id = ? ${channel ? 'AND channel = ?' : ''}
+    `SELECT id, title, turns, updated_at, channel, agent_version FROM agent_conversations WHERE user_id = ? AND agent_id = ? AND channel <> 'check' ${channel ? 'AND channel = ?' : ''}
       ORDER BY updated_at DESC LIMIT ?`,
     channel ? [user.id, agentId, channel, limit] : [user.id, agentId, limit],
   );
@@ -276,7 +281,9 @@ export type StoredMessage =
   | { role: 'user'; text: string; files?: { name: string; size: number }[] }
   | { role: 'assistant'; text: string; json?: unknown; tokens?: { input: number; output: number }; costUsd?: number | null; model?: string; native?: string[] }
   | { role: 'tool'; callId: string; name: string; label: string; args: unknown; ok: boolean; result: string; write?: boolean; confirmed?: boolean }
-  | { role: 'event'; kind: 'guard' | 'error' | 'budget' | 'confirm' | 'refused' | 'info'; text: string };
+  | { role: 'event'; kind: 'guard' | 'error' | 'budget' | 'confirm' | 'refused' | 'info'; text: string }
+  /** Service qui demande la connexion personnelle de l'utilisateur : l'interface propose « Se connecter ». */
+  | { role: 'event'; kind: 'connect'; text: string; connector: string; name: string };
 
 export function addMessage(conversationId: string, m: StoredMessage): number {
   const r = run('INSERT INTO agent_messages (conversation_id, role, content) VALUES (?, ?, ?)', [conversationId, m.role, seal(PURPOSE, JSON.stringify(m))]);

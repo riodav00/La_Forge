@@ -7,7 +7,7 @@ import type { Capabilities } from '../core/capabilities.ts';
 import { describeOperation } from '../core/connectors.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import type { LlmRequest } from '../llm/types.ts';
-import { agentBrief } from '../studio/lookup.ts';
+import { agentBrief, agentNeeds } from '../studio/lookup.ts';
 
 /** Plan imposé, dans l'ordre (titres de niveau 2). */
 export const DOC_SECTIONS = [
@@ -48,7 +48,14 @@ export function describeForDoc(c: Capabilities): string[] {
     ...(c.dialogs ? [text('acces_messages')] : []),
     ...(c.agents ?? []).map((id) => {
       const a = agentBrief(id);
-      return text('acces_agent', { agent_nom: a ? a.name.replace(/[\r\n]+/g, ' ').slice(0, 80) : id, agent_conversation: a ? a.usages.conversation : true, agent_structure: a ? a.usages.structured : false });
+      const n = agentNeeds([id])[0];
+      const acces = n
+        ? [
+            ...n.operations.map((o) => `« ${o.label} » (${o.connector}, ${o.effect === 'read' ? 'lecture' : 'modification confirmée par l’utilisateur'}${o.userAuthorization ? ', avec le compte de l’utilisateur' : ''})`),
+            ...n.stores.map((st) => `l'espace « ${st.label} » de l'application « ${st.toolName} » (${st.access === 'read' ? 'lecture' : 'lecture et modification confirmée par l’utilisateur'})`),
+          ].join(' ; ')
+        : '';
+      return text('acces_agent', { agent_nom: a ? a.name.replace(/[\r\n]+/g, ' ').slice(0, 80) : id, agent_conversation: a ? a.usages.conversation : true, agent_structure: a ? a.usages.structured : false, agent_acces: acces });
     }),
     ...(c.stores ?? []).map((s) =>
       text('acces_espace', {

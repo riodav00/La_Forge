@@ -65,6 +65,14 @@ export interface AgentInfo {
   description: string;
   usages: { conversation: boolean; structured: boolean };
   available: boolean;
+  /** Ce que l'agent utilise, hérité par l'outil : services (et connexions personnelles), espaces de stockage. */
+  needs?: AgentNeeds | null;
+}
+
+export interface AgentNeeds {
+  operations: { ref: string; connector: string; connectorId: string; label: string; effect: string; available: boolean; reason: string | null; userAuthorization: boolean }[];
+  stores: { tool: string; toolName: string; store: string; label: string; type: 'data' | 'files'; scope: string; personal: boolean; access: 'read' | 'read_write'; available: boolean }[];
+  userConnectors: string[];
 }
 
 /** Message ou question de l'outil, en attente de réponse de l'utilisateur. */
@@ -302,6 +310,8 @@ export class ForgeHost {
     if (!ids.length) return;
     try {
       this.agentInfos = (await api<{ agents: AgentInfo[] }>(`/api/agents/describe?ids=${encodeURIComponent(ids.join(','))}`)).agents;
+      // Connexions demandées par les agents : héritées par l'outil (même « Se connecter »).
+      await this.refreshConnections().catch(() => undefined);
       if (!this.disposed) this.onChange();
     } catch {
       // description indisponible : les appels restent contrôlés par le serveur
@@ -520,7 +530,12 @@ export class ForgeHost {
 
   /** Services de l'outil qui demandent une connexion personnelle. */
   get userConnectors(): string[] {
-    return [...new Set(this.operations.filter((o) => o.userAuthorization).map((o) => o.connectorId))];
+    return [...new Set([...this.operations.filter((o) => o.userAuthorization).map((o) => o.connectorId), ...this.agentInfos.flatMap((a) => a.needs?.userConnectors ?? [])])];
+  }
+
+  /** Agents de l'outil qui passent par ce service (connexion héritée). */
+  agentsUsing(connectorId: string): string[] {
+    return this.agentInfos.filter((a) => a.needs?.userConnectors.includes(connectorId)).map((a) => a.name);
   }
 
   async refreshConnections() {

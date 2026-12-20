@@ -29,12 +29,14 @@ import type { FileProfile } from '../pipeline/profile.ts';
 import { closeAll, closeStep, estimate, openStep, plural, type ProgressStep, type StepOptions } from '../pipeline/progress.ts';
 import { prepareFiles, profileOnly, type SharedFiles } from '../pipeline/sharing.ts';
 import { acceptedExtensions, checkAttachments } from '../workflows/attachments.ts';
-import { agentCatalog, DesignAnswer, designRequest, MAX_DESIGN_ROUNDS, restrictToCatalog, SIMILAR_AGENTS_MAX, type DesignTurn } from './design.ts';
+import { agentCatalog, DesignAnswer, DesignCase, designRequest, MAX_DESIGN_ROUNDS, restrictToCatalog, SIMILAR_AGENTS_MAX, type DesignTurn } from './design.ts';
 import { findSimilarAgents, scheduleAgentDocs, similarAgentView, type SimilarAgentCandidate } from './docs.ts';
-import { AgentSpecSchema, verifySpec, type AgentSpec } from './spec.ts';
+import { AgentSpecSchema, effectiveShape, shapeHasPath, verifySpec, type AgentSpec } from './spec.ts';
+import { addCase, checkState, pendingChecks, startChecks } from './checks.ts';
 import { createAgent, editableAgent, getAgent, migrateStudio, newId, saveAgent, agentSpec } from './store.ts';
 import { studioSettings } from './settings.ts';
 import { trustScore } from './trust.ts';
+import { agentImpact } from './impact.ts';
 
 // ------------------------------------------------------------------ Tables
 
@@ -403,7 +405,17 @@ const ProposalSchema = z.object({
   summary: z.string(),
   changes: z.array(z.string()).default([]),
   baseVersion: z.number().int().nullable().default(null),
+  cases: z.array(DesignCase).default([]),
 });
+
+/** Cas proposés gardés : champs attendus présents dans la forme, usage ouvert, fichier connu de la conversation. */
+function usableCases(cases: DesignCase[], spec: AgentSpec, files: string[]): DesignCase[] {
+  const shape = effectiveShape(spec.output);
+  return cases
+    .filter((c) => (c.usage === 'structured' ? spec.usages.structured && c.expect.length > 0 && c.expect.every((e) => shapeHasPath(shape, e.path)) : spec.usages.conversation && c.contains.length > 0))
+    .map((c) => (c.file && !files.includes(c.file) ? { ...c, file: undefined } : c))
+    .filter((c) => c.usage === 'conversation' || c.file || Object.keys(c.input ?? {}).length > 0 || !spec.native.documents);
+}
 
 /** Proposition en attente de validation : le dernier message de l'assistant. */
 function pendingProposal(draftId: string): DraftMessage | null {
@@ -561,7 +573,19 @@ async function analyze(job: Job): Promise<void> {
     outcome = {
       kind: 'proposal',
       text: answer.summary || 'Voici la fiche proposée.',
-      data: { spec: restricted.spec, summary: answer.summary, changes: current ? answer.changes : [], baseVersion: agent?.current_version ?? null, issues, trust, removed: restricted.removed },
+      data: {
+        spec: restricted.spec,
+        summary: answer.summary,
+        changes: current ? answer.changes : [],
+        baseVersion: agent?.current_version ?? null,
+        issues,
+        trust,
+        removed: restricted.removed,
+        // Workflows et applications que cette version casserait : affichés dans la proposition, avant de valider.
+        ...(agent ? { impact: agentImpact(agent.id, agentSpec(agent.id), restricted.spec) } : {}),
+        // Cas d'essai proposés par l'IA (d'après les fichiers d'exemple) : enregistrés à la création, puis rejoués.
+        cases: usableCases(answer.cases ?? [], restricted.spec, fileRows(draftId).map((f) => f.name)),
+      },
     };
   } else if (answer.status === 'questions') {
     outcome = {
@@ -712,6 +736,36 @@ async function build(job: Job): Promise<void> {
     audit(user.id, 'agent.create', 'agent', agentId, { assistant: true });
   }
   job.end('done');
+
+  // Essais : les cas proposés (fichiers d'exemple compris) deviennent les contrôles de l'agent, rejoués aussitôt, avec
+  // les attaques de la Forge : une étape par cas et par attaque, visible pendant qu'elle se joue.
+  let trial: { passed: number; total: number; lines: { kind: 'case' | 'attack'; title: string; ok: boolean; detail: string }[] } | null = null;
+  if (proposal.cases.length) {
+    const saved = getAgent(agentId)!;
+    const files = fileRows(draftId);
+    for (const c of proposal.cases) {
+      const f = c.file ? files.find((x) => x.name === c.file) : undefined;
+      try {
+        addCase(saved, user, { title: c.title, usage: c.usage, input: c.input, message: c.message, expect: c.expect, contains: c.contains }, f ? [{ name: f.name, data: readFileSync(f.path) }] : []);
+      } catch {
+        /* cas devenu invalide (limite, fichier) : ignoré, l'utilisateur pourra en ajouter */
+      }
+    }
+    try {
+      startChecks(saved, user, {
+        start: (kind, title) => job.start(kind === 'case' ? `Essai : ${title}` : `Attaque : ${title}`, { estimateMs: kind === 'case' ? 15_000 : 6_000 }),
+        end: (l) => job.end(l.ok ? 'done' : l.infra ? 'warning' : 'failed', [l.detail]),
+      });
+      await pendingChecks(agentId);
+      const r = checkState(agentId).report;
+      const lines = r?.lines ?? [];
+      trial = { passed: lines.filter((l) => l.ok).length, total: lines.length, lines: lines.map((l) => ({ kind: l.kind, title: l.title, ok: l.ok, detail: l.detail })) };
+    } catch (e) {
+      if (e instanceof Cancelled) throw e;
+      job.start('Essais de l’agent');
+      job.end('warning', [`Essais non joués : ${(e as Error).message}`]);
+    }
+  }
   addMessage(
     draftId,
     'assistant',
@@ -719,6 +773,6 @@ async function build(job: Job): Promise<void> {
     agent
       ? `Version ${version} enregistrée. Essayez-la au centre de la page. Sa documentation et sa fiche sont rédigées en arrière-plan.`
       : `L'agent « ${spec.name} » est créé et a passé les contrôles de sécurité. Essayez-le, puis intégrez-le à une application ou partagez-le. Sa documentation et sa fiche technico-fonctionnelle sont rédigées en arrière-plan (onglet « Documentation »).`,
-    { agentId, version, safety, trust: { score: trust.score, level: trust.level, factors: trust.factors }, log: finalLog(draftId) },
+    { agentId, version, safety, trust: { score: trust.score, level: trust.level, factors: trust.factors }, ...(trial ? { trial } : {}), log: finalLog(draftId) },
   );
 }

@@ -70,6 +70,47 @@ export function shapePaths(shape: OutputShape): string[] {
   );
 }
 
+/** Forme effective d'un résultat structuré : sans forme déclarée, la réponse arrive dans un champ « reponse ». */
+export const effectiveShape = (shape: OutputShape | undefined): OutputShape => shape ?? { reponse: 'string' };
+
+/**
+ * Un chemin lu dans un résultat (« tva.0.montant », « tva.3 », « adresse.ville ») existe-t-il dans cette forme ?
+ * Les positions de liste sont libres (0, 1, 2…). Sert à vérifier les workflows et à mesurer l'impact d'un changement.
+ */
+export function shapeHasPath(shape: OutputShape, path: string): boolean {
+  const [field, second, third, ...rest] = path.split('.');
+  const t = shape[field];
+  if (t === undefined) return false;
+  if (second === undefined) return true;
+  const index = /^\d+$/.test(second);
+  if (typeof t === 'string') return t === 'string[]' && index && third === undefined;
+  if (Array.isArray(t)) return index && (third === undefined || (third in t[0] && !rest.length));
+  return second in t && third === undefined;
+}
+
+/** Type lisible d'un champ à un chemin (pour comparer deux versions d'une forme). */
+function typeAt(shape: OutputShape, path: string): string | null {
+  const [field, , sub] = path.split('.');
+  const t = shape[field];
+  if (t === undefined) return null;
+  if (typeof t === 'string') return path.includes('.') ? null : t;
+  if (Array.isArray(t)) return sub === undefined ? 'liste' : (t[0][sub] ?? null);
+  const second = path.split('.')[1];
+  return second === undefined ? 'objet' : (t[second] ?? null);
+}
+
+/** Ce qu'une nouvelle forme retire ou change de type, par rapport à l'ancienne (chemins de shapePaths). */
+export function compareShapes(before: OutputShape, after: OutputShape): { removed: string[]; retyped: { path: string; from: string; to: string }[]; added: string[] } {
+  const old = shapePaths(before);
+  const now = shapePaths(after);
+  const removed = old.filter((p) => !now.includes(p));
+  const retyped = old
+    .filter((p) => now.includes(p))
+    .map((p) => ({ path: p, from: typeAt(before, p) ?? '', to: typeAt(after, p) ?? '' }))
+    .filter((x) => x.from !== x.to);
+  return { removed, retyped, added: now.filter((p) => !old.includes(p)) };
+}
+
 /** Usages d'un agent, cumulables : conversation avec une personne, résultat structuré pour une application. */
 export interface AgentUsages {
   conversation: boolean;

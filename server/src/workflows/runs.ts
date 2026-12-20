@@ -25,6 +25,7 @@ import type { FromRunner, ToRunner } from './runnerProcess.ts';
 import { effectiveLimits, workflowSettings } from './settings.ts';
 import type { WorkflowRow } from './store.ts';
 import { verifyPlan } from './verify.ts';
+import { requireConnections } from './connections.ts';
 
 const text = z.string().max(2000);
 const ifExists = z.enum(['fail', 'rename']);
@@ -141,6 +142,8 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
     if (e instanceof EngineError) throw new UserError(e.message, 400);
     throw e;
   }
+  // Connexions personnelles demandées par ses services et ceux de ses agents : faites avant de lancer.
+  requireConnections(plan, user);
   // Emplacements de fichiers : tous reliés à un dossier ouvert à l'agent, avec les bons droits.
   const files = ServerFileHost.forRun(w.id, plan, user, opts.mode);
   const stores = new ServerStoreHost(user, opts.mode);
