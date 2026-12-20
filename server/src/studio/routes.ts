@@ -15,6 +15,7 @@ import { audit } from '../core/audit.ts';
 import type { User } from '../core/auth.ts';
 import { extractCapabilities } from '../core/capabilities.ts';
 import { all, one, run } from '../core/db.ts';
+import { agentUsage } from '../usage/usage.ts';
 import { requireAdmin, requireUser } from '../http/common.ts';
 import { usableCapabilities, usableTool } from '../http/contextRoutes.ts';
 import { userLlmInfo } from '../llm/litellm.ts';
@@ -404,6 +405,14 @@ export function studioRoutes(app: FastifyInstance) {
    * Ce que la Forge a masqué ou coupé avant l'agent, sur les 30 derniers jours, par service : pour que le concepteur
    * repère un service dont les résultats sont souvent amputés (liens inoffensifs à déclarer sûrs, par exemple).
    */
+  /** Bilan IA de l'agent : conception, usage par canal (conversation, application, workflow, contrôles), 30 derniers jours. */
+  app.get('/api/studio/agents/:id/usage', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    return agentUsage(a.id);
+  });
+
   app.get('/api/studio/agents/:id/masking', async (req) => {
     const user = requireUser(req);
     requireStudio();

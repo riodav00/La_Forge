@@ -419,7 +419,7 @@ async function analyze(job: Job): Promise<void> {
 
   let provider: LlmProvider;
   try {
-    provider = providerForUser(user.id);
+    provider = await providerForUser(user.id, 'analysis');
   } catch (e) {
     return llmFailed(job, e, 'analyser votre demande', 'analyze');
   }
@@ -573,7 +573,7 @@ async function build(job: Job): Promise<void> {
 
   let provider: LlmProvider;
   try {
-    provider = providerForUser(user.id);
+    provider = await providerForUser(user.id, 'build');
   } catch (e) {
     return llmFailed(job, e, 'construire le workflow', 'build');
   }

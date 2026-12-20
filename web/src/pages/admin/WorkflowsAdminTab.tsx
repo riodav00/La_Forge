@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '../../api.ts';
-import { ErrorMsg, Spinner } from '../../components.tsx';
+import { ErrorMsg, formatDate, Spinner } from '../../components.tsx';
 import { FileRootsTab } from './FileRootsTab.tsx';
 
 interface Settings {
@@ -24,6 +24,7 @@ interface Settings {
   concurrentTotal: number;
   previewKb: number;
   retentionDays: number;
+  scheduling?: { enabled: boolean; maxConcurrent: number };
 }
 interface Quota {
   id: string;
@@ -240,6 +241,27 @@ export function WorkflowsAdminTab() {
           <Num label="Aperçu gardé par étape" unit="Ko" value={s.previewKb} onChange={(n) => setS({ ...s, previewKb: n })} />
         </div>
 
+        <h4>Planifications et déclenchements (orchestrateur, Rundeck)</h4>
+        <label className="interrupteur">
+          <input
+            type="checkbox"
+            checked={s.scheduling?.enabled ?? true}
+            onChange={(e) => setS({ ...s, scheduling: { maxConcurrent: 2, ...s.scheduling, enabled: e.target.checked } })}
+          />{' '}
+          Lancements automatiques ouverts
+        </label>
+        {s.scheduling?.enabled === false && (
+          <div className="message attention">Aucun workflow planifié ni appelé par Rundeck ne sera lancé ; les lancements à la main restent possibles.</div>
+        )}
+        <div className="deux-colonnes">
+          <Num
+            label="Lancements automatiques simultanés"
+            value={s.scheduling?.maxConcurrent ?? 2}
+            onChange={(n) => setS({ ...s, scheduling: { enabled: true, ...s.scheduling, maxConcurrent: n } })}
+            hint="Au-delà, le lancement est sauté et noté."
+          />
+        </div>
+
         <label className="champ">
           Commentaire (facultatif)
           <input type="text" value={comment} maxLength={300} onChange={(e) => setComment(e.target.value)} placeholder="Ex. : durée relevée pour les traitements de fin de mois" />
@@ -266,8 +288,84 @@ export function WorkflowsAdminTab() {
         )}
       </form>
 
+      <h3>Workflows planifiés</h3>
+      <SchedulesList />
+
       <h3>Dossiers ouverts aux workflows</h3>
       <FileRootsTab />
+    </div>
+  );
+}
+
+interface ScheduleItem {
+  workflowId: string;
+  name: string;
+  owner: string;
+  text: string;
+  status: 'active' | 'paused';
+  definition: { type: string };
+  pauseReason: string | null;
+  nextAt: string | null;
+  lastAt: string | null;
+  lastStatus: string | null;
+  failures: number;
+  token: { createdAt: string } | null;
+}
+
+/** Toutes les planifications de la Forge (orchestrateur) et les jetons Rundeck. */
+function SchedulesList() {
+  const [items, setItems] = useState<ScheduleItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<{ schedules: ScheduleItem[] }>('/api/admin/workflow-schedules').then((r) => setItems(r.schedules), (e) => setError(e.message));
+  }, []);
+  if (error) return <ErrorMsg error={error} />;
+  if (!items) return <Spinner text="Chargement…" />;
+  if (!items.length) return <p className="aide">Aucun workflow planifié ni appelé de l’extérieur.</p>;
+  return (
+    <div className="tableau" style={{ maxHeight: 'none' }}>
+      <table>
+        <thead>
+          <tr>
+            <th>Workflow</th>
+            <th>Propriétaire</th>
+            <th>Lancement</th>
+            <th>État</th>
+            <th>Prochain</th>
+            <th>Dernier</th>
+            <th>Rundeck</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((i) => {
+            const external = i.definition.type === 'external';
+            return (
+              <tr key={i.workflowId}>
+                <td>
+                  <a href={`/workflows/${i.workflowId}`}>{i.name}</a>
+                </td>
+                <td>{i.owner}</td>
+                <td>{external ? '—' : i.text}</td>
+                <td>
+                  {external ? '—' : <span className={`badge ${i.status === 'active' ? 'published' : 'warning'}`}>{i.status === 'active' ? 'Active' : 'En pause'}</span>}
+                  {i.pauseReason && <div className="aide">{i.pauseReason}</div>}
+                </td>
+                <td>{formatDate(i.nextAt)}</td>
+                <td>
+                  {formatDate(i.lastAt)}
+                  {i.lastStatus && (
+                    <div className="aide">
+                      {i.lastStatus}
+                      {i.failures ? ` · ${i.failures} échec(s) de suite` : ''}
+                    </div>
+                  )}
+                </td>
+                <td>{i.token ? `jeton du ${formatDate(i.token.createdAt)}` : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

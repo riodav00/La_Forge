@@ -299,7 +299,7 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
     done(profiles.map(fileLine));
   }
 
-  const provider = providerForUser(user.id);
+  const provider = await providerForUser(user.id, 'light');
   const req = buildTriageRequest({ userId: user.id, cards, messages, profiles, mustDecide: asked >= TRIAGE_MAX_QUESTIONS });
   step("Réflexion de l'IA sur votre besoin", estimate('analyze', provider.model));
   // Avancement d'après la réponse reçue au fil de l'eau : chaque partie annonce l'étape suivante.

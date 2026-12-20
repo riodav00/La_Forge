@@ -14,6 +14,7 @@ import { ChecksPanel } from './agentChecks.tsx';
 import { StructuredTrial } from './agentTrial.tsx';
 import { AgentAssistant } from './agentAssistant.tsx';
 import { AgentDocPanel } from './agentDocs.tsx';
+import { AgentUsagePanel } from '../usage.tsx';
 import { ImpactPanel, type AgentImpact } from './agentImpact.tsx';
 import { ShapeEditor, type OutputShape } from './agentShape.tsx';
 
@@ -95,7 +96,9 @@ interface Catalog {
   native: { documents: boolean; codeInterpreter: boolean; webSearch: boolean };
   limits: { maxToolCallsPerTurn: number; maxTurnsPerConversation: number; maxOutputTokens: number; perUserPerDayUsd: number };
   trustedModels: string[];
+  /** Modèle que la Forge donne aux agents (sans interpréteur, avec interpréteur). */
   model: string | null;
+  modelCode?: string | null;
 }
 
 const LEVEL_LABEL: Record<Level, string> = { green: 'Confiance élevée', orange: 'Confiance moyenne', red: 'Confiance faible' };
@@ -181,7 +184,7 @@ export function StudioPage() {
  * l'agent à l'essai au centre, et un volet à droite pour le modifier (assistant, réglages), voir sa confiance, sa
  * documentation, ses versions et son partage.
  */
-type Panel = 'assistant' | 'reglages' | 'confiance' | 'controles' | 'documentation' | 'versions' | 'infos';
+type Panel = 'assistant' | 'reglages' | 'confiance' | 'controles' | 'bilan' | 'documentation' | 'versions' | 'infos';
 type Section = 'general' | 'consignes' | 'outils' | 'garde-fous';
 const SECTIONS: [Section, string][] = [
   ['general', "Vue d'ensemble"],
@@ -408,6 +411,7 @@ function AgentEditor({ id }: { id: string }) {
               {editable && tab('reglages', 'Réglages')}
               {tab('confiance', 'Confiance')}
               {editable && tab('controles', 'Contrôles')}
+              {editable && tab('bilan', 'Bilan IA', 'Ce que coûte l’agent, et par où')}
               {tab('documentation', 'Doc', 'Documentation et fiche technico-fonctionnelle')}
               {tab('versions', 'Versions')}
               {tab('infos', 'Infos')}
@@ -458,6 +462,7 @@ function AgentEditor({ id }: { id: string }) {
             {panel === 'controles' && editable && (
               <ChecksPanel key={agent.version} agentId={id} usages={agent.spec.usages} output={agent.spec.output} documents={agent.spec.native.documents} onChange={refreshChecks} />
             )}
+            {panel === 'bilan' && editable && <AgentUsagePanel agentId={id} />}
             {panel === 'documentation' && <AgentDocPanel key={agent.version} agentId={id} compact />}
             {panel === 'versions' && <VersionsPanel agent={agent} />}
             {panel === 'infos' && <ShareTab agent={agent} trust={trust} reload={load} onDeleted={() => navigate('/?type=agents')} setError={setError} />}
@@ -873,12 +878,20 @@ function GuardsTab({ spec, set, catalog }: TabProps & { catalog: Catalog | null 
         {limit('maxOutputTokens', 'Longueur maximale d’une réponse (tokens)', catalog?.limits.maxOutputTokens)}
       </div>
       <label className="champ">
-        Modèle <span className="aide">(vide : celui de l’utilisateur{catalog?.model ? `, actuellement ${catalog.model}` : ''})</span>
+        Modèle imposé{' '}
+        <span className="aide">
+          (vide : choisi par la Forge selon ce que fait l’agent
+          {(spec.native.codeInterpreter ? catalog?.modelCode : catalog?.model) ? `, actuellement ${spec.native.codeInterpreter ? catalog?.modelCode : catalog?.model}` : ''})
+        </span>
         <input value={spec.model ?? ''} list="studio-modeles" onChange={(e) => set({ model: e.target.value.trim() || undefined })} />
         <datalist id="studio-modeles">
           {(catalog?.trustedModels ?? []).map((m) => <option key={m} value={m} />)}
         </datalist>
       </label>
+      <p className="aide">
+        À laisser vide en général : la Forge prend un modèle qui sait faire ce que demande l’agent (lecture des documents, interpréteur de code). Un modèle imposé
+        doit être ouvert à la clé de chaque utilisateur de l’agent.
+      </p>
       {catalog && catalog.trustedModels.length > 0 && <p className="aide">Modèles de confiance : {catalog.trustedModels.join(', ')}.</p>}
       {catalog && <p className="aide">Dépense maximale par utilisateur et par jour, tous agents confondus : {catalog.limits.perUserPerDayUsd} $.</p>}
     </div>

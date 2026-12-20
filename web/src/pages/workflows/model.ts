@@ -114,7 +114,7 @@ export type Step = Base &
         orientation?: 'portrait' | 'landscape';
         on_error?: OnError;
       }
-    | { type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; on_error?: OnError }
+    | { type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; files_folder?: Value; on_error?: OnError }
     | { type: 'append'; list: string; add: AppendMode; value?: Value; columns: Record<string, Value> }
     | {
         type: 'append_file';
@@ -339,6 +339,8 @@ export interface RunSummary {
   connectorCalls: number;
   /** Demandes faites à des agents IA. */
   agentCalls?: number;
+  /** Lancée à la main, par la planification, à l'arrivée de fichiers ou par un appel externe (Rundeck). */
+  origin?: 'manual' | 'schedule' | 'files' | 'api';
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;

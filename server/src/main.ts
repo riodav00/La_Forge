@@ -18,6 +18,7 @@ import { recoverInterruptedTurns } from './studio/runtime.ts';
 import { purgeOutputs } from './studio/outputs.ts';
 import { studioSettings } from './studio/settings.ts';
 import { startRecheckTimer } from './studio/checks.ts';
+import { migrateSchedules, startScheduler, stopScheduler } from './workflows/schedule.ts';
 import { one } from './core/db.ts';
 
 async function main() {
@@ -39,6 +40,7 @@ async function main() {
   const turns = recoverInterruptedTurns();
   if (turns) console.log(`  ${turns} réponse(s) d'agent interrompue(s) par l'arrêt du serveur.`);
   purgeRuns();
+  migrateSchedules();
   purgeToolErrors();
   const outputs = purgeOutputs();
   if (outputs) console.log(`  ${outputs} fichier(s) produit(s) par les agents effacé(s) (conservation dépassée).`);
@@ -69,7 +71,11 @@ async function main() {
     () => one<{ id: number }>("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1")?.id ?? null,
   );
 
+  // Petit orchestrateur : workflows planifiés et déclenchés par l'arrivée de fichiers (un tour toutes les 30 s).
+  startScheduler();
+
   const stop = async () => {
+    stopScheduler();
     stopAllRuns();
     await closeBrowser();
     await app.close();

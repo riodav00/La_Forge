@@ -355,6 +355,8 @@ pendant une exécution ; tout le reste reste déterministe.
   - `files` : les fichiers que l'agent **produit** avec l'interpréteur de code (un classeur de résumés, un graphique…),
     déposés dans `files_to` (obligatoire) et listés dans `steps.<id>.fichiers` ; son message dans `reponse`. Aucun
     fichier produit : l'étape échoue (kind `file`). Exige l'interpréteur de code dans la fiche de l'agent.
+    `files_folder` (facultatif) : sous-dossier de `files_to` où les déposer, créé au besoin (ex. `vars.dossier`, un nom
+    daté calculé avant) ; une remontée `..` est refusée.
   Absent : `json` si l'agent rend un résultat structuré, sinon `text`. Seul `json` demande une réponse JSON au modèle :
   un agent de conversation qui fabrique un Excel n'a pas besoin de forme de résultat.
 - **Agent permis** : utilisable par le propriétaire du workflow, non archivé ; le Studio doit être ouvert par l'administration. La vérification le contrôle, et l'exécution le revérifie
@@ -490,6 +492,30 @@ Chaque opération est notée au journal d'audit (`workflow.duplicate`, `workflow
 - **Économie nette** = somme des équivalents des exécutions − coût de conception − agents sollicités ; elle augmente à chaque exécution. Le seuil de rentabilité (nombre d'exécutions) est affiché.
 - **Où** : la ligne du workflow dans « Mes outils » (« Conception : … · N exécutions sans IA · économisés »), l'onglet **Bilan IA** de l'éditeur, la ligne « Sans IA » du résultat d'une exécution, le **Tableau de bord** (bandeau d'économies commun aux outils et workflows, tableau « Mes workflows », « Dont conception de workflows ») et les tuiles de l'administration.
 
+## Planification : petit orchestrateur et Rundeck
+
+La Forge peut lancer un workflow seule, pour éprouver un traitement avant de confier sa planification à Rundeck (onglet **Planification** de l'éditeur ; code : `server/src/workflows/schedule.ts`).
+
+- **Deux façons de lancer** :
+  - **À heure fixe** : préréglages (chaque jour, du lundi au vendredi, chaque semaine, chaque mois, chaque heure, toutes les N minutes) traduits en expression cron à 5 champs, ou expression saisie. Heure du serveur. Au plus un lancement toutes les 5 minutes.
+  - **À l'arrivée de fichiers** : un emplacement lisible est regardé toutes les N minutes (1 min à 24 h), avec un motif (`*.pdf`). Les fichiers présents à l'activation ne déclenchent rien. Chaque nouveau fichier (reconnu par nom, taille et date) lance le workflow ; la liste des nouveaux chemins, un par ligne, est passée dans la valeur `fichiers`, que le workflow doit déclarer.
+  - Les autres valeurs demandées au lancement sont fixées dans la planification.
+- **Ce qui est lancé** : une exécution **réelle** de la version enregistrée en vigueur, avec les droits du propriétaire. La planification n'est possible que si le workflow est vérifié sans erreur et qu'une simulation de cette version a réussi. Si une nouvelle version est enregistrée sans simulation, la planification se met en pause à l'échéance suivante (« à revoir »).
+- **Garde-fous** :
+  - jamais deux exécutions du même workflow en même temps : le lancement est sauté et noté ;
+  - pause automatique après 3 échecs de suite ;
+  - plafond de lancements automatiques simultanés (Administration › Workflows, 2 par défaut) ;
+  - interrupteur général des lancements automatiques (même page). Les lancements à la main restent possibles.
+- **Suivi** : prochaine échéance, dernier lancement et son issue, échecs de suite, lancements sautés. Boutons « Lancer maintenant », « Mettre en pause », « Reprendre ». Dans l'historique, une exécution porte son origine (planifiée, arrivée de fichiers, Rundeck). Un échec ou une pause automatique affiche un message dans la Forge (et une notification du navigateur si la Forge n'est pas au premier plan). L'administration voit toutes les planifications (Administration › Workflows).
+- **Rundeck** :
+  - un **jeton propre au workflow** (`fwt_…`) permet d'appeler `POST /api/workflows/:id/trigger` sans session (en-tête `Authorization: Bearer …`) ;
+  - le jeton est montré une seule fois et seul son condensé est gardé ; il est révocable, et en créer un nouveau invalide l'ancien ;
+  - le lancement suit les mêmes règles et garde-fous que la planification interne (réponse 202 avec `runId`, ou 409 avec `skipped`) ;
+  - `GET /api/workflows/:id/trigger/:runId` donne l'état de l'exécution (sans ses données) ;
+  - « Exporter pour Rundeck » produit un job YAML : planification reprise en syntaxe Quartz (2 h chaque nuit par défaut), option sécurisée `FORGE_TOKEN` à ranger dans le Key Storage, script `curl` qui lance puis suit l'exécution jusqu'à sa fin ;
+  - quand Rundeck prend le relais, mettez la planification de la Forge en pause ou retirez-la (le jeton est gardé).
+- **Hors du périmètre** : dépendances entre workflows, nouvelles tentatives automatiques, fuseaux horaires.
+
 ## Routes
 
 | Méthode | Route | Rôle |
@@ -524,5 +550,14 @@ Chaque opération est notée au journal d'audit (`workflow.duplicate`, `workflow
 | GET | `/api/workflow-runs/:runId` | Détail d'une exécution : résultats, déroulé et `aiEquivalent` (exécution réussie : IA évitée, comptée si elle est réelle) |
 | GET | `/api/workflows/:id/usage` | Bilan IA : conception, exécutions réelles réussies, simulations, équivalent par exécution, IA évitée, économie nette, seuil de rentabilité |
 | POST | `/api/workflow-runs/:runId/cancel` | Arrête une exécution en cours |
+| GET, PUT, DELETE | `/api/workflows/:id/schedule` | Planification par la Forge (`{type:'cron', cron, inputs}` ou `{type:'files', location, pattern, everyMinutes, inputs}`) et conditions remplies ou non |
+| PUT | `/api/workflows/:id/schedule/status` | Pause ou reprise (`status`) |
+| POST | `/api/workflows/:id/schedule/run-now` | Lancement immédiat, aux conditions de la planification |
+| GET | `/api/workflows/schedule-alerts` | Échecs et pauses récents des planifications de l'agent (messages dans la Forge) |
+| POST, DELETE | `/api/workflows/:id/trigger-token` | Crée (rendu une fois) ou révoque le jeton d'appel externe |
+| GET | `/api/workflows/:id/rundeck` | Job Rundeck (YAML) |
+| POST | `/api/workflows/:id/trigger` | Appel externe, avec le jeton du workflow (`inputs`) |
+| GET | `/api/workflows/:id/trigger/:runId` | État d'une exécution, avec le jeton du workflow |
+| GET | `/api/admin/workflow-schedules` | Administration : toutes les planifications |
 
-Les actions sont tracées dans le journal d'audit : `workflow.create`, `workflow.update`, `workflow.restore`, `workflow.archive`, `workflow.unarchive`, `workflow.run`, `workflow.cancel` et `workflow.bind`, `workflow.assistant.*` (message, scénario, validation, proposition, questions, réponse, refus, arrêt, relance, échec), ainsi que `fileroot.create`, `fileroot.update` et `fileroot.delete` pour les dossiers.
+Les actions sont tracées dans le journal d'audit : `workflow.create`, `workflow.update`, `workflow.restore`, `workflow.archive`, `workflow.unarchive`, `workflow.run`, `workflow.cancel`, `workflow.bind`, `workflow.schedule.*` (enregistrement, pause, reprise, retrait, lancement immédiat, lancement sauté, erreur, pause automatique), `workflow.trigger` et `workflow.trigger.token` / `workflow.trigger.revoke`, `workflow.assistant.*` (message, scénario, validation, proposition, questions, réponse, refus, arrêt, relance, échec), ainsi que `fileroot.create`, `fileroot.update` et `fileroot.delete` pour les dossiers.

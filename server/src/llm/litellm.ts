@@ -8,6 +8,8 @@ import { seal, unseal } from '../core/crypto.ts';
 import { one, run } from '../core/db.ts';
 import { OpenAiCompatibleProvider } from './openaiCompatible.ts';
 import { LlmBudgetError, LlmConfigError, LlmError, NO_FILES, type LlmCapabilities } from './types.ts';
+import { candidates, checkKey, forgeModels, getRouting, keyHolders, knownKeyModels, pickModel, rememberKeyModels, saveForgeModels, USE_LABEL, type KeyCheck, type ModelUse } from './routing.ts';
+import { platformKey } from './platformKey.ts';
 
 export interface LiteLlmSettings {
   endpoint: string | null;
@@ -110,7 +112,9 @@ export function userLlmInfo(userId: number) {
     keyUnreadable: Boolean(r?.api_key) && !hasKey,
     model: r?.model ?? null,
     defaultModel: s.defaultModel,
-    effectiveModel: r?.model ?? s.defaultModel,
+    /** Essais seulement (option de l'administration) : le modèle choisi passe devant celui de la Forge. */
+    userChoice: getRouting().userChoice,
+    effectiveModel: (getRouting().userChoice ? r?.model : null) ?? candidates('analysis', s.defaultModel)[0] ?? null,
   };
 }
 
@@ -209,14 +213,40 @@ export function clearCapabilitiesCache(): void {
   capsCache.clear();
 }
 
-/** Fournisseur de l'utilisateur : son modèle, avec sa clé virtuelle. */
-export function liteLlmProviderFor(userId: number): OpenAiCompatibleProvider {
+/** Modèles ouverts à une clé, lus sur le proxy et gardés 10 min ; null si le proxy ne les donne pas. */
+export async function openModels(key: string): Promise<string[] | null> {
+  const known = knownKeyModels(key);
+  if (known) return known;
+  try {
+    const models = await listModels(key);
+    if (!models.length) return null;
+    rememberKeyModels(key, models);
+    return models;
+  } catch {
+    return null; // proxy muet : le premier modèle choisi est tenté, le proxy dira s'il refuse
+  }
+}
+
+/**
+ * Modèle choisi par la Forge pour un usage : le principal s'il est ouvert à la clé, sinon le repli. Option d'essai de
+ * l'administration : le modèle choisi par l'utilisateur dans ses préférences passe devant.
+ */
+export async function routedModel(userId: number, use: ModelUse, opts: { model?: string; need?: (m: string) => boolean } = {}): Promise<string> {
+  const s = getLiteLlmSettings();
+  const key = getUserKey(userId);
+  if (!key) throw new LlmConfigError("Aucune clé d'accès au service d'intelligence artificielle ne vous est attribuée. Contactez un administrateur.");
+  const userModel = getRouting().userChoice ? userRow(userId)?.model : null;
+  let list = opts.model ? [opts.model] : [...(userModel ? [userModel] : []), ...candidates(use, s.defaultModel)];
+  if (opts.need && !opts.model) list = list.filter(opts.need);
+  return pickModel(use, [...new Set(list)], await openModels(key));
+}
+
+/** Fournisseur de l'utilisateur pour un modèle (choisi par routedModel), avec sa clé virtuelle. */
+export function liteLlmProviderFor(userId: number, model: string): OpenAiCompatibleProvider {
   const s = getLiteLlmSettings();
   if (!s.endpoint) throw new LlmConfigError("Le proxy LiteLLM n'est pas configuré.");
   const key = getUserKey(userId);
   if (!key) throw new LlmConfigError("Aucune clé d'accès au service d'intelligence artificielle ne vous est attribuée. Contactez un administrateur.");
-  const model = userRow(userId)?.model ?? s.defaultModel;
-  if (!model) throw new LlmConfigError("Aucun modèle d'intelligence artificielle n'est choisi : sélectionnez-en un dans vos préférences.");
   const provider = new OpenAiCompatibleProvider('litellm', {
     type: 'openai-compatible',
     model,
@@ -357,4 +387,97 @@ export async function keyBudget(key: string, endpoint = getLiteLlmSettings().end
 /** Après un appel au modèle, la dépense a changé : relire le budget à la prochaine demande. */
 export function clearBudgetCache(): void {
   budgetCache.clear();
+}
+
+// ------------------------------------------------------------------ Contrôle des clés (administration)
+
+/**
+ * Pour chaque utilisateur actif qui a une clé : modèles ouverts (relus sur le proxy), modèle retenu par usage et modèles
+ * choisis par l'administration qui manquent à la clé.
+ */
+export async function checkKeys(): Promise<KeyCheck[]> {
+  const s = getLiteLlmSettings();
+  const out: KeyCheck[] = [];
+  for (const h of keyHolders()) {
+    const key = getUserKey(h.id);
+    const base = { userId: h.id, user: h.name, keyHint: h.hint };
+    if (!key) {
+      out.push({ ...base, error: 'Clé illisible (secret de la Forge modifié) : à ressaisir.', uses: emptyUses(), missing: [] });
+      continue;
+    }
+    try {
+      const models = await listModels(key, s.endpoint);
+      rememberKeyModels(key, models);
+      out.push({ ...base, error: null, ...checkKey(models, s.defaultModel) });
+    } catch (e) {
+      out.push({ ...base, error: (e as Error).message, uses: emptyUses(), missing: [] });
+    }
+  }
+  return out;
+}
+
+function emptyUses(): KeyCheck['uses'] {
+  return Object.fromEntries((Object.keys(USE_LABEL) as ModelUse[]).map((u) => [u, { model: null, fallback: false }])) as KeyCheck['uses'];
+}
+
+// ------------------------------------------------------------------ Catalogue des modèles (clé de la Forge)
+
+export interface ModelRow {
+  model: string;
+  /** Présent sur la clé de la Forge au dernier relevé. */
+  available: boolean;
+  /** Au catalogue de la Forge (usages et capacités réglés). */
+  configured: boolean;
+  /** Mode publié par le proxy (chat, embedding…) : seuls les modèles de conversation servent aux usages. */
+  mode: string | null;
+  /** Ce que le proxy publie (aide au cochage). */
+  published: { documents: boolean; web: boolean };
+}
+
+/**
+ * Relève les modèles de la clé de la Forge (/v1/models, puis /model/info pour leurs capacités publiées) et les garde.
+ * Rend la liste fusionnée avec le catalogue : modèles de la clé (au catalogue ou non) et modèles du catalogue disparus.
+ */
+export async function refreshForgeModels(): Promise<{ rows: ModelRow[]; error: string | null; at: string | null }> {
+  const s = getLiteLlmSettings();
+  const key = platformKey();
+  let error: string | null = null;
+  const info = new Map<string, { mode: string | null; documents: boolean; web: boolean }>();
+  if (!s.endpoint) error = "Le proxy LiteLLM n'est pas configuré.";
+  else if (!key) error = 'Renseignez la clé de la plateforme (carte « Outils similaires ») : la Forge y lit les modèles disponibles.';
+  else {
+    try {
+      saveForgeModels(await listModels(key, s.endpoint));
+      const res = await fetch(`${s.endpoint}/v1/model/info`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      if (res?.ok) {
+        const data = (await res.json()) as { data?: { model_name?: string; model_info?: Record<string, unknown> }[] };
+        for (const d of data.data ?? []) {
+          if (!d.model_name) continue;
+          const mi = d.model_info ?? {};
+          const prev = info.get(d.model_name);
+          info.set(d.model_name, {
+            mode: (typeof mi.mode === 'string' ? mi.mode : null) ?? prev?.mode ?? null,
+            documents: Boolean(prev?.documents || mi.supports_vision === true || mi.supports_pdf_input === true),
+            web: Boolean(prev?.web || mi.supports_web_search === true),
+          });
+        }
+      }
+    } catch (e) {
+      error = (e as Error).message;
+    }
+  }
+  const f = forgeModels();
+  const catalog = getRouting().models;
+  const names = [...new Set([...(f?.models ?? []), ...catalog.map((m) => m.model)])].sort((a, b) => a.localeCompare(b));
+  const rows = names.map((model) => {
+    const i = info.get(model);
+    return {
+      model,
+      available: f ? f.models.includes(model) : true,
+      configured: catalog.some((m) => m.model === model),
+      mode: i?.mode ?? null,
+      published: { documents: Boolean(i?.documents), web: Boolean(i?.web) },
+    };
+  });
+  return { rows, error, at: f?.at ?? null };
 }

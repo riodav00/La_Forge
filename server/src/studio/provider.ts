@@ -8,7 +8,8 @@
  */
 import { getLlmConfig } from '../core/config.ts';
 import { run } from '../core/db.ts';
-import { getLiteLlmSettings, getUserKey, keyBudget, liteLlmEnabled, saveModelPrice } from '../llm/litellm.ts';
+import { getLiteLlmSettings, getUserKey, keyBudget, liteLlmEnabled, routedModel, saveModelPrice } from '../llm/litellm.ts';
+import { dropCodeInterpreter, forgeHas, hasCodeInterpreter } from '../llm/routing.ts';
 import { budgetFromRefusal, isBudgetRefusal } from '../llm/openaiCompatible.ts';
 import { LlmBudgetError, LlmConfigError, LlmError } from '../llm/types.ts';
 import { one } from '../core/db.ts';
@@ -76,13 +77,23 @@ export interface AgentProvider {
 /** Le proxy ne connaît pas /v1/responses : mémorisé pour ne pas réessayer à chaque tour. */
 const responsesUnsupported = new Set<string>();
 
-export function agentProviderFor(userId: number, model?: string): AgentProvider {
+/**
+ * Fournisseur d'un agent. Avec LiteLLM, la Forge choisit le modèle selon ce que demande l'agent : interpréteur de code
+ * (usage « agents à interpréteur », modèles déclarés capables) ou non (usage « agents »). Un modèle fixé dans la fiche
+ * de l'agent passe devant, s'il est ouvert à la clé.
+ */
+export async function agentProviderFor(userId: number, opts: { model?: string; codeInterpreter?: boolean } = {}): Promise<AgentProvider> {
   if (liteLlmEnabled()) {
     const s = getLiteLlmSettings();
     const key = getUserKey(userId);
     if (!key) throw new LlmConfigError("Aucune clé d'accès au service d'intelligence artificielle ne vous est attribuée. Contactez un administrateur.");
-    const chosen = model || one<{ model: string | null }>('SELECT model FROM user_llm WHERE user_id = ?', [userId])?.model || s.defaultModel;
-    if (!chosen) throw new LlmConfigError("Aucun modèle d'intelligence artificielle n'est choisi : sélectionnez-en un dans vos préférences.");
+    const use = opts.codeInterpreter ? 'agents_code' : 'agents';
+    // Modèle imposé retiré de la clé de la Forge : le choix de la Forge prend le relais (la fiche le signale).
+    const imposed = opts.model && forgeHas(opts.model) ? opts.model : undefined;
+    const chosen = await routedModel(userId, use, {
+      ...(imposed ? { model: imposed } : {}),
+      ...(opts.codeInterpreter ? { need: hasCodeInterpreter } : {}),
+    });
     return new HttpAgentProvider('litellm', `${s.endpoint}/v1`, key, chosen, s.timeoutMs, true);
   }
   const cfg = getLlmConfig();
@@ -91,7 +102,7 @@ export function agentProviderFor(userId: number, model?: string): AgentProvider 
   if (pc?.type === 'openai-compatible') {
     const key = pc.apiKey ?? (pc.apiKeyEnv ? process.env[pc.apiKeyEnv] : undefined);
     if (pc.apiKeyEnv && !key) throw new LlmConfigError(`Clé API absente : renseigner ${pc.apiKeyEnv} dans le fichier .env`);
-    return new HttpAgentProvider(cfg.provider, pc.endpoint ?? 'https://api.openai.com/v1', key, model || pc.model, pc.timeoutMs ?? 240_000, false);
+    return new HttpAgentProvider(cfg.provider, pc.endpoint ?? 'https://api.openai.com/v1', key, opts.model || pc.model, pc.timeoutMs ?? 240_000, false);
   }
   throw new LlmConfigError("Les agents demandent le proxy LiteLLM (Administration › Service IA) ou un fournisseur compatible OpenAI.");
 }
@@ -113,7 +124,7 @@ export function unsupportedNativeTool(detail: string, model: string): string | n
   const m = detail.match(/unsupported tool type:?\s*\\?"?([a-z_]+)/i) ?? detail.match(/tool type[^a-z]{1,10}([a-z_]+)[^a-z]{1,10}(?:is )?not supported/i);
   if (!m) return null;
   const what = NATIVE_TOOL_LABEL[m[1].toLowerCase()] ?? `l'outil « ${m[1]} »`;
-  return `Le modèle « ${model} » (ou son relais LiteLLM) ne prend pas en charge ${what}. Désactivez cette capacité dans l'onglet « Outils » de l'agent, ou choisissez un modèle qui la propose (à voir avec l'administration).`;
+  return `Le modèle « ${model} » (ou son relais LiteLLM) ne prend pas en charge ${what}. La Forge ne le choisira plus pour cette capacité ; relancez. Si l'erreur revient, l'administration doit désigner un modèle qui la propose (Administration › Service IA).`;
 }
 
 export class HttpAgentProvider implements AgentProvider {
@@ -173,7 +184,10 @@ export class HttpAgentProvider implements AgentProvider {
       // « filtered due to the prompt… ») : un refus du modèle, pas une panne.
       if (res.status === 400 && /content_filter|content management policy|ResponsibleAIPolicyViolation/i.test(text)) throw new ContentRefused();
       const native = unsupportedNativeTool(detail, this.model);
-      if (native) throw new LlmConfigError(native);
+      if (native) {
+        if (/code_interpreter/i.test(detail)) dropCodeInterpreter(this.model);
+        throw new LlmConfigError(native);
+      }
       throw new LlmError(`LLM HTTP ${res.status} : ${detail}`, res.status === 429 || res.status >= 500);
     }
     let data: unknown;
@@ -366,11 +380,13 @@ export function logAgentCall(args: {
   promptChars: number;
   /** Demande confiée par l'exécution d'un workflow (coût de l'exécution). */
   workflowRunId?: number;
+  /** Canal de la conversation : studio (essai), tool (application), task (demande), check (contrôle). */
+  channel?: string;
 }): void {
   const r = args.response;
   run(
-    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd, agent_id, workflow_run_id)
-     VALUES (NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd, agent_id, workflow_run_id, agent_channel)
+     VALUES (NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       args.userId,
       args.provider.id,
@@ -386,6 +402,7 @@ export function logAgentCall(args: {
       r?.costUsd ?? null,
       args.agentId,
       args.workflowRunId ?? null,
+      args.channel ?? null,
     ],
   );
 }

@@ -1,11 +1,12 @@
 /** Consommation de l'IA, budget LiteLLM (/key/info) et économies réalisées grâce aux outils. Aucun appel réseau réel. */
+import { clearKeyModels, saveRouting } from '../src/llm/routing.ts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createUser } from '../src/core/auth.ts';
 import { getDb, one, run } from '../src/core/db.ts';
 import { callLlm, providerForUser } from '../src/llm/gateway.ts';
 import { llmUserMessage } from '../src/llm/explain.ts';
 import { LlmBudgetError } from '../src/llm/types.ts';
-import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey, setUserModel } from '../src/llm/litellm.ts';
+import { budgetLevel, clearBudgetCache, keyBudget, saveLiteLlmSettings, setUserKey } from '../src/llm/litellm.ts';
 import { leaderboards, saveUsageSettings, toolUsage, USAGE_DEFAULTS, userBudget, userDashboard } from '../src/usage/usage.ts';
 
 let alice: number;
@@ -18,7 +19,8 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  run("DELETE FROM app_settings WHERE key IN ('litellm', 'usage')");
+  run("DELETE FROM app_settings WHERE key IN ('litellm', 'usage', 'llm_routing')");
+  clearKeyModels();
   run('DELETE FROM user_llm');
   clearBudgetCache();
   vi.unstubAllGlobals();
@@ -66,7 +68,7 @@ describe('Journalisation de la consommation', () => {
   it('enregistre Tokens, coût LiteLLM et utilisateur de chaque appel', async () => {
     enable();
     setUserKey(alice, 'sk-alice-usage');
-    setUserModel(alice, 'gpt-x');
+    saveRouting({ models: [{ model: 'gpt-x', uses: ['build'], rank: 50 }] });
     session('s-log', alice);
     vi.stubGlobal(
       'fetch',
@@ -79,7 +81,7 @@ describe('Journalisation de la consommation', () => {
             }),
       ),
     );
-    await callLlm(providerForUser(alice), { purpose: 'generate', system: 's', messages: [{ role: 'user', content: 'u' }] }, 's-log');
+    await callLlm((await providerForUser(alice, 'build')), { purpose: 'generate', system: 's', messages: [{ role: 'user', content: 'u' }] }, 's-log');
     const row = one<Record<string, unknown>>('SELECT user_id, input_tokens, output_tokens, cost_usd, tokens_estimated FROM llm_calls WHERE session_id = ?', ['s-log']);
     expect(row).toMatchObject({ user_id: alice, input_tokens: 1200, output_tokens: 300, cost_usd: 0.0042, tokens_estimated: 0 });
   });
@@ -87,7 +89,7 @@ describe('Journalisation de la consommation', () => {
   it('sans usage annoncé, estime les Tokens et calcule le coût avec les prix du modèle', async () => {
     enable();
     setUserKey(alice, 'sk-alice-usage');
-    setUserModel(alice, 'gpt-prix');
+    saveRouting({ models: [{ model: 'gpt-prix', uses: ['build'], rank: 50 }] });
     session('s-est', alice);
     vi.stubGlobal(
       'fetch',
@@ -97,7 +99,7 @@ describe('Journalisation de la consommation', () => {
           : new Response(JSON.stringify({ choices: [{ message: { content: 'x'.repeat(400) } }] }), { status: 200 }),
       ),
     );
-    await callLlm(providerForUser(alice), { purpose: 'generate', system: 'y'.repeat(4000), messages: [{ role: 'user', content: '' }] }, 's-est');
+    await callLlm((await providerForUser(alice, 'build')), { purpose: 'generate', system: 'y'.repeat(4000), messages: [{ role: 'user', content: '' }] }, 's-est');
     const row = one<{ input_tokens: number; output_tokens: number; cost_usd: number; tokens_estimated: number }>('SELECT * FROM llm_calls WHERE session_id = ?', ['s-est'])!;
     expect(row).toMatchObject({ input_tokens: 1000, output_tokens: 100, tokens_estimated: 1 });
     expect(row.cost_usd).toBeCloseTo(1000 * 0.000001 + 100 * 0.00001, 10);
@@ -191,9 +193,9 @@ describe('Budget épuisé : refus net', () => {
   it('refus du proxy : jamais relancé, message avec montants, période et date de renouvellement', async () => {
     enable();
     setUserKey(alice, 'sk-alice-budget');
-    setUserModel(alice, 'm');
+    saveRouting({ models: [{ model: 'm', uses: ['build'], rank: 50 }] });
     const completions = stub(() => 19.9); // l'indicateur n'a pas encore vu le dépassement
-    const err = await callLlm(providerForUser(alice), req, undefined, alice).catch((e) => e);
+    const err = await callLlm((await providerForUser(alice, 'build')), req, undefined, alice).catch((e) => e);
     expect(err).toBeInstanceOf(LlmBudgetError);
     expect(completions).toHaveBeenCalledTimes(1);
     expect(err.budget).toMatchObject({ spend: 20.104, maxBudget: 20, duration: '30d', resetAt: '2027-01-01T00:00:00+00:00' });
@@ -206,14 +208,14 @@ describe('Budget épuisé : refus net', () => {
   it('budget déjà épuisé : aucun appel au modèle ; budget relevé : l’appel repart aussitôt', async () => {
     enable();
     setUserKey(alice, 'sk-alice-budget-2');
-    setUserModel(alice, 'm');
+    saveRouting({ models: [{ model: 'm', uses: ['build'], rank: 50 }] });
     let spent = 20.5;
     const completions = stub(() => spent);
-    const err = await callLlm(providerForUser(alice), req, undefined, alice).catch((e) => e);
+    const err = await callLlm((await providerForUser(alice, 'build')), req, undefined, alice).catch((e) => e);
     expect(err).toBeInstanceOf(LlmBudgetError);
     expect(completions).not.toHaveBeenCalled();
     spent = 3; // relevé par l'administrateur : le cache ne bloque pas
-    await callLlm(providerForUser(alice), req, undefined, alice).catch(() => undefined);
+    await callLlm((await providerForUser(alice, 'build')), req, undefined, alice).catch(() => undefined);
     expect(completions).toHaveBeenCalledTimes(1);
   });
 });

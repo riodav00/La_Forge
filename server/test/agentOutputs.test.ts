@@ -161,7 +161,7 @@ describe('contrôles avant publication', () => {
     const as = await session('alice');
     const agent = (await as('POST', '/api/studio/agents', { spec: { ...SPEC, name: 'Résumé sans interpréteur' } })).json().id as string;
     await as('POST', `/api/studio/agents/${agent}/cases`, { title: 'Accueil', usage: 'conversation', message: 'Bonjour', contains: ['Bonjour'] });
-    const calls = () => one<{ n: number }>("SELECT COUNT(*) AS n FROM llm_calls WHERE agent_id = ?", [agent])!.n;
+    const calls = () => one<{ n: number }>("SELECT COUNT(*) AS n FROM llm_calls WHERE agent_id = ? AND purpose = 'agent'", [agent])!.n;
     await as('POST', `/api/studio/agents/${agent}/checks`);
     await pendingChecks(agent);
     const lines = (await as('GET', `/api/studio/agents/${agent}/checks`)).json().report.lines as { ok: boolean; infra?: boolean; detail: string }[];

@@ -1,9 +1,10 @@
-/** Proxy LiteLLM : clé virtuelle par utilisateur (chiffrée), modèle choisi par l'utilisateur. Aucun appel réseau réel. */
+/** Proxy LiteLLM : clé virtuelle par utilisateur (chiffrée), modèle choisi par la Forge selon l'usage. Aucun appel réseau réel. */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createUser } from '../src/core/auth.ts';
 import { getDb, one, run } from '../src/core/db.ts';
 import { callLlm, providerForUser } from '../src/llm/gateway.ts';
 import { listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, setUserModel, userLlmInfo } from '../src/llm/litellm.ts';
+import { clearKeyModels, saveRouting } from '../src/llm/routing.ts';
 import { LlmConfigError } from '../src/llm/types.ts';
 
 let alice: number;
@@ -16,7 +17,8 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  run("DELETE FROM app_settings WHERE key = 'litellm'");
+  run("DELETE FROM app_settings WHERE key IN ('litellm', 'llm_routing')");
+  clearKeyModels();
   run('DELETE FROM user_llm');
   vi.unstubAllGlobals();
 });
@@ -36,7 +38,7 @@ describe('LiteLLM', () => {
     const { getLiteLlmSettings } = await import('../src/llm/litellm.ts');
     expect(getLiteLlmSettings().reasoningEffort).toBe('low');
     setUserKey(alice, 'sk-alice-0000');
-    setUserModel(alice, 'm');
+    saveRouting({ models: [{ model: 'm', uses: ['build'], rank: 50 }] });
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal(
       'fetch',
@@ -47,9 +49,9 @@ describe('LiteLLM', () => {
     );
     const req = { purpose: 'generate' as const, system: 's', messages: [{ role: 'user' as const, content: 'u' }] };
     saveLiteLlmSettings({ endpoint: 'https://litellm.test', defaultModel: null, timeoutMs: 60_000, maxOutputTokens: 8000, shareFiles: 'auto', reasoningEffort: 'low' });
-    await providerForUser(alice).generate(req);
+    await (await providerForUser(alice, 'build')).generate(req);
     enable();
-    await providerForUser(alice).generate(req);
+    await (await providerForUser(alice, 'build')).generate(req);
     expect(bodies[0].reasoning_effort).toBe('low');
     expect('reasoning_effort' in bodies[1]).toBe(false);
   });
@@ -60,8 +62,8 @@ describe('LiteLLM', () => {
     expect(() => normalizeEndpoint('ftp://x')).toThrow();
   });
 
-  it('sans proxy configuré, le fournisseur de config/llm.yaml reste utilisé', () => {
-    expect(providerForUser(alice).id).toBe('mock');
+  it('sans proxy configuré, le fournisseur de config/llm.yaml reste utilisé', async () => {
+    expect((await providerForUser(alice, 'build')).id).toBe('mock');
   });
 
   it('la clé est chiffrée en base et jamais exposée', () => {
@@ -73,14 +75,19 @@ describe('LiteLLM', () => {
     expect(JSON.stringify(info)).not.toContain('sk-virtuelle');
   });
 
-  it("utilise la clé et le modèle de l'utilisateur", async () => {
+  it("utilise la clé de l'utilisateur et le modèle choisi par la Forge pour l'usage", async () => {
     enable('modele-defaut');
+    saveRouting({ models: [{ model: 'gpt-4.1', uses: ['build'], rank: 50 }] });
     setUserKey(alice, 'sk-alice-0000');
-    setUserModel(alice, 'gpt-4.1');
-    const f = stubFetch({ choices: [{ message: { content: 'ok' } }] });
-    const r = await callLlm(providerForUser(alice), { purpose: 'generate', system: 's', messages: [{ role: 'user', content: 'u' }] });
+    setUserModel(alice, 'mistral-large'); // ignoré : le choix personnel n'est pas ouvert
+    const f = vi.fn(async (url: string) =>
+      url.endsWith('/v1/models')
+        ? new Response(JSON.stringify({ data: [{ id: 'gpt-4.1' }, { id: 'mistral-large' }] }), { status: 200 })
+        : new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    vi.stubGlobal('fetch', f);
+    const r = await callLlm(await providerForUser(alice, 'build'), { purpose: 'generate', system: 's', messages: [{ role: 'user', content: 'u' }] });
     expect(r).toMatchObject({ provider: 'litellm', model: 'gpt-4.1' });
-    // Un appel /model/info (limite du modèle, mis en cache) peut précéder la génération.
     const calls = f.mock.calls as unknown as [string, RequestInit][];
     const [url, init] = calls.find(([u]) => u.endsWith('/chat/completions'))!;
     expect(url).toBe('https://litellm.test/v1/chat/completions');
@@ -88,17 +95,31 @@ describe('LiteLLM', () => {
     expect(JSON.parse(init.body as string).model).toBe('gpt-4.1');
   });
 
-  it("à défaut de choix, le modèle par défaut de l'administrateur", () => {
-    enable('modele-defaut');
+  it('modèle principal fermé à la clé : le repli ; aucun ouvert : message qui nomme les modèles et l’usage', async () => {
+    enable();
+    saveRouting({ models: [{ model: 'claude-haiku-5-5', uses: ['light'], rank: 1 }, { model: 'claude-sonnet-5-5', uses: ['light'], rank: 2 }, { model: 'claude-opus-5-5', uses: ['build'] }] });
     setUserKey(bob, 'sk-bob-1111');
-    expect(providerForUser(bob).model).toBe('modele-defaut');
+    stubFetch({ data: [{ id: 'claude-sonnet-5-5' }] });
+    expect((await providerForUser(bob, 'light')).model).toBe('claude-sonnet-5-5');
+    await expect(providerForUser(bob, 'build')).rejects.toThrow(/n'ouvre pas le modèle « claude-opus-5-5 », nécessaire pour : fabrication/);
   });
 
-  it('erreurs explicites : pas de clé, pas de modèle, clé refusée', async () => {
+  it('option d’essai : le modèle choisi par l’utilisateur passe devant', async () => {
     enable();
-    expect(() => providerForUser(bob)).toThrow(LlmConfigError);
+    saveRouting({ models: [{ model: 'gpt-4.1', uses: ['build'], rank: 50 }], userChoice: true });
+    setUserKey(alice, 'sk-alice-0000');
+    setUserModel(alice, 'mistral-large');
+    stubFetch({ data: [{ id: 'gpt-4.1' }, { id: 'mistral-large' }] });
+    expect((await providerForUser(alice, 'build')).model).toBe('mistral-large');
+  });
+
+  it('erreurs explicites : pas de clé, aucun modèle réglé, clé refusée', async () => {
+    enable();
+    saveRouting({ models: [] });
+    await expect(providerForUser(bob, 'build')).rejects.toThrow(LlmConfigError);
     setUserKey(bob, 'sk-bob-1111');
-    expect(() => providerForUser(bob)).toThrow(/préférences/);
+    stubFetch({ data: [{ id: 'x' }] });
+    await expect(providerForUser(bob, 'build')).rejects.toThrow(/Administration › Service IA/);
     stubFetch({ error: 'invalid key' }, 401);
     await expect(listModels('sk-bob-1111')).rejects.toThrow(LlmConfigError);
   });
@@ -124,7 +145,7 @@ describe('LiteLLM', () => {
         return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
       }),
     );
-    const r = await callLlm(providerForUser(alice), { purpose: 'analyze', system: 's', messages: [{ role: 'user', content: 'u' }], json: true });
+    const r = await callLlm(await providerForUser(alice, 'analysis'), { purpose: 'analyze', system: 's', messages: [{ role: 'user', content: 'u' }], json: true });
     expect(r.text).toBe('ok');
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).toMatchObject({ drop_params: true, temperature: 0.2 });

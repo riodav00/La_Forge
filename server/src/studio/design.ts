@@ -5,12 +5,13 @@
  * l'accepte (création ou nouvelle version) ou continue d'en discuter.
  * Le traitement (en tâche de fond, étapes et contrôles) est dans studio/assistant.ts ; ici : catalogue et consigne.
  */
+import { getLiteLlmSettings } from '../llm/litellm.ts';
+import { agentModel } from '../llm/routing.ts';
 import { z } from 'zod';
 import type { User } from '../core/auth.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import { connectorAvailability, connectorUsableBy, currentConnectors } from '../core/connectors.ts';
 import { mcpAvailability, mcpServers } from '../mcp/store.ts';
-import { userLlmInfo } from '../llm/litellm.ts';
 import type { LlmRequest } from '../llm/types.ts';
 import { toolStoresFor } from '../workflows/toolStores.ts';
 import { studioSettings } from './settings.ts';
@@ -38,7 +39,7 @@ export function agentCatalog(user: User) {
       .filter((t) => t.enabled && !t.drift)
       .map((t) => ({ ref: `${srv.id}/${t.name}`, label: t.label, server: srv.name, description: t.description.slice(0, 300), available: a.available, reason: a.reason, effect: t.effect, userAuthorization: srv.auth.type === 'oauth' }));
   });
-  return { operations, mcp, stores, native: s.native, limits: s.limits, trustedModels: s.trustedModels, model: userLlmInfo(user.id).effectiveModel };
+  return { operations, mcp, stores, native: s.native, limits: s.limits, trustedModels: s.trustedModels, model: agentModel({ native: { codeInterpreter: false } }, getLiteLlmSettings().defaultModel), modelCode: agentModel({ native: { codeInterpreter: true } }, getLiteLlmSettings().defaultModel) };
 }
 export type AgentCatalog = ReturnType<typeof agentCatalog>;
 

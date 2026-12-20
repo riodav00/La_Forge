@@ -735,6 +735,11 @@ function AgentForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'age
           </select>
         </Field>
       )}
+      {step.files_to && (
+        <Field label="Sous-dossier (facultatif)" hint="Créé au besoin, par exemple un nom daté calculé plus haut (vars.dossier).">
+          <ValueInput value={step.files_folder} onChange={(files_folder) => onChange({ ...step, files_folder })} ctx={ctx} />
+        </Field>
+      )}
       <p className="aide">
         Chaque passage sur cette carte est une demande à l’IA (coût compté dans le bilan, simulations comprises). L’agent ne modifie aucune donnée : déposez ou
         enregistrez son résultat avec les cartes suivantes.

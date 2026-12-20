@@ -85,6 +85,11 @@ outils). Il n'y a plus d'entrée « Studio » dans le menu : `/studio` mène à 
    - Documentation, Versions, Infos (partage, intégration dans une application, archivage, suppression).
 4. Le score de confiance se recalcule à chaque modification (pastille de la barre et onglet « Confiance »).
 
+**Modèle d'un agent.** La Forge le choisit selon ce que fait l'agent : avec l'interpréteur de code, un modèle déclaré
+coché « Agents » et « Interpréteur de code » ; sinon un modèle coché « Agents » (Administration › Service IA › Modèles
+et usages, voir CHANGER-DE-LLM.md). Le champ « Modèle imposé » de l'onglet Réglages, à laisser vide en général, passe
+devant s'il est sur la clé de la Forge et ouvert à celle de l'utilisateur.
+
 Un service qui demande la connexion personnelle de l'utilisateur (OAuth 2.0 Authorization Code, ex. Gmail) et qui
 n'est pas connecté : l'appel échoue (`consent_required`), et la conversation affiche « Se connecter à « … » » (une
 fois par service et par réponse, message `connect`) ; une fois connecté, on renvoie son message. La connexion est

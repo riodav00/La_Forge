@@ -35,13 +35,51 @@ conformité du premier coup : suivez-le dans le tableau de bord (« Conformes du
 Sans toucher aux fichiers, depuis la console :
 
 1. **Administration › Service IA** : saisir l'URL du proxy (ex. `https://litellm.exemple.fr`, sans `/v1`), et éventuellement un
-   modèle par défaut. « Tester la connexion » liste les modèles autorisés pour la clé de l'administrateur connecté.
+   modèle de dernier recours. « Tester la connexion » liste les modèles autorisés pour la clé de l'administrateur connecté.
 2. **Administration › Utilisateurs** : colonne « Clé LiteLLM », renseigner la clé virtuelle (`sk-…`) de chaque personne.
    Les clés sont chiffrées en base (AES-256-GCM, clé dérivée de `FORGE_SECRET`) et ne sont jamais renvoyées au navigateur.
    Changer `FORGE_SECRET` rend les clés illisibles : elles apparaissent alors « à ressaisir ».
-3. Chaque utilisateur ouvre **⚙ Préférences** (son nom en haut à droite) et choisit son modèle parmi ceux que sa clé autorise
-   (`GET /v1/models` du proxy). Sans choix, le modèle par défaut de l'administrateur s'applique.
+3. **Administration › Service IA › Modèles et usages** : la Forge choisit le modèle de chaque demande selon le travail à
+   faire (voir ci-dessous). « Contrôler les clés » vérifie que chaque clé ouvre les modèles cochés.
+
+### Modèles et usages
+
+L'utilisateur ne choisit plus son modèle : chaque appel à l'IA appartient à un usage (`PURPOSE_USE` dans
+`server/src/llm/routing.ts`). Aucun modèle n'est écrit dans le code : la liste vient de la **clé de la Forge** (la clé de
+la plateforme, carte « Outils similaires »), relue à chaque ouverture de la page ou par « Relire les modèles de la clé ».
+
+Le tableau croise ces modèles avec les usages et les capacités, à cocher :
+
+| Usage | Appels |
+| --- | --- |
+| Tri | choix de la carte, documentation et fiches des outils et des agents, explications |
+| Analyse | analyse d'une demande d'outil ou de workflow, scénario, conception d'un agent, import |
+| Fabrication | code des outils (génération, réparation), plans de workflow, connecteurs |
+| Relecture | relecture du code, juge des cas de test des agents |
+| Agents | conversations du Studio, cartes « agent » des workflows |
+| Agents à fichiers | (déduit) agents avec l'interpréteur : modèles cochés « Agents » et « Interpréteur de code » |
+
+Capacités : « PDF, images », « Interpréteur de code », « Internet ». LiteLLM publie les deux premières et la recherche web
+(`/v1/model/info`, indiqué « publié » sous la case) mais pas l'interpréteur : l'administration le coche. Un modèle qui
+refuse l'interpréteur à l'appel (« Unsupported tool type: code_interpreter ») le perd automatiquement (« refusé »).
+
+- **Ordre** : pour un usage, la Forge prend le modèle coché de plus petit ordre ouvert à la clé de l'utilisateur
+  (`/v1/models` du proxy, relu toutes les 10 min), puis le suivant, puis le « modèle de dernier recours » ; si aucun n'est
+  ouvert, la demande est refusée avec un message qui nomme les modèles et l'usage.
+- **Catalogue vide** : tant que rien n'est coché, toutes les demandes passent par le modèle de dernier recours.
+- **Modèle retiré de la clé de la Forge** : la ligne reste, marquée « indisponible », et un avertissement indique les
+  usages qu'il servait ; il n'est plus choisi (ni comme modèle imposé d'un agent) jusqu'à ce qu'on le retire du tableau
+  (« Retirer ») ou qu'on le rouvre dans LiteLLM. Un usage resté sans modèle est aussi signalé.
+- **Agents** : un agent avec l'interpréteur prend un modèle « Agents à fichiers » ; les autres, un modèle « Agents ». Le
+  concepteur peut imposer un modèle dans la fiche (onglet Réglages) : il passe devant s'il est sur la clé de la Forge et
+  ouvert à celle de l'utilisateur. Le score de confiance porte sur le modèle que la Forge donnera à l'agent.
+- **Contrôle des clés** : tableau utilisateurs × usages, avec le modèle retenu ou « aucun », et les modèles cochés qui
+  manquent à chaque clé (à ajouter dans LiteLLM).
+- **Essais** : l'option « laisser chaque utilisateur imposer son modèle » rouvre le choix dans les Préférences ; ce modèle
+  passe alors devant ceux de la Forge pour toutes ses demandes.
+- Sans proxy LiteLLM, ces réglages sont ignorés : le fournisseur de `config/llm.yaml` sert (et `reviewProvider` pour la
+  relecture).
 
 Tant que l'URL du proxy est vide, c'est le fournisseur de `config/llm.yaml` qui est utilisé (fonctionnement d'origine, tests).
-Dès qu'elle est renseignée, toutes les demandes passent par LiteLLM, avec la clé et le modèle de la personne qui crée l'outil :
+Dès qu'elle est renseignée, toutes les demandes passent par LiteLLM, avec la clé de la personne et le modèle choisi pour l'usage :
 la consommation est ainsi suivie par clé dans LiteLLM. Le fournisseur et le modèle restent tracés pour chaque version d'outil.

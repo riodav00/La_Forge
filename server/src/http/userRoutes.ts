@@ -51,6 +51,7 @@ import { userGroups } from '../core/auth.ts';
 import { toolsUsage, toolUsage, userBudget, userDashboard } from '../usage/usage.ts';
 import { errorCounts, toolErrorSummary } from '../core/toolErrors.ts';
 import { getLiteLlmSettings, getUserKey, listModels, modelCapabilities, setUserModel, userLlmInfo } from '../llm/litellm.ts';
+import { getRouting } from '../llm/routing.ts';
 
 const previewUrl = (attemptId: number) => `${toolsOriginUrl()}/p/${signToken({ k: 'attempt', aid: attemptId }, 3600)}`;
 
@@ -149,6 +150,7 @@ export function userRoutes(app: FastifyInstance) {
   app.put('/api/me/llm', async (req) => {
     const user = requireUser(req);
     const body = z.object({ model: z.string().trim().min(1).nullable() }).parse(req.body);
+    if (body.model && !getRouting().userChoice) throw new UserError("La Forge choisit le modèle selon l'usage : le choix personnel n'est pas ouvert (Administration › Service IA).", 403);
     if (body.model) {
       const models = await modelsFor(user.id);
       if (!models.includes(body.model)) throw new UserError("Ce modèle n'est pas autorisé pour votre clé.");

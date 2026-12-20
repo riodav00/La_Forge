@@ -119,7 +119,7 @@ export interface Host {
    * Demande unique à un agent du Studio (résultat structuré), avec les droits du propriétaire du workflow.
    * Absent : hôte sans Studio (l'étape échoue).
    */
-  agent?(agentId: string, input: Record<string, unknown>, documents: AgentDocumentRef[], filesTo?: string | null, result?: AgentResultKind | null): Promise<unknown>;
+  agent?(agentId: string, input: Record<string, unknown>, documents: AgentDocumentRef[], filesTo?: string | null, result?: AgentResultKind | null, folder?: string | null): Promise<unknown>;
   files: FileHost;
   /** Absent : hôte sans espaces d'outils (les étapes correspondantes échouent). */
   stores?: StoreHost;
@@ -276,6 +276,8 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
     if (kb(v) > limits.maxValueKb) throw new StepFailure(`${what} trop volumineux (plus de ${limits.maxValueKb} Ko)`, step.id, 'error', true);
   };
   let recovered = 0;
+  /** Étapes en erreur contournée (« En cas d'erreur ») : citées si un dépôt reste vide à cause d'elles. */
+  const recoveredSteps = new Map<string, { title: string | null; message: string }>();
 
   const storeHost = (step: Step): StoreHost => {
     if (!host.stores) throw new StepFailure("Espaces des outils indisponibles pour cette exécution", step.id, 'unavailable');
@@ -368,7 +370,8 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
           const agentHost = host.agent?.bind(host);
           if (!agentHost) throw new StepFailure('Agents du Studio indisponibles pour cette exécution', step.id, 'unavailable');
           try {
-            output = await agentHost(step.agent, values, documents, step.files_to ?? null, step.result ?? null);
+            const folder = step.files_to && step.files_folder ? asText(resolveValue(step.files_folder, scope)).trim() || null : null;
+            output = await agentHost(step.agent, values, documents, step.files_to ?? null, step.result ?? null, folder);
           } catch (e) {
             // Plafond du jour atteint : les demandes suivantes seraient toutes refusées, l'exécution s'arrête.
             const kind = kindOf(e, 'error');
@@ -426,6 +429,9 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
               step.id,
             );
           const value = resolveValue(step.content, scope);
+          // Contenu absent (liste jamais remplie, étape en erreur ou sautée) : le dire, plutôt qu'un format inattendu.
+          if ((value === undefined || value === null) && step.content.kind === 'ref' && ['csv', 'excel', 'pdf'].includes(step.as))
+            throw new StepFailure(emptyContent(step.content.path, recoveredSteps), step.id);
           const heading = step.heading ? asText(resolveValue(step.heading, scope)) : undefined;
           const bytes = await writeFormat(step, value, ext, heading);
           input = { emplacement: step.location, fichier: path, format: step.as, taille: bytes.byteLength };
@@ -645,6 +651,7 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
         output = onError.action === 'fallback' && onError.value ? resolveValue(onError.value, scope) : { error: { kind: failure.kind, message: failure.message } };
         results[step.id] = output;
         recovered++;
+        recoveredSteps.set(step.id, { title: step.title ?? null, message: failure.message });
         done('recovered', failure.message);
         return;
       }
@@ -810,6 +817,16 @@ async function readFormat(step: ReadStep, bytes: Uint8Array, head: { name: strin
 }
 
 /** Octets à déposer, selon le format demandé. */
+/** Message d'un dépôt dont le contenu n'existe pas : la valeur en cause, et l'étape en erreur qui l'explique sans doute. */
+function emptyContent(path: string, recovered: Map<string, { title: string | null; message: string }>): string {
+  const [root, name] = path.split('.');
+  const what =
+    root === 'vars' ? `la liste « ${name} » n'a reçu aucune ligne (aucune étape « Ajouter à une liste » ne s'est exécutée)` : `la valeur « ${path} » est vide`;
+  const last = [...recovered.entries()].at(-1);
+  const cause = last ? ` Étape en erreur pendant l'exécution : « ${last[1].title ?? last[0]} » — ${last[1].message.slice(0, 300)}` : '';
+  return `Rien à déposer : ${what}.${cause}`;
+}
+
 async function writeFormat(step: WriteStep, value: unknown, ext: string, heading: string | undefined): Promise<Uint8Array> {
   const fail = (m: string): never => {
     throw new StepFailure(m, step.id);

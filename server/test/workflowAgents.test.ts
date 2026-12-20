@@ -3,7 +3,7 @@
  * Pour chaque PDF d'un dossier : l'agent extrait des champs, le workflow en fait un tableau. Contrôles : usage
  * « résultat structuré » exigé, agent inconnu refusé, écritures de l'agent retirées, coût rattaché à l'exécution.
  */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -261,6 +261,44 @@ describe('étape « Confier à un agent IA »', () => {
     expect(typeof out.reponse).toBe('string');
     // Aucun appel n'a demandé de réponse JSON au modèle.
     expect(one<{ n: number }>("SELECT COUNT(*) AS n FROM llm_calls WHERE workflow_run_id = ?", [runId])!.n).toBe(1);
+  });
+
+  it('fichiers produits déposés dans un sous-dossier calculé (créé au besoin)', async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', {
+      spec: { name: 'Résumeur daté', instructions: 'Résume les PDF dans un classeur.', native: { documents: true, codeInterpreter: true, webSearch: false } },
+    })).json().id as string;
+    const p = {
+      name: 'Résumés datés',
+      locations: [{ id: 'sortie', label: 'Sorties', access: 'write' }],
+      steps: [
+        { id: 'nom', type: 'set', values: { dossier: { kind: 'calc', fn: 'format_date', args: [{ kind: 'calc', fn: 'now', args: [] }, lit('AAAAMMJJ')] } } },
+        { id: 'resume', type: 'agent', agent, result: 'files', input: { demande: lit('Résume [[fichier:resume.xlsx]]') }, files_to: 'sortie', files_folder: ref('vars.dossier') },
+      ],
+    };
+    const v = (await as('POST', '/api/workflows/verify', { plan: p })).json();
+    expect(v.issues.filter((i: { severity: string }) => i.severity === 'error')).toEqual([]);
+    expect(v.summary.map((l: { text: string }) => l.text).join(' ')).toContain('sous-dossier [vars.dossier]');
+    const { id } = (await as('POST', '/api/workflows', { plan: p })).json();
+    expect((await as('PUT', `/api/workflows/${id}/bindings/sortie`, { rootId: 'sortie' })).statusCode).toBe(200);
+    const runId = (await as('POST', `/api/workflows/${id}/runs`, { mode: 'real', confirm: true })).json().runId;
+    await waitForRun(runId);
+    const detail = (await as('GET', `/api/workflow-runs/${runId}`)).json();
+    expect(detail, JSON.stringify(detail.message)).toMatchObject({ status: 'success' });
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const out = detail.steps.find((s: { stepId: string }) => s.stepId === 'resume').output;
+    expect(out.fichiers[0].chemin).toMatch(new RegExp(`^${day}/resume( \\(\\d+\\))?\\.xlsx$`));
+    expect(existsSync(join(dir('sortie'), out.fichiers[0].chemin))).toBe(true);
+    // Un sous-dossier qui remonte hors de l'emplacement : signalé aux contrôles de l'assistant, refusé à l'exécution.
+    const { safetyChecks } = await import('../src/workflows/verify.ts');
+    const { PlanSchema } = await import('../src/workflows/plan.ts');
+    const bad = { ...p, steps: [{ ...p.steps[1], files_folder: lit('../ailleurs') }] };
+    expect(safetyChecks(PlanSchema.parse(bad)).find((c) => c.id === 'paths')).toMatchObject({ ok: false, details: [expect.stringContaining('sortirait de son emplacement')] });
+    const { id: badId } = (await as('POST', '/api/workflows', { plan: bad })).json();
+    await as('PUT', `/api/workflows/${badId}/bindings/sortie`, { rootId: 'sortie' });
+    const badRun = (await as('POST', `/api/workflows/${badId}/runs`, { mode: 'real', confirm: true })).json().runId;
+    await waitForRun(badRun);
+    expect((await as('GET', `/api/workflow-runs/${badRun}`)).json()).toMatchObject({ status: 'failure' });
   });
 
   it('ce que la Forge masque dans un document confié est rapporté dans le résultat de l’étape', async () => {

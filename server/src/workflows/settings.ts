@@ -52,6 +52,11 @@ export const WorkflowSettingsSchema = z
     previewKb: int(1, 256),
     /** Durée de conservation de l'historique des exécutions. */
     retentionDays: int(1, 3650),
+    /**
+     * Orchestrateur de la Forge (planifications, arrivée de fichiers, déclenchements externes comme Rundeck) :
+     * interrupteur, et lancements automatiques simultanés au plus.
+     */
+    scheduling: z.object({ enabled: z.boolean().default(true), maxConcurrent: int(1, 50).default(2) }).strict().default({}),
   })
   .strict();
 
@@ -67,12 +72,19 @@ export const DEFAULTS: WorkflowSettings = {
   concurrentTotal: 6,
   previewKb: 8,
   retentionDays: 90,
+  scheduling: { enabled: true, maxConcurrent: 2 },
 };
 
 /** Valeurs de départ : config/app.yaml complété par les valeurs par défaut. */
 export function initialWorkflowSettings(): WorkflowSettings {
   const c = getAppConfig().workflows ?? {};
-  return { ...DEFAULTS, ...c, limits: { ...DEFAULTS.limits, ...(c.limits ?? {}) }, files: { ...DEFAULTS.files, ...(c.files ?? {}) } };
+  return {
+    ...DEFAULTS,
+    ...c,
+    limits: { ...DEFAULTS.limits, ...(c.limits ?? {}) },
+    files: { ...DEFAULTS.files, ...(c.files ?? {}) },
+    scheduling: { ...DEFAULTS.scheduling, ...(c.scheduling ?? {}) },
+  };
 }
 
 /** Réglages en vigueur : dernière version enregistrée par l'administration, sinon les valeurs de départ. */
@@ -85,6 +97,7 @@ export function workflowSettings(): WorkflowSettings {
     ...saved,
     limits: { ...initial.limits, ...(saved.limits ?? {}) },
     files: { ...initial.files, ...(saved.files ?? {}) },
+    scheduling: { ...initial.scheduling, ...(saved.scheduling ?? {}) },
   };
 }
 

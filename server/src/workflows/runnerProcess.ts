@@ -55,7 +55,7 @@ function ask<T>(method: HostMethod, ...args: unknown[]): Promise<T> {
 function remoteHost(): Host {
   return {
     call: (operation, input, opts) => ask('call', operation, input, opts ?? {}),
-    agent: (agentId, input, documents, filesTo, result) => ask('agent', agentId, input, documents, filesTo ?? null, result ?? null),
+    agent: (agentId, input, documents, filesTo, result, folder) => ask('agent', agentId, input, documents, filesTo ?? null, result ?? null, folder ?? null),
     files: {
       list: (location, opts) => ask('files.list', location, opts),
       read: (location, path) => ask('files.read', location, path),

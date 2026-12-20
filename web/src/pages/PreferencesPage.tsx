@@ -12,6 +12,8 @@ interface LlmInfo {
   model: string | null;
   defaultModel: string | null;
   effectiveModel: string | null;
+  /** Option d'essai de l'administration : le choix personnel passe devant celui de la Forge. */
+  userChoice: boolean;
   files: { vision: boolean; pdf: boolean } | null;
   shareFiles: 'auto' | 'off';
 }
@@ -25,7 +27,7 @@ export function PreferencesPage() {
   const [caps, setCaps] = useState<{ vision: boolean; pdf: boolean } | null>(null);
 
   // Capacités du modèle sélectionné (ou du modèle par défaut), pour expliquer le sort des fichiers d'exemple.
-  const selected = choice || info?.defaultModel || '';
+  const selected = choice;
   useEffect(() => {
     setCaps(null);
     if (!info?.enabled || !info.hasKey || !selected) return;
@@ -37,7 +39,7 @@ export function PreferencesPage() {
       (i) => {
         setInfo(i);
         setChoice(i.model ?? '');
-        if (i.enabled && i.hasKey) api<{ models: string[] }>('/api/me/llm/models').then((r) => setModels(r.models), (e) => setError(e.message));
+        if (i.enabled && i.hasKey && i.userChoice) api<{ models: string[] }>('/api/me/llm/models').then((r) => setModels(r.models), (e) => setError(e.message));
       },
       (e) => setError(e.message),
     );
@@ -76,24 +78,29 @@ export function PreferencesPage() {
             </div>
           ) : (
             <>
-              <p className="aide">Clé d'accès attribuée par l'administrateur : {info.keyHint}. Seuls les modèles autorisés pour cette clé sont proposés.</p>
-              {!models ? (
+              <p className="aide">Clé d'accès attribuée par l'administrateur : {info.keyHint}.</p>
+              {!info.userChoice ? (
+                <p className="aide">
+                  La Forge choisit le modèle selon le travail demandé : un modèle léger pour trier une demande, un modèle plus puissant pour fabriquer un outil, un
+                  modèle qui sait produire des fichiers pour les agents qui en ont besoin. Ces choix sont réglés par l'administration.
+                </p>
+              ) : !models ? (
                 <Spinner text="Récupération des modèles disponibles…" />
               ) : models.length === 0 ? (
                 <div className="message attention">Aucun modèle n'est autorisé pour votre clé.</div>
               ) : (
                 <>
                   <label className="champ">
-                    Modèle utilisé pour créer et adapter vos outils
+                    Modèle imposé pour vos demandes (essais)
                     <select value={choice} onChange={(e) => setChoice(e.target.value)}>
-                      <option value="">{info.defaultModel ? `Modèle par défaut (${info.defaultModel})` : '— Choisir un modèle —'}</option>
+                      <option value="">Choisi par la Forge selon l’usage</option>
                       {models.map((m) => <option key={m} value={m}>{m}</option>)}
                     </select>
                   </label>
                   {info.model && !models.includes(info.model) && (
                     <div className="message attention">Le modèle enregistré ({info.model}) n'est plus autorisé pour votre clé : choisissez-en un autre.</div>
                   )}
-                  {selected && (
+                  {choice && (
                     <p className="aide">
                       {info.shareFiles === 'off'
                         ? "Fichiers d'exemple : l'administrateur a choisi de ne transmettre qu'un résumé, quel que soit le modèle."
@@ -106,7 +113,7 @@ export function PreferencesPage() {
                   )}
                   <div className="actions">
                     <button className="btn" onClick={save}>Enregistrer</button>
-                    <span className="aide">Actuellement utilisé : {info.effectiveModel ?? 'aucun'}</span>
+                    <span className="aide">{choice ? `Toutes vos demandes passeront par ${choice}.` : 'La Forge choisit le modèle de chaque demande.'}</span>
                   </div>
                 </>
               )}

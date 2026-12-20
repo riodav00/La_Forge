@@ -610,6 +610,12 @@ function migrate(d: DatabaseSync): void {
   // Agents du Studio sollicités par une exécution : nombre de demandes, et appels d'IA rattachés à l'exécution.
   if (!columns('workflow_runs').includes('agent_calls')) d.exec('ALTER TABLE workflow_runs ADD COLUMN agent_calls INTEGER NOT NULL DEFAULT 0');
   if (!columns('llm_calls').includes('workflow_run_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN workflow_run_id INTEGER');
+  // Agent du Studio concerné par un appel (conception, documentation, contrôle, demande) et canal de la demande : bilan de l'agent.
+  if (!columns('llm_calls').includes('agent_id'))
+    d.exec('ALTER TABLE llm_calls ADD COLUMN agent_id TEXT; CREATE INDEX IF NOT EXISTS idx_llm_calls_agent ON llm_calls(agent_id);');
+  if (!columns('llm_calls').includes('agent_channel')) d.exec('ALTER TABLE llm_calls ADD COLUMN agent_channel TEXT;');
+  // Origine d'une exécution : manual (bouton), schedule (planification), files (arrivée de fichiers), api (Rundeck…).
+  if (!columns('workflow_runs').includes('origin')) d.exec("ALTER TABLE workflow_runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'");
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);

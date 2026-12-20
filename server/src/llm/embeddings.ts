@@ -15,6 +15,7 @@ import { seal, unseal } from '../core/crypto.ts';
 import { one, run } from '../core/db.ts';
 import { getLiteLlmSettings, liteLlmEnabled, modelCapabilities } from './litellm.ts';
 import { LlmConfigError, LlmError } from './types.ts';
+import { platformKey, PLATFORM_KEY_PURPOSE } from './platformKey.ts';
 
 interface Stored {
   model: string | null;
@@ -22,7 +23,7 @@ interface Stored {
   keyHint: string | null;
 }
 
-const PURPOSE = 'platform-embedding-key';
+const PURPOSE = PLATFORM_KEY_PURPOSE;
 export const MOCK_EMBEDDING_MODEL = 'simulation';
 const MOCK_DIMS = 256;
 /** Textes par appel au proxy. */
@@ -57,10 +58,7 @@ export function saveEmbeddingSettings(input: { model: string | null; key?: strin
   save({ model, key, keyHint });
 }
 
-function platformKey(): string | null {
-  const s = stored();
-  return s.key ? unseal(PURPOSE, s.key) : null;
-}
+export { platformKey };
 
 /** Simulation : pas de proxy, fournisseur simulé de config/llm.yaml. */
 function simulated(): boolean {

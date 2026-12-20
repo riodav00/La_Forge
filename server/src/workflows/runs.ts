@@ -57,6 +57,7 @@ const HostArgs = {
     z.array(z.object({ location: text, path: text }).strict()).max(100),
     text.nullable().default(null),
     z.enum(AGENT_RESULT_KINDS).nullable().default(null),
+    text.nullable().default(null),
   ]),
 };
 
@@ -129,9 +130,13 @@ export function runLimits(plan: Plan, operations: readonly string[], user: User)
   return { ...limits, connectorBudgets: budgets };
 }
 
+/** D'où vient une exécution : bouton, planification de la Forge, arrivée de fichiers, appel externe (Rundeck). */
+export type RunOrigin = 'manual' | 'schedule' | 'files' | 'api';
+
 export interface StartOptions {
   mode: RunMode;
   inputs?: Record<string, unknown>;
+  origin?: RunOrigin;
 }
 
 export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User, opts: StartOptions): number {
@@ -163,15 +168,16 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
   const agents = planAgents(plan);
 
   const runId = Number(
-    run(`INSERT INTO workflow_runs (workflow_id, version, user_id, mode, status, inputs) VALUES (?, ?, ?, ?, 'running', ?)`, [
+    run(`INSERT INTO workflow_runs (workflow_id, version, user_id, mode, status, inputs, origin) VALUES (?, ?, ?, ?, 'running', ?, ?)`, [
       w.id,
       version,
       user.id,
       opts.mode,
       JSON.stringify(inputs),
+      opts.origin ?? 'manual',
     ]).lastInsertRowid,
   );
-  audit(user.id, 'workflow.run', 'workflow', w.id, { runId, version, mode: opts.mode });
+  audit(user.id, 'workflow.run', 'workflow', w.id, { runId, version, mode: opts.mode, origin: opts.origin ?? 'manual' });
 
   const started = Date.now();
   const child = fork(RUNNER, [], {
@@ -260,12 +266,12 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
         return stores.write(...HostArgs.storeWrite.parse(args));
       case 'agent': {
         // Seuls les agents du plan vérifié sont permis ; les documents sont lus ici, avec les droits des emplacements.
-        const [agentId, input, documents, filesTo, result] = HostArgs.agent.parse(args);
+        const [agentId, input, documents, filesTo, result, folder] = HostArgs.agent.parse(args);
         if (!agents.includes(agentId)) throw new Error(`Agent « ${agentId} » absent du workflow vérifié`);
         // Fichiers produits : déposés dans l'emplacement que le plan vérifié désigne (droits et extensions de l'emplacement).
         if (filesTo !== null && !plan.locations.some((l) => l.id === filesTo)) throw new Error(`Emplacement « ${filesTo} » absent du workflow vérifié`);
         if (documents.length > (limits.maxAgentDocuments ?? 20)) throw new Error(`${documents.length} fichiers confiés à l'agent, ${limits.maxAgentDocuments ?? 20} au plus par demande`);
-        return askAgent(agentId, user, input, documents, files, runId, filesTo, result, limits.maxAgentDocuments ?? 20);
+        return askAgent(agentId, user, input, documents, files, runId, filesTo, result, limits.maxAgentDocuments ?? 20, folder);
       }
       default:
         throw new Error(`Demande inconnue : ${method}`);
@@ -356,6 +362,7 @@ export function stopAllRuns(): void {
 // ------------------------------------------------------------------ Consultation
 
 export interface RunRow {
+  origin?: RunOrigin;
   id: number;
   workflow_id: string;
   version: number;
@@ -388,6 +395,7 @@ export function runSummary(r: RunRow) {
     stepCount: r.step_count,
     connectorCalls: r.connector_calls,
     agentCalls: r.agent_calls ?? 0,
+    origin: r.origin ?? 'manual',
     startedAt: r.started_at,
     endedAt: r.ended_at,
     durationMs: r.duration_ms,

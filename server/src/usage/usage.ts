@@ -335,6 +335,74 @@ export function workflowUsage(id: string): WorkflowUsage {
   return workflowsUsage([id]).get(id)!;
 }
 
+// ------------------------------------------------------------------ Agents du Studio
+
+/** Usage d'un agent : par où passent ses demandes. */
+export type AgentUse = 'conversation' | 'application' | 'workflow' | 'controle';
+
+export interface AgentUsage {
+  agentId: string;
+  /** Conception : assistant de création, documentation, jugement des contrôles par l'IA. */
+  design: Measure & { calls: number };
+  /** Usage, par canal (conversation d'essai ou d'utilisateur, application, workflow, contrôles avant publication). */
+  uses: Record<AgentUse, Measure & { calls: number; users: number }>;
+  /** Tout l'usage (hors conception). */
+  total: Measure & { calls: number; users: number };
+  /** Coût moyen d'une demande (réponse du modèle), hors conception ; null sans demande. */
+  perCall: Measure | null;
+  /** Usage des 30 derniers jours, jour par jour (dollars et demandes). */
+  daily: { day: string; calls: number; costUsd: number | null }[];
+  /** Part des appels dont les tokens sont estimés, ou dont le coût est inconnu. */
+  estimated: boolean;
+  costPartial: boolean;
+}
+
+/** Canal d'un appel d'agent → usage affiché. Les anciens appels sans canal : workflow s'ils ont une exécution, sinon conversation. */
+const USE_OF_CALL = `CASE
+  WHEN c.workflow_run_id IS NOT NULL THEN 'workflow'
+  WHEN c.agent_channel = 'check' THEN 'controle'
+  WHEN c.agent_channel IN ('tool', 'task') THEN 'application'
+  ELSE 'conversation' END`;
+
+export function agentUsage(agentId: string): AgentUsage {
+  const s = getUsageSettings();
+  const agg = (where: string) =>
+    one<Agg & { users: number; estimated: number; unpriced: number }>(
+      `SELECT COUNT(*) AS calls, SUM(c.input_tokens) AS input, SUM(c.output_tokens) AS output, SUM(${COST}) AS cost,
+              COUNT(DISTINCT c.user_id) AS users, MAX(c.tokens_estimated) AS estimated, SUM(CASE WHEN ${COST} IS NULL THEN 1 ELSE 0 END) AS unpriced
+         FROM llm_calls c ${PRICES} WHERE c.agent_id = ? AND c.ok = 1 ${where}`,
+      [agentId],
+    )!;
+  const m = (r: Agg) => measure(r.input ?? 0, r.output ?? 0, r.cost ?? null, s);
+  const d = agg("AND c.purpose <> 'agent'");
+  const all_ = agg("AND c.purpose = 'agent'");
+  const byUse = all<Agg & { use: AgentUse; users: number }>(
+    `SELECT ${USE_OF_CALL} AS use, COUNT(*) AS calls, SUM(c.input_tokens) AS input, SUM(c.output_tokens) AS output, SUM(${COST}) AS cost,
+            COUNT(DISTINCT c.user_id) AS users
+       FROM llm_calls c ${PRICES} WHERE c.agent_id = ? AND c.ok = 1 AND c.purpose = 'agent' GROUP BY use`,
+    [agentId],
+  );
+  const empty = { ...measure(0, 0, null, s), calls: 0, users: 0 };
+  const uses = Object.fromEntries((['conversation', 'application', 'workflow', 'controle'] as AgentUse[]).map((u) => [u, empty])) as AgentUsage['uses'];
+  for (const r of byUse) uses[r.use] = { ...m(r), calls: r.calls, users: r.users };
+  const total = { ...m(all_), calls: all_.calls, users: all_.users };
+  const daily = all<{ day: string; calls: number; cost: number | null }>(
+    `SELECT date(c.at, 'localtime') AS day, COUNT(*) AS calls, SUM(${COST}) AS cost
+       FROM llm_calls c ${PRICES} WHERE c.agent_id = ? AND c.ok = 1 AND c.purpose = 'agent' AND c.at >= datetime('now', '-30 days') GROUP BY day ORDER BY day`,
+    [agentId],
+  ).map((r) => ({ day: r.day, calls: r.calls, costUsd: r.cost }));
+  return {
+    agentId,
+    design: { ...m(d), calls: d.calls },
+    uses,
+    total,
+    perCall: total.calls ? scale(total, 1 / total.calls) : null,
+    daily,
+    estimated: Boolean(all_.estimated || d.estimated),
+    costPartial: (all_.unpriced + d.unpriced) > 0 && (all_.calls + d.calls) > (all_.unpriced + d.unpriced),
+  };
+}
+
 // ------------------------------------------------------------------ Utilisateur
 
 interface Agg {

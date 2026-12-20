@@ -500,7 +500,7 @@ async function analyze(job: Job): Promise<void> {
 
   let provider: LlmProvider;
   try {
-    provider = providerForUser(user.id);
+    provider = await providerForUser(user.id, 'analysis');
   } catch (e) {
     return llmFailed(job, e, 'analyze');
   }
@@ -513,7 +513,7 @@ async function analyze(job: Job): Promise<void> {
     return { ...req, messages: [{ role: 'user' as const, content: `${req.messages[0].content}\n\nTa réponse précédente était invalide (${problem}). Corrige-la en respectant exactement le format JSON demandé.` }] };
   };
   const send = async (problem: string): Promise<LlmResponse> => {
-    const call = () => callLlm(provider, { ...request(attached?.current.dataBlock ?? null, problem), ...(attached ? { attachments: attached.current.attachments } : {}) }, undefined, user.id);
+    const call = () => callLlm(provider, { ...request(attached?.current.dataBlock ?? null, problem), ...(attached ? { attachments: attached.current.attachments } : {}) }, undefined, user.id, undefined, d.agent_id ?? undefined);
     try {
       return await call();
     } catch (e) {
@@ -733,6 +733,8 @@ async function build(job: Job): Promise<void> {
     scheduleAgentDocs(agentId, 1, user.id);
     version = 1;
     run('UPDATE agent_drafts SET agent_id = ? WHERE id = ?', [agentId, draftId]);
+    // Coût de conception : les appels de l'assistant faits avant la création reviennent au nouvel agent.
+    run("UPDATE llm_calls SET agent_id = ? WHERE agent_id IS NULL AND purpose = 'agent_design' AND user_id = ? AND at >= (SELECT created_at FROM agent_drafts WHERE id = ?)", [agentId, user.id, draftId]);
     audit(user.id, 'agent.create', 'agent', agentId, { assistant: true });
   }
   job.end('done');

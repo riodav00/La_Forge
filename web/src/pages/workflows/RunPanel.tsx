@@ -335,6 +335,8 @@ const STEP_BADGE = {
   recovered: { cls: 'warning', label: 'erreur contournée' },
 } as const;
 
+const ORIGIN_LABEL: Record<string, string> = { schedule: 'planifiée', files: 'arrivée de fichiers', api: 'Rundeck' };
+
 export function RunHistory({ runs, current, onOpen }: { runs: RunSummary[]; current: number | null; onOpen: (id: number) => void }) {
   if (!runs.length) return <p className="aide">Aucune exécution pour l’instant.</p>;
   return (
@@ -344,6 +346,7 @@ export function RunHistory({ runs, current, onOpen }: { runs: RunSummary[]; curr
           <div className="paire">
             <RunBadge status={r.status} />
             <span className="badge">{r.mode === 'simulation' ? 'simulation' : 'réelle'}</span>
+            {r.origin && r.origin !== 'manual' && <span className="badge info">{ORIGIN_LABEL[r.origin]}</span>}
             <span className="aide">v{r.version}</span>
             <span className="espace" />
             <span className="aide">{formatDate(r.startedAt)}</span>

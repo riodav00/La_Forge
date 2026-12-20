@@ -189,6 +189,10 @@ export function verifyPlan(plan: Plan, doc: ConnectorsDoc = currentConnectors().
       const def = CALC[x.fn];
       if (x.args.length < def.min || x.args.length > def.max) err(step.id, `${where} : « ${def.label} » prend ${arity(def)}, ${x.args.length} donnée(s)`);
       for (const a of x.args) calcs(a, depth + 1);
+      // « MM » est le mois, « mm » les minutes : « HHMM » écrit l'heure suivie du mois.
+      const f = x.fn === 'format_date' ? x.args[1] : undefined;
+      if (f?.kind === 'literal' && typeof f.value === 'string' && /HH:?MM/.test(f.value))
+        warn(step.id, `${where} : format « ${f.value} » — « MM » est le mois ; pour les minutes, écrivez « mm » (ex. AAAAMMJJHHmmss)`);
     };
     calcs(v, 1);
   };
@@ -604,6 +608,7 @@ export function safetyChecks(plan: Plan, doc: ConnectorsDoc = currentConnectors(
       if (!allowed) locationIssues.push(`« ${s.title || s.id} » demande un droit que l'emplacement « ${loc.label} » n'accorde pas`);
     }
     if (s.type === 'list_files') pathValue(s, 'sous-dossier', s.folder);
+    if (s.type === 'agent') pathValue(s, 'sous-dossier', s.files_folder);
     if (s.type === 'read_file' || s.type === 'write_file') pathValue(s, 'fichier', s.path);
     if (s.type === 'move_file') {
       pathValue(s, 'fichier', s.path);
@@ -792,7 +797,7 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
           const what = { json: 'un résultat structuré', text: 'une réponse rédigée', files: 'des fichiers' }[kind];
           lines.push({
             depth,
-            text: `Confier à l'agent IA « ${name} »${given.length ? ` ${given.join(' et ')}` : ''}, pour ${what} sans modification de données${s.files_to ? ` ; les fichiers qu'il produit sont déposés dans « ${loc(s.files_to)} »` : ''}.`,
+            text: `Confier à l'agent IA « ${name} »${given.length ? ` ${given.join(' et ')}` : ''}, pour ${what} sans modification de données${s.files_to ? ` ; les fichiers qu'il produit sont déposés dans « ${loc(s.files_to)} »${s.files_folder ? `, sous-dossier ${valueText(s.files_folder)}` : ''}` : ''}.`,
           });
           break;
         }

@@ -323,6 +323,105 @@ export function WorkflowUsagePanel({ workflowId, refresh }: { workflowId: string
   );
 }
 
+// ------------------------------------------------------------------ Bilan d'un agent du Studio
+
+type AgentUse = 'conversation' | 'application' | 'workflow' | 'controle';
+interface AgentUsageView {
+  design: Measure & { calls: number };
+  uses: Record<AgentUse, Measure & { calls: number; users: number }>;
+  total: Measure & { calls: number; users: number };
+  perCall: Measure | null;
+  daily: { day: string; calls: number; costUsd: number | null }[];
+  estimated: boolean;
+  costPartial: boolean;
+}
+
+const USE_LABEL: Record<AgentUse, [string, string]> = {
+  conversation: ['Conversations', 'essais du concepteur et conversations des utilisateurs'],
+  application: ['Applications', 'demandes et fenêtres de conversation dans les applications'],
+  workflow: ['Workflows', 'étapes « Confier à un agent IA », simulations comprises'],
+  controle: ['Contrôles', 'cas d’essai et attaques rejoués avant publication'],
+};
+
+/**
+ * Bilan IA d'un agent : contrairement à une application ou un workflow, un agent sollicite l'IA à chaque demande.
+ * Le bilan montre donc ce qu'il coûte, et par où (conversation, application, workflow, contrôles), pour repérer un
+ * agent coûteux ou un usage qui ne sert pas.
+ */
+export function AgentUsagePanel({ agentId }: { agentId: string }) {
+  const [u, setU] = useState<AgentUsageView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<AgentUsageView>(`/api/studio/agents/${agentId}/usage`).then(setU, (e) => setError(e.message));
+  }, [agentId]);
+  if (error) return <div className="message erreur">{error}</div>;
+  if (!u) return <p className="aide">Chargement…</p>;
+  const byDay = new Map(u.daily.map((d) => [d.day, d]));
+  const points = last30Days().map((day) => ({ day, value: byDay.get(day)?.costUsd ?? 0, label: `${byDay.get(day)?.calls ?? 0} demande(s)` }));
+  const uses = (Object.keys(USE_LABEL) as AgentUse[]).filter((k) => u.uses[k].calls > 0);
+  return (
+    <div className="bilan-ia">
+      <h3 style={{ marginTop: 0 }}><IconLeaf /> Bilan IA de l’agent</h3>
+      <p className="aide" style={{ marginTop: 0 }}>
+        Un agent sollicite l’IA à chaque demande : ce bilan montre ce qu’il coûte et par où, pour repérer un usage coûteux ou inutile.
+      </p>
+      <dl className="chiffres">
+        <dt>Conception</dt>
+        <dd>
+          <strong>{formatTokens(u.design.tokens)} Tokens</strong> · <strong>{formatUsd(u.design.costUsd)}</strong>
+          <div className="aide">{u.design.calls} appel{u.design.calls > 1 ? 's' : ''} à l’IA (assistant, documentation, jugement des essais) · {formatCo2(u.design.co2g)} CO2e</div>
+        </dd>
+        <dt>Usage</dt>
+        <dd>
+          <strong>{u.total.calls} demande{u.total.calls > 1 ? 's' : ''}</strong> · <strong>{formatUsd(u.total.costUsd)}</strong> · {u.total.users} personne{u.total.users > 1 ? 's' : ''}
+          <div className="aide">
+            {formatTokens(u.total.tokens)} Tokens · {formatCo2(u.total.co2g)} CO2e
+            {u.perCall && ` · ${formatUsd(u.perCall.costUsd)} par demande en moyenne`}
+            {u.estimated && ' · Tokens en partie estimés'}
+            {u.costPartial && ' · coût partiel'}
+          </div>
+        </dd>
+      </dl>
+      {uses.length > 0 ? (
+        <table className="tableau-bilan">
+          <thead>
+            <tr>
+              <th>Par où</th>
+              <th>Demandes</th>
+              <th>Coût</th>
+              <th>Part</th>
+            </tr>
+          </thead>
+          <tbody>
+            {uses.map((k) => {
+              const x = u.uses[k];
+              const share = u.total.costUsd ? ((x.costUsd ?? 0) / u.total.costUsd) * 100 : u.total.calls ? (x.calls / u.total.calls) * 100 : 0;
+              return (
+                <tr key={k}>
+                  <td>
+                    {USE_LABEL[k][0]}
+                    <div className="aide">{USE_LABEL[k][1]}{x.users > 1 ? ` · ${x.users} personnes` : ''}</div>
+                  </td>
+                  <td>{x.calls}</td>
+                  <td>{formatUsd(x.costUsd)}</td>
+                  <td>{Math.round(share)} %</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : (
+        <p className="aide">Aucune demande pour l’instant.</p>
+      )}
+      {u.daily.length > 0 && <DailyBars points={points} title="Coût de l’usage, 30 derniers jours" unit="$" />}
+      <p className="aide note">
+        Coût : celui facturé par le service d’IA, sinon les Tokens au prix publié du modèle. Les contrôles avant publication comptent : ils rejouent l’agent
+        à chaque version. Le coût d’un agent sollicité par un workflow est aussi déduit du bilan de ce workflow. CO2 : ordre de grandeur.
+      </p>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ Graphique : consommation par jour
 
 interface DayPoint {

@@ -229,6 +229,7 @@ describe('agents du Studio', () => {
     limits: { maxToolCallsPerTurn: 8, maxTurnsPerConversation: 50, maxOutputTokens: 4000, perUserPerDayUsd: 2 },
     trustedModels: [],
     model: 'mock',
+    modelCode: 'mock',
   };
 
   it('documentation et fiche : minimales, puis complètes (deux usages, résultat, ancienne documentation, sections manquantes)', async () => {

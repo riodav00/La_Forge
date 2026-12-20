@@ -11,6 +11,7 @@ import { toolStores } from '../workflows/toolStores.ts';
 import { canEdit, canView, isUsable } from '../catalog/access.ts';
 import type { User } from '../core/auth.ts';
 import { studioSettings } from './settings.ts';
+import { forgeHas, getRouting, hasCodeInterpreter } from '../llm/routing.ts';
 import { mcpAvailability, mcpServer } from '../mcp/store.ts';
 
 const ID = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -212,6 +213,12 @@ export function verifySpec(spec: AgentSpec, owner: User): SpecIssue[] {
   const err = (message: string) => issues.push({ level: 'error', message });
   const warn = (message: string) => issues.push({ level: 'warning', message });
   const seen = new Set<string>();
+  // Modèle imposé : il doit rester sur la clé de la Forge, et savoir faire ce que demande l'agent.
+  if (spec.model) {
+    if (!forgeHas(spec.model)) err(`Le modèle imposé « ${spec.model} » n'est plus disponible : videz le champ pour laisser la Forge choisir.`);
+    else if (effectiveNative(spec).codeInterpreter && getRouting().models.some((m) => m.model === spec.model) && !hasCodeInterpreter(spec.model))
+      warn(`Le modèle imposé « ${spec.model} » n'est pas déclaré avec l'interpréteur de code : l'agent risque de ne produire aucun fichier.`);
+  }
   for (const t of spec.tools) {
     const key = t.kind === 'connector' ? t.operation : t.kind === 'mcp' ? `mcp:${t.tool}` : `${t.tool}/${t.store}`;
     if (seen.has(key)) err(`Outil en double : ${key}`);

@@ -164,6 +164,38 @@ function browserNotify(t: Omit<Toast, 'key'>, tag: string, open: (href: string) 
   }
 }
 
+// ------------------------------------------------------------------ Planifications des workflows
+
+/** Échec d'un lancement automatique, ou planification mise en pause par la Forge (GET /api/workflows/schedule-alerts). */
+interface ScheduleAlert {
+  workflowId: string;
+  name: string;
+  at: string;
+  paused: string | null;
+  lastStatus: string;
+  runId: number | null;
+}
+
+const ALERTS_SEEN = 'forge:avis-planification';
+
+/** Avis pas encore montrés ; au premier passage dans ce navigateur, les avis existants sont seulement mémorisés. */
+function unseenAlerts(alerts: ScheduleAlert[]): ScheduleAlert[] {
+  const key = (a: ScheduleAlert) => `${a.workflowId}|${a.at}|${a.paused ? 'p' : a.lastStatus}`;
+  let seen: string[] | null = null;
+  try {
+    seen = JSON.parse(localStorage.getItem(ALERTS_SEEN) ?? 'null');
+  } catch {
+    seen = null;
+  }
+  const fresh = seen ? alerts.filter((a) => !seen!.includes(key(a))) : [];
+  try {
+    localStorage.setItem(ALERTS_SEEN, JSON.stringify(alerts.map(key)));
+  } catch {
+    // stockage du navigateur indisponible : l'avis pourra revenir
+  }
+  return fresh;
+}
+
 // ------------------------------------------------------------------ Suivi des brouillons
 
 export interface Toast {
@@ -192,8 +224,13 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
   const refresh = useCallback(async () => {
     let list: DraftSummary[];
     let flowList: FlowActivity[];
+    let alerts: ScheduleAlert[];
     try {
-      [list, flowList] = await Promise.all([api<DraftSummary[]>('/api/sessions'), api<FlowActivity[]>('/api/workflows/assistant/activity').catch(() => [])]);
+      [list, flowList, alerts] = await Promise.all([
+        api<DraftSummary[]>('/api/sessions'),
+        api<FlowActivity[]>('/api/workflows/assistant/activity').catch(() => []),
+        api<{ alerts: ScheduleAlert[] }>('/api/workflows/schedule-alerts').then((r) => r.alerts, () => []),
+      ]);
     } catch {
       return;
     }
@@ -224,6 +261,21 @@ export function useDrafts(enabled: boolean, pathname: string, open: (href: strin
       }
     }
     previous.current = new Map(items.map((it) => [it.id, it.status]));
+    // Planifications : échecs et pauses pas encore montrés (mémorisés dans le navigateur).
+    const fresh = unseenAlerts(alerts);
+    for (const a of fresh) {
+      const toast = {
+        title: a.name,
+        text: a.paused
+          ? `Planification mise en pause : ${a.paused}.`
+          : `Lancement automatique ${a.lastStatus === 'error' ? 'impossible' : a.lastStatus === 'cancelled' ? 'arrêté' : 'en échec'}${a.runId ? ` (exécution n° ${a.runId})` : ''}.`,
+        href: `/workflows/${a.workflowId}`,
+        link: 'Ouvrir le workflow',
+        tone: 'blocking',
+      };
+      if (document.hidden || !document.hasFocus()) browserNotify(toast, `forge-plan-${a.workflowId}-${a.at}`, where.current.open);
+      setToasts((t) => [...t.filter((x) => x.href !== toast.href), { key: `plan-${a.workflowId}-${a.at}`, ...toast }]);
+    }
     setDrafts(list);
     setFlows(flowList);
   }, []);

@@ -2,6 +2,8 @@
  * Score de confiance d'un agent (ADR-003, décision 2) : calculé SANS IA, d'après ce que l'agent fait. Chaque point
  * perdu est expliqué en langage simple, avec ce qui permettrait de le regagner. Recalculé à chaque version.
  */
+import { getLiteLlmSettings } from '../llm/litellm.ts';
+import { agentModel } from '../llm/routing.ts';
 import { findOperation } from '../core/connectors.ts';
 import { toolStores } from '../workflows/toolStores.ts';
 import { effectiveNative, type AgentSpec } from './spec.ts';
@@ -71,7 +73,7 @@ export function trustScore(spec: AgentSpec, opts: { model?: string | null; audie
   if (native.codeInterpreter) add(-5, "Interpréteur de code : le modèle exécute du code chez le fournisseur (sans accès à vos systèmes).");
 
   // Modèle.
-  const model = spec.model ?? opts.model ?? null;
+  const model = spec.model ?? agentModel(spec, getLiteLlmSettings().defaultModel) ?? opts.model ?? null;
   if (!studioSettings().trustedModels.length) add(-10, "Aucun modèle n'est désigné « de confiance » par l'administration.", 'Demander à l\'administration de désigner les modèles couverts par un contrat.');
   else if (model && !isTrustedModel(model)) add(-25, `Le modèle « ${model} » n'est pas désigné « de confiance ».`, 'Choisir un modèle de confiance pour cet agent.');
 

@@ -7,7 +7,8 @@ import { run } from '../core/db.ts';
 import { capturePrompt } from './capture.ts';
 import { GeminiProvider } from './gemini.ts';
 import { MockProvider } from './mock.ts';
-import { clearBudgetCache, saveModelPrice, getLiteLlmSettings, liteLlmEnabled, liteLlmProviderFor } from './litellm.ts';
+import { clearBudgetCache, saveModelPrice, getLiteLlmSettings, liteLlmEnabled, liteLlmProviderFor, routedModel } from './litellm.ts';
+import type { ModelUse } from './routing.ts';
 import { OpenAiCompatibleProvider } from './openaiCompatible.ts';
 import { LlmContextError, LlmError, type LlmCapabilities, type LlmProvider, type LlmRequest, type LlmResponse } from './types.ts';
 
@@ -37,12 +38,9 @@ export function createProvider(providerId?: string): LlmProvider {
  * Fournisseur pour un utilisateur : si le proxy LiteLLM est configuré, sa clé virtuelle et son modèle ;
  * sinon le fournisseur de config/llm.yaml (fonctionnement d'origine, tests, démonstration).
  */
-export function providerForUser(userId: number): LlmProvider {
-  return liteLlmEnabled() ? liteLlmProviderFor(userId) : createProvider();
-}
-
-export function reviewProviderForUser(userId: number): LlmProvider {
-  return liteLlmEnabled() ? liteLlmProviderFor(userId) : reviewProvider();
+export async function providerForUser(userId: number, use: ModelUse): Promise<LlmProvider> {
+  if (!liteLlmEnabled()) return use === 'review' ? reviewProvider() : createProvider();
+  return liteLlmProviderFor(userId, await routedModel(userId, use));
 }
 
 export function reviewProvider(): LlmProvider {
@@ -53,7 +51,7 @@ export function reviewProvider(): LlmProvider {
 export function providerInfo(): { provider: string; type: string; model: string; endpoint?: string; keyConfigured: boolean } {
   const lite = getLiteLlmSettings();
   if (lite.endpoint)
-    return { provider: 'litellm', type: 'litellm', model: lite.defaultModel ? `choisi par chaque utilisateur (défaut : ${lite.defaultModel})` : 'choisi par chaque utilisateur', endpoint: lite.endpoint, keyConfigured: true };
+    return { provider: 'litellm', type: 'litellm', model: 'choisi par la Forge selon l’usage', endpoint: lite.endpoint, keyConfigured: true };
   const cfg = getLlmConfig();
   const pc = cfg.providers[cfg.provider];
   return {
@@ -66,7 +64,7 @@ export function providerInfo(): { provider: string; type: string; model: string;
 }
 
 /** Appel journalisé (table llm_calls : Tokens, coût), avec une nouvelle tentative si l'erreur est transitoire. */
-export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?: string, userId?: number, workflowId?: string): Promise<LlmResponse> {
+export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?: string, userId?: number, workflowId?: string, agentId?: string): Promise<LlmResponse> {
   capturePrompt(req);
   const textChars = req.system.length + req.messages.reduce((n, m) => n + m.content.length, 0);
   const promptChars = textChars + (req.attachments ?? []).reduce((n, a) => n + a.data.length, 0);
@@ -76,7 +74,7 @@ export async function callLlm(provider: LlmProvider, req: LlmRequest, sessionId?
   const limit = caps?.maxInputTokens;
   const estimated = Math.ceil(textChars / 4);
   if (caps?.pricing) saveModelPrice(provider.model, caps.pricing);
-  const base = { sessionId, userId, workflowId, purpose: req.purpose, provider, promptChars, estimatedInput: estimated, pricing: caps?.pricing };
+  const base = { sessionId, userId, workflowId, agentId, purpose: req.purpose, provider, promptChars, estimatedInput: estimated, pricing: caps?.pricing };
   if (limit && estimated > limit) {
     const e = new LlmContextError(`Demande estimée à ${estimated} tokens, limite du modèle : ${limit}`, estimated, limit);
     log({ ...base, ms: 0, ok: false, error: e.message });
@@ -105,6 +103,8 @@ interface LogEntry {
   userId?: number;
   /** Workflow dont l'assistant a fait l'appel (coût de fabrication du workflow). */
   workflowId?: string;
+  /** Agent du Studio concerné (conception, documentation, contrôle) : coût rattaché à son bilan. */
+  agentId?: string;
   purpose: string;
   provider: LlmProvider;
   promptChars: number;
@@ -136,8 +136,8 @@ function log(l: LogEntry) {
     clearBudgetCache();
   }
   run(
-    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd)
-     VALUES (?, ?, COALESCE(?, (SELECT user_id FROM gen_sessions WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO llm_calls (session_id, workflow_id, user_id, purpose, provider, model, prompt_chars, response_chars, duration_ms, ok, error, input_tokens, output_tokens, tokens_estimated, cost_usd, agent_id)
+     VALUES (?, ?, COALESCE(?, (SELECT user_id FROM gen_sessions WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       l.sessionId ?? null,
       l.workflowId ?? null,
@@ -155,6 +155,7 @@ function log(l: LogEntry) {
       output,
       estimated,
       cost,
+      l.agentId ?? null,
     ],
   );
 }

@@ -670,7 +670,7 @@ export function deleteDraft(id: string, userId: number): void {
 }
 
 async function askLlm<T>(userId: number, req: Parameters<typeof callLlm>[1], action: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T> {
-  const provider = providerForUser(userId);
+  const provider = await providerForUser(userId, 'build');
   let text: string;
   try {
     text = (await callLlm(provider, req, undefined, userId)).text;
@@ -694,7 +694,7 @@ export async function analyzeDocumentation(
 ): Promise<DraftView> {
   const existing = connectorId ? connectorRecord(connectorId)?.connector ?? null : null;
   if (connectorId && !existing) throw new UserError('Connecteur introuvable.', 404);
-  const provider = providerForUser(userId);
+  const provider = await providerForUser(userId, 'build');
   const caps = provider.capabilities ? await provider.capabilities().catch(() => undefined) : undefined;
   const source = await readSource(input, Boolean(caps?.pdf));
   const answer = await askLlm(userId, inventoryRequest(source, existing), 'analyser la documentation', InventoryAnswer);

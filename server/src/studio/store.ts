@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS agent_pending (
 `);
   const cols = (d.prepare('PRAGMA table_info(llm_calls)').all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes('agent_id')) d.exec('ALTER TABLE llm_calls ADD COLUMN agent_id TEXT; CREATE INDEX IF NOT EXISTS idx_llm_calls_agent ON llm_calls(agent_id);');
+  // Canal d'un appel d'agent (conversation, application, workflow, contrôle), pour son bilan IA par usage.
+  if (!cols.includes('agent_channel')) d.exec('ALTER TABLE llm_calls ADD COLUMN agent_channel TEXT;');
   const agentCols = (d.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
   // Raison d'un retrait du catalogue par le rejeu des contrôles (effacée quand le concepteur republie).
   if (!agentCols.includes('status_reason')) d.exec('ALTER TABLE agents ADD COLUMN status_reason TEXT;');

@@ -37,6 +37,8 @@ export async function askAgent(
   filesTo: string | null = null,
   chosen: AgentResultKind | null = null,
   maxDocuments = 5,
+  /** Sous-dossier de filesTo (créé au besoin) ; chemin contrôlé par l'hôte des fichiers. */
+  folder: string | null = null,
 ): Promise<unknown> {
   if (!studioEnabled()) throw new UserError("Le Studio d'agents n'est pas ouvert par l'administration.", 403, 'studio_disabled');
   const agent = usableAgent(agentId, user);
@@ -78,7 +80,7 @@ export async function askAgent(
     const out = readOutput(r.conversationId, f.id);
     if (!out) continue;
     try {
-      const w = await files.write(filesTo, out.name, out.data.toString('base64'), 'rename');
+      const w = await files.write(filesTo, folder ? `${folder.replace(/[\\/]+$/, '')}/${out.name}` : out.name, out.data.toString('base64'), 'rename');
       deposited.push({ nom: w.name, chemin: w.path, taille: w.size ?? out.size, simule: Boolean(w.simulated) });
     } catch (e) {
       throw new UserError(`Fichier produit « ${out.name} » non déposé : ${(e as Error).message}`, 400, 'file');

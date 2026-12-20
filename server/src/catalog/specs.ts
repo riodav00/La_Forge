@@ -176,7 +176,7 @@ export function scheduleSpec(toolId: string, version: number, userId: number): v
 async function writeSpec(toolId: string, version: number, userId: number): Promise<void> {
   const found = specContext(toolId, version);
   if (!found) throw new Error('Version introuvable');
-  const provider = providerForUser(userId);
+  const provider = await providerForUser(userId, 'light');
   const res = await callLlm(provider, buildSpecRequest(found.ctx), found.sessionId ?? undefined, userId);
   let parsed: unknown;
   try {

@@ -30,6 +30,7 @@ import { ConnectorPalette } from './ConnectorPalette.tsx';
 import { RunBadge, RunHistory, RunLauncher, RunResult, StepRuns } from './RunPanel.tsx';
 import { WorkflowUsagePanel } from '../../usage.tsx';
 import { PlacesContext, StepForm } from './StepForm.tsx';
+import { ScheduleChip, SchedulePanel } from './SchedulePanel.tsx';
 import {
   BRICKS,
   brick,
@@ -116,7 +117,7 @@ function appendProgress(passes: RunStep[]): string | null {
   return null;
 }
 
-type SideTab = 'assistant' | 'reglages' | 'resume' | 'executions' | 'versions' | 'bilan';
+type SideTab = 'assistant' | 'reglages' | 'resume' | 'executions' | 'planification' | 'versions' | 'bilan';
 
 /** Un éditeur neuf par workflow (ex. : après « Dupliquer », on arrive sur la copie). */
 export function WorkflowEditor() {
@@ -632,6 +633,7 @@ function WorkflowEditorPage() {
         )}
 
         <section className={`toile${aiBusy ? ' verrouille' : ''}`} onClick={(e) => e.target === e.currentTarget && setSelected(null)}>
+          <div className="depart-ligne">
           <button
             type="button"
             className="depart"
@@ -647,6 +649,16 @@ function WorkflowEditorPage() {
               {plan.trigger.inputs.length ? ` · demande : ${plan.trigger.inputs.map((i) => i.label).join(', ')}` : ''}
             </span>
           </button>
+          <ScheduleChip
+            workflowId={wf.id}
+            editable={editable}
+            refreshKey={tab}
+            onOpen={() => {
+              setSelected(null);
+              setTab('planification');
+            }}
+          />
+          </div>
           {plan.steps.length === 0 && <p className="aide vide-wf">Décrivez votre besoin à l’assistant, ou ajoutez une première brique depuis la palette.</p>}
           {renderList(plan.steps, null, 'steps')}
         </section>
@@ -704,6 +716,7 @@ function WorkflowEditorPage() {
                     ['reglages', 'Réglages'],
                     ['resume', 'Résumé'],
                     ['executions', 'Exécutions'],
+                    ['planification', 'Planification'],
                     ['versions', 'Versions'],
                     ['bilan', 'Bilan IA'],
                   ] as [SideTab, string][]
@@ -775,6 +788,18 @@ function WorkflowEditorPage() {
                   <h3>Historique</h3>
                   <RunHistory runs={runs} current={run?.id ?? null} onOpen={(rid) => void openRun(rid)} />
                 </>
+              )}
+              {tab === 'planification' && (
+                <SchedulePanel
+                  workflowId={wf.id}
+                  plan={wf.plan}
+                  editable={editable}
+                  dirty={dirty}
+                  onLaunched={(rid) => {
+                    setTab('executions');
+                    void load().then(() => openRun(rid));
+                  }}
+                />
               )}
               {tab === 'bilan' && <WorkflowUsagePanel workflowId={wf.id} refresh={runs.filter((r) => r.status !== 'running').length} />}
               {tab === 'versions' && (

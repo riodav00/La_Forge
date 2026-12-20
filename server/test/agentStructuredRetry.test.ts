@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { seedUsers } from '../src/core/auth.ts';
-import { getDb } from '../src/core/db.ts';
+import { getDb, run } from '../src/core/db.ts';
 import { buildApp } from '../src/http/server.ts';
 import { loadModules } from '../src/modules/registry.ts';
 import { MockAgentProvider } from '../src/studio/provider.ts';
@@ -106,5 +106,38 @@ describe('données masquées avant l’agent', () => {
     await app.inject({ method: 'POST', url: `/api/studio/conversations/${cid}/messages`, cookies, payload: body, headers: { 'content-type': `multipart/form-data; boundary=${b}` } });
     const m = (await as('GET', `/api/studio/agents/${agent}/masking`)).json();
     expect(m.services).toEqual([expect.objectContaining({ service: 'Documents joints', calls: 1, masked: 2 })]);
+  });
+});
+
+describe('bilan IA d’un agent', () => {
+  it('conception et usage par canal : conversation, application (demande), workflow, contrôles', async () => {
+    const as = await session('alice');
+    const agent = (await as('POST', '/api/studio/agents', { spec: { ...SPEC, usages: { conversation: true, structured: true } } })).json().id as string;
+    const empty = (await as('GET', `/api/studio/agents/${agent}/usage`)).json();
+    expect(empty.total.calls).toBe(0);
+    // Une conversation d'essai et une demande d'application.
+    const cid = (await as('POST', `/api/studio/agents/${agent}/conversations`, {})).json().id as string;
+    await as('POST', `/api/studio/conversations/${cid}/messages`, { text: 'Bonjour' });
+    for (let i = 0; i < 100; i++) {
+      const c = (await as('GET', `/api/studio/conversations/${cid}`)).json();
+      if (c.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await as('POST', `/api/studio/agents/${agent}/run`, { input: { consigne: 'Compte' } });
+    // Un appel de workflow et un appel de conception (simulés dans le journal, comme les écrirait la Forge).
+    run("INSERT INTO llm_calls (user_id, purpose, provider, model, ok, input_tokens, output_tokens, cost_usd, agent_id, workflow_run_id) VALUES (1, 'agent', 'mock', 'mock', 1, 100, 10, 0.01, ?, 999999)", [agent]);
+    run("INSERT INTO llm_calls (user_id, purpose, provider, model, ok, input_tokens, output_tokens, cost_usd, agent_id) VALUES (1, 'agent_doc', 'mock', 'mock', 1, 500, 200, 0.02, ?)", [agent]);
+    const u = (await as('GET', `/api/studio/agents/${agent}/usage`)).json();
+    expect(u.uses.conversation.calls).toBe(1);
+    expect(u.uses.application.calls).toBe(1);
+    expect(u.uses.workflow).toMatchObject({ calls: 1, costUsd: 0.01 });
+    expect(u.total.calls).toBe(3);
+    // Conception : la documentation écrite à la création, et l'appel ajouté ici.
+    expect(u.design.calls).toBeGreaterThanOrEqual(2);
+    expect(u.design.costUsd).toBeGreaterThanOrEqual(0.02);
+    expect(u.daily.at(-1).calls).toBe(3);
+    // Réservé à qui peut modifier l'agent.
+    const bs = await session('bob');
+    expect((await bs('GET', `/api/studio/agents/${agent}/usage`)).statusCode).toBeGreaterThanOrEqual(403);
   });
 });

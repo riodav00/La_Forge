@@ -155,16 +155,16 @@ export function scheduleAgentDocs(agentId: string, version: number, userId: numb
 async function writeDocs(agentId: string, version: number, userId: number): Promise<void> {
   const spec = agentSpec(agentId, version);
   const previous = one<{ doc: string | null }>("SELECT doc FROM agent_docs WHERE agent_id = ? AND version < ? AND doc IS NOT NULL ORDER BY version DESC LIMIT 1", [agentId, version])?.doc ?? undefined;
-  const provider = providerForUser(userId);
+  const provider = await providerForUser(userId, 'light');
 
   // 1. Documentation fonctionnelle (un nouvel essai si des sections manquent).
-  let doc = checkAgentDoc((await callLlm(provider, buildAgentDocRequest(spec, version, previous), undefined, userId)).text);
-  if (doc.missing.length) doc = checkAgentDoc((await callLlm(provider, buildAgentDocRequest(spec, version, previous, doc.missing), undefined, userId)).text);
+  let doc = checkAgentDoc((await callLlm(provider, buildAgentDocRequest(spec, version, previous), undefined, userId, undefined, agentId)).text);
+  if (doc.missing.length) doc = checkAgentDoc((await callLlm(provider, buildAgentDocRequest(spec, version, previous, doc.missing), undefined, userId, undefined, agentId)).text);
   if (doc.missing.length) throw new Error(`Documentation incomplète : ${doc.missing.join(', ')}`);
   run("UPDATE agent_docs SET doc = ?, updated_at = datetime('now') WHERE agent_id = ? AND version = ?", [doc.markdown, agentId, version]);
 
   // 2. Fiche technico-fonctionnelle (même format que les applications).
-  const res = await callLlm(provider, buildAgentSpecRequest(spec, version, doc.markdown), undefined, userId);
+  const res = await callLlm(provider, buildAgentSpecRequest(spec, version, doc.markdown), undefined, userId, undefined, agentId);
   let parsed: unknown;
   try {
     parsed = parseJsonObject(res.text);

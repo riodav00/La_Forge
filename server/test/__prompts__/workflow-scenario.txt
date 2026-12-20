@@ -105,7 +105,8 @@ Calculs permis : add (Additionner ; nombre, nombre…) · subtract (Soustraire ;
   · "text" : une réponse rédigée, dans steps.<id>.reponse ;
   · "files" : les fichiers qu'il PRODUIT avec l'interpréteur de code (Excel, CSV, graphique…), déposés dans l'emplacement "files_to" (obligatoire, inscriptible) et listés dans steps.<id>.fichiers (nom, chemin) ; son message dans steps.<id>.reponse — seulement pour un agent « interpréteur ».
   Si l'agent fabrique lui-même le fichier attendu (ex. un classeur de résumés), choisis "files" : n'écris pas ce fichier ensuite avec write_file.
-  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus.
+  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus. "files_folder" (facultatif) : sous-dossier de "files_to" où les déposer, créé au besoin (ex. ref vars.dossier).
+SOUS-DOSSIERS : déposer (write_file, append_file, path "{{vars.dossier}}/resultat.xlsx"), déplacer (move_file, "folder") ou confier les fichiers produits d'un agent ("files_folder") dans un sous-dossier le CRÉE au besoin. Pour un dossier daté : une étape set avec le calcul format_date(now(), "AAAAMMJJHHmmss"), puis ce nom dans le chemin. Ne réponds jamais que la Forge ne sait pas créer de dossier.
   Au moins un paramètre ou un document ; 5 lignes de documents au plus (PDF, images, Word, Excel, texte…), seulement pour un agent qui lit les documents ; l'emplacement doit être lisible.
   L'agent ne modifie aucune donnée (ses outils d'écriture lui sont retirés) : c'est le workflow qui écrit ensuite (write_file, append, append_file, write_store).
   Pour rassembler les résultats d'un agent sur plusieurs fichiers dans UN fichier : dans la boucle, append (ex. une ligne { "Fichier": fichier.name, "Résumé": steps.<id>.reponse }) puis, après la boucle, write_file de vars.<list>.
@@ -245,7 +246,8 @@ Calculs permis : add (Additionner ; nombre, nombre…) · subtract (Soustraire ;
   · "text" : une réponse rédigée, dans steps.<id>.reponse ;
   · "files" : les fichiers qu'il PRODUIT avec l'interpréteur de code (Excel, CSV, graphique…), déposés dans l'emplacement "files_to" (obligatoire, inscriptible) et listés dans steps.<id>.fichiers (nom, chemin) ; son message dans steps.<id>.reponse — seulement pour un agent « interpréteur ».
   Si l'agent fabrique lui-même le fichier attendu (ex. un classeur de résumés), choisis "files" : n'écris pas ce fichier ensuite avec write_file.
-  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus.
+  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus. "files_folder" (facultatif) : sous-dossier de "files_to" où les déposer, créé au besoin (ex. ref vars.dossier).
+SOUS-DOSSIERS : déposer (write_file, append_file, path "{{vars.dossier}}/resultat.xlsx"), déplacer (move_file, "folder") ou confier les fichiers produits d'un agent ("files_folder") dans un sous-dossier le CRÉE au besoin. Pour un dossier daté : une étape set avec le calcul format_date(now(), "AAAAMMJJHHmmss"), puis ce nom dans le chemin. Ne réponds jamais que la Forge ne sait pas créer de dossier.
   Au moins un paramètre ou un document ; 5 lignes de documents au plus (PDF, images, Word, Excel, texte…), seulement pour un agent qui lit les documents ; l'emplacement doit être lisible.
   L'agent ne modifie aucune donnée (ses outils d'écriture lui sont retirés) : c'est le workflow qui écrit ensuite (write_file, append, append_file, write_store).
   Pour rassembler les résultats d'un agent sur plusieurs fichiers dans UN fichier : dans la boucle, append (ex. une ligne { "Fichier": fichier.name, "Résumé": steps.<id>.reponse }) puis, après la boucle, write_file de vars.<list>.
@@ -394,7 +396,8 @@ Calculs permis : add (Additionner ; nombre, nombre…) · subtract (Soustraire ;
   · "text" : une réponse rédigée, dans steps.<id>.reponse ;
   · "files" : les fichiers qu'il PRODUIT avec l'interpréteur de code (Excel, CSV, graphique…), déposés dans l'emplacement "files_to" (obligatoire, inscriptible) et listés dans steps.<id>.fichiers (nom, chemin) ; son message dans steps.<id>.reponse — seulement pour un agent « interpréteur ».
   Si l'agent fabrique lui-même le fichier attendu (ex. un classeur de résumés), choisis "files" : n'écris pas ce fichier ensuite avec write_file.
-  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus.
+  "files_to" sert aussi avec "json" ou "text" pour garder les fichiers qu'il produirait en plus. "files_folder" (facultatif) : sous-dossier de "files_to" où les déposer, créé au besoin (ex. ref vars.dossier).
+SOUS-DOSSIERS : déposer (write_file, append_file, path "{{vars.dossier}}/resultat.xlsx"), déplacer (move_file, "folder") ou confier les fichiers produits d'un agent ("files_folder") dans un sous-dossier le CRÉE au besoin. Pour un dossier daté : une étape set avec le calcul format_date(now(), "AAAAMMJJHHmmss"), puis ce nom dans le chemin. Ne réponds jamais que la Forge ne sait pas créer de dossier.
   Au moins un paramètre ou un document ; 5 lignes de documents au plus (PDF, images, Word, Excel, texte…), seulement pour un agent qui lit les documents ; l'emplacement doit être lisible.
   L'agent ne modifie aucune donnée (ses outils d'écriture lui sont retirés) : c'est le workflow qui écrit ensuite (write_file, append, append_file, write_store).
   Pour rassembler les résultats d'un agent sur plusieurs fichiers dans UN fichier : dans la boucle, append (ex. une ligne { "Fichier": fichier.name, "Résumé": steps.<id>.reponse }) puis, après la boucle, write_file de vars.<list>.

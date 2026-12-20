@@ -13,7 +13,8 @@ import { providerInfo } from '../llm/gateway.ts';
 import { embed, embeddingInfo, saveEmbeddingSettings } from '../llm/embeddings.ts';
 import { generateMissingSpecs, reindexSpecs, specsOverview } from '../catalog/specs.ts';
 import { generateMissingAgentDocs } from '../studio/docs.ts';
-import { getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
+import { checkKeys, refreshForgeModels, getLiteLlmSettings, getUserKey, listModels, normalizeEndpoint, saveLiteLlmSettings, setUserKey, userLlmInfo } from '../llm/litellm.ts';
+import { CAPABILITY_LABEL, clearKeyModels, getRouting, PURPOSE_USE, routingProblems, routingSaved, saveRouting, USE_HINT, USE_LABEL } from '../llm/routing.ts';
 import { getUsageSettings, platformUsage, saveUsageSettings } from '../usage/usage.ts';
 import { registryStatus } from '../modules/registry.ts';
 import { rescanCatalog } from '../catalog/rescan.ts';
@@ -65,6 +66,41 @@ export function adminRoutes(app: FastifyInstance) {
     saveLiteLlmSettings(next);
     audit(admin.id, 'llm.settings', 'settings', 'litellm', next);
     return { settings: next };
+  });
+
+  // ---------------------------------------------------------------- Modèles par usage (choisis par la Forge)
+  app.get('/api/admin/llm/routing', async (req) => {
+    requireAdmin(req);
+    const purposes = Object.entries(PURPOSE_USE).reduce<Record<string, string[]>>((a, [p, u]) => ((a[u] ??= []).push(p), a), {});
+    // Modèles relus sur la clé de la Forge à chaque ouverture : un modèle retiré du proxy apparaît « indisponible ».
+    const forge = await refreshForgeModels();
+    return {
+      routing: getRouting(),
+      saved: routingSaved(),
+      labels: USE_LABEL,
+      hints: USE_HINT,
+      capabilities: CAPABILITY_LABEL,
+      purposes,
+      models: forge.rows,
+      modelsError: forge.error,
+      modelsAt: forge.at,
+      problems: routingProblems(getLiteLlmSettings().defaultModel),
+    };
+  });
+
+  app.put('/api/admin/llm/routing', async (req) => {
+    const admin = requireAdmin(req);
+    const routing = saveRouting(req.body);
+    clearKeyModels();
+    audit(admin.id, 'llm.routing', 'settings', 'llm_routing', routing);
+    return { routing, problems: routingProblems(getLiteLlmSettings().defaultModel) };
+  });
+
+  /** Modèles ouverts à chaque clé virtuelle, face aux modèles choisis par usage (relus sur le proxy). */
+  app.get('/api/admin/llm/keys', async (req) => {
+    requireAdmin(req);
+    if (!getLiteLlmSettings().endpoint) return { keys: [], enabled: false };
+    return { keys: await checkKeys(), enabled: true };
   });
 
   // ---------------------------------------------------------------- Outils similaires : vecteurs (clé de la plateforme) et fiches

@@ -23,7 +23,7 @@ import { agentNeeds, agentsForAuthor } from '../studio/lookup.ts';
 import { refusalMessage, userReport } from '../core/reportView.ts';
 import { InfraError } from '../checks/runtime.ts';
 import { summarize, type BeforeAfter, type CheckReport, type CheckResult } from '../checks/types.ts';
-import { callLlm, providerForUser, reviewProviderForUser } from '../llm/gateway.ts';
+import { callLlm, providerForUser } from '../llm/gateway.ts';
 import { LlmConfigError, LlmError, type LlmProvider, type LlmRequest, type LlmResponse } from '../llm/types.ts';
 import { budgetSentence, classifyLlmError, llmUserMessage, providerDetail, type LlmSituation } from '../llm/explain.ts';
 import { findCard, getModule } from '../modules/registry.ts';
@@ -565,7 +565,7 @@ async function analyze(id: string): Promise<void> {
     });
   let parsed: z.infer<typeof AnalyzeSchema>;
   try {
-    const provider = providerForUser(s.user_id);
+    const provider = await providerForUser(s.user_id, 'analysis');
     if (profiles.length) startStep(id, `Lecture de vos fichiers d'exemple (${plural(profiles.length, 'fichier')})`);
     const files = { current: await prepareFiles(provider, profiles, loadSampleSlots(s)) };
     if (profiles.length) endStep(id, 'done', [files.current.mode === 'full' ? "Le modèle sait lire les fichiers : ils lui sont transmis." : 'Seul un résumé (structure, quelques lignes) est transmis au modèle.']);
@@ -752,7 +752,7 @@ async function answerQuestion(id: string, s: SessionRow, pending: PendingMessage
   const baseTool = s.base_tool_id ? getTool(s.base_tool_id) : undefined;
   let text: string;
   try {
-    const provider = providerForUser(s.user_id);
+    const provider = await providerForUser(s.user_id, 'analysis');
     startStep(id, "Réponse à votre question d'après le code de l'outil", { estimateMs: estimate('answer', provider.model) });
     const res = await callLlm(
       provider,
@@ -949,7 +949,7 @@ function failureResult(ruleId: string, title: string, message: string, category:
 async function llmReview(source: string, sessionId: string, userId: number, rule: { title: string }, declared: string[]): Promise<CheckResult> {
   const base = { ruleId: 'review.llm', title: rule.title, category: 'review' as const, severity: 'warning' as const };
   try {
-    const res = await callLlm(reviewProviderForUser(userId), buildReviewRequest(source, declared), sessionId);
+    const res = await callLlm(await providerForUser(userId, 'review'), buildReviewRequest(source, declared), sessionId);
     const parsed = z
       .object({ concerns: z.array(z.object({ severity: z.string().default('medium'), message: z.string() })).default([]) })
       .parse(parseJsonObject(res.text));
@@ -1045,7 +1045,7 @@ async function checkArtifact(c: CheckContext, artifact: PackagedArtifact, manife
   if (reviewSource !== null && getAppConfig().pipeline.llmReview && reviewRule?.enabled && !results.some((r) => r.verdict === 'fail' && r.severity === 'blocking')) {
     let reviewer: LlmProvider | undefined;
     try {
-      reviewer = reviewProviderForUser(c.userId);
+      reviewer = await providerForUser(c.userId, 'review');
     } catch {
       // Pas de service d'IA configuré : la relecture, consultative, est simplement omise.
     }
@@ -1182,7 +1182,7 @@ async function generate(id: string): Promise<void> {
   let files: { current: SharedFiles };
   resetLog(id);
   try {
-    provider = providerForUser(s.user_id);
+    provider = await providerForUser(s.user_id, 'build');
     if (profiles.length) startStep(id, "Préparation de vos fichiers d'exemple");
     files = { current: await prepareFiles(provider, profiles, loadSampleSlots(s)) };
     if (profiles.length) endStep(id, 'done', samples.length ? [`${plural(samples.length, 'tableau')} serviront à tester l'outil.`] : undefined);
@@ -1470,7 +1470,7 @@ async function importAnalyze(id: string, fileName: string, note: string): Promis
   endStep(id, 'done', [security.headline]);
   let provider: LlmProvider | undefined;
   try {
-    provider = providerForUser(s.user_id);
+    provider = await providerForUser(s.user_id, 'analysis');
   } catch {
     // Pas de service d'IA : seule la correction automatique (sans IA) est possible.
   }
@@ -1660,7 +1660,7 @@ async function importRepair(id: string): Promise<void> {
     }
     if (!provider) {
       try {
-        provider = providerForUser(s.user_id);
+        provider = await providerForUser(s.user_id, 'build');
       } catch (e) {
         llmFailed(id, e, "corriger l'outil", 'import', 'import-fix');
         return;
@@ -1753,7 +1753,7 @@ const retroInputTokens = (code: string) => Math.ceil((code.length + 5000) / 4);
 async function aiEstimate(userId: number, input: number, output: number): Promise<AiEstimate | null> {
   let provider: LlmProvider;
   try {
-    provider = providerForUser(userId);
+    provider = await providerForUser(userId, 'build');
   } catch {
     return null;
   }
@@ -1838,7 +1838,7 @@ async function retroJob(id: string, payload: { answers?: QA[]; remark?: string }
   resetLog(id);
   let provider: LlmProvider;
   try {
-    provider = providerForUser(s.user_id);
+    provider = await providerForUser(s.user_id, 'analysis');
   } catch (e) {
     llmFailed(id, e, "analyser l'outil", 'import', 'retro');
     return;
@@ -1906,7 +1906,7 @@ async function evaluateJob(id: string): Promise<void> {
   resetLog(id);
   let provider: LlmProvider;
   try {
-    provider = providerForUser(s.user_id);
+    provider = await providerForUser(s.user_id, 'analysis');
   } catch (e) {
     llmFailed(id, e, "évaluer l'outil", 'import', 'evaluate');
     return;
@@ -2396,7 +2396,7 @@ async function docJob(id: string, instruction?: string): Promise<void> {
   let result: ReturnType<typeof checkDoc> | undefined;
   let missing: string[] | undefined;
   try {
-    provider = providerForUser(s.user_id);
+    provider = await providerForUser(s.user_id, 'light');
     for (let essai = 0; essai < 2; essai++) {
       startStep(id, current ? "Modification de la documentation par l'IA" : "Rédaction de la documentation par l'IA", { estimateMs: estimate('doc', provider.model) });
       const req = current && instruction ? buildDocRevisionRequest(ctx, current, instruction, missing) : buildDocRequest(ctx, missing);

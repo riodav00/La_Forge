@@ -246,7 +246,7 @@ export type Step =
       orientation?: 'portrait' | 'landscape';
       on_error?: OnError;
     }
-  | { id: string; title?: string; type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; on_error?: OnError };
+  | { id: string; title?: string; type: 'agent'; agent: string; result?: AgentResultKind; input: Record<string, Value>; documents: AgentDocument[]; files_to?: string; files_folder?: Value; on_error?: OnError };
 
 /**
  * Ce qu'on attend de l'agent : « json » (son résultat structuré, champs réutilisables), « text » (une réponse rédigée,
@@ -578,6 +578,8 @@ export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
          * leur nom (nouveau nom s'il existe déjà). Absent : les fichiers produits sont ignorés.
          */
         files_to: name('Emplacement').optional(),
+        /** Sous-dossier de « files_to » où déposer les fichiers produits (créé au besoin), ex. un nom horodaté. */
+        files_folder: ValueSchema.optional(),
         ...recoverable,
       })
       .strict(),
@@ -686,6 +688,7 @@ function ownValues(step: Step): { where: string; value: Value; row?: boolean; af
       return [
         ...Object.entries(step.input).map(([k, value]) => ({ where: `paramètre « ${k} »`, value })),
         ...step.documents.flatMap((d, i) => [d.path, d.list].filter((v): v is Value => Boolean(v)).map((value) => ({ where: `document ${i + 1}`, value }))),
+        ...(step.files_folder ? [{ where: 'sous-dossier des fichiers produits', value: step.files_folder }] : []),
       ];
     case 'append':
     case 'append_file':

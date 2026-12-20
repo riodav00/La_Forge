@@ -602,6 +602,10 @@ td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
 .bilan-ia .chiffres { display: grid; grid-template-columns: 1fr; gap: 2px; margin: 12px 0; }
 .bilan-ia .chiffres dt { color: var(--texte-doux); font-size: .8rem; margin-top: 8px; }
 .bilan-ia .chiffres dd { margin: 0; font-variant-numeric: tabular-nums; }
+.bilan-ia .tableau-bilan { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.bilan-ia .tableau-bilan th { text-align: left; font-weight: 500; color: var(--texte-doux); font-size: .78rem; padding: 4px 6px; border-bottom: 1px solid var(--bord); }
+.bilan-ia .tableau-bilan td { padding: 6px; border-bottom: 1px solid var(--bord); vertical-align: top; }
+.bilan-ia .tableau-bilan td:not(:first-child), .bilan-ia .tableau-bilan th:not(:first-child) { text-align: right; white-space: nowrap; }
 .bilan-ia .economie { padding: 12px 14px; border-radius: var(--rayon-sm); border: 1px solid var(--bord); background: var(--fond); }
 .bilan-ia .economie.positif { background: var(--vert-fond); border-color: var(--vert-bord); color: var(--vert-texte); }
 .bilan-ia .economie .libelle { font-weight: 600; margin-bottom: 2px; }
@@ -808,6 +812,11 @@ label.fonction .desc { display: block; font-size: .86rem; margin-top: 2px; }
 .toile { min-height: 300px; padding: 4px 2px 40px; }
 .depart { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--encre); color: var(--sur-encre); font: inherit; font-size: .85rem; border: 0; cursor: pointer; }
 .depart:hover { box-shadow: var(--anneau); }
+.depart-ligne { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.recap-planif { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 6px 4px 10px; border: 1px solid var(--bord); border-radius: 999px; background: var(--surface); font-size: .82rem; }
+.recap-planif.en-pause { border-color: var(--orange-bord); }
+.recap-planif .btn.lien { padding: 0; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recap-planif .erreur-texte { color: var(--rouge-texte); }
 .depart .carte-etape-ico { background: transparent; color: var(--sur-encre); border: 0; }
 .vide-wf { margin: 16px 0 0; }
 .liste-cartes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; position: relative; min-width: 0; }
@@ -1298,3 +1307,11 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .impact-agent ul ul { margin: 2px 0 0 1.2em; padding: 0; }
 .impact-agent code { font-size: .9em; }
 .liste-cas .titre-ligne { justify-content: flex-start; gap: 8px; }
+
+/* Administration › Service IA : modèles × usages × capacités */
+.tableau-modeles th { text-align: center; white-space: nowrap; }
+.tableau-modeles th:first-child { text-align: left; }
+.tableau-modeles td.case { text-align: center; }
+.tableau-modeles td.case .badge, .tableau-modeles td.case .aide { display: block; font-size: .7rem; margin-top: 2px; }
+.tableau-modeles tr.indisponible td { background: var(--rouge-fond); }
+.tableau-modeles td .badge { margin-left: 6px; }

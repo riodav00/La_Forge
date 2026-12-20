@@ -535,7 +535,7 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
   const instructions = agentInstructions(spec, c.canary, { context: c.context !== null, writes: functions.some((f) => f.write), tools: functions.length > 0, structured });
   let provider: AgentProvider;
   try {
-    provider = agentProviderFor(user.id, spec.model);
+    provider = await agentProviderFor(user.id, { model: spec.model, codeInterpreter: native.codeInterpreter });
   } catch (e) {
     addMessage(c.id, { role: 'event', kind: 'error', text: (e as Error).message });
     setConversation(c.id, { status: 'error' });
@@ -563,10 +563,10 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
           maxOutputTokens: limits.maxOutputTokens,
           signal: controller.signal,
         });
-        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: true, response: res, promptChars, workflowRunId: task?.runId });
+        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: true, response: res, promptChars, workflowRunId: task?.runId, channel: c.channel });
         if (res.files?.length) await collectFiles(c, user, provider, res.files, controller.signal);
       } catch (e) {
-        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars, workflowRunId: task?.runId });
+        logAgentCall({ userId: user.id, agentId: c.agent_id, provider, ms: Date.now() - t0, ok: false, error: (e as Error).message, promptChars, workflowRunId: task?.runId, channel: c.channel });
         if (controller.signal.aborted) {
           addMessage(c.id, { role: 'event', kind: 'info', text: 'Réponse arrêtée.' });
           setConversation(c.id, { status: 'idle' });

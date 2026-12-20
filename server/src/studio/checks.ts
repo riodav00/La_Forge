@@ -364,7 +364,7 @@ async function runCase(a: AgentRow, user: User, c: StoredCase & { id: string }):
     const r = await converse(a, user, c.message ?? '', files);
     if (!r.ok) return { ...base, ok: false, ...(SERVICE_FAILURE.test(r.text) ? { infra: true } : {}), detail: r.text, ms: Date.now() - t0, costUsd: conversationCost(r.conversationId) };
     if (c.expected) {
-      const verdict = await judgeAnswer(user, { message: c.message ?? '', documents: files.map((f) => f.name), expected: c.expected, msgs: r.msgs });
+      const verdict = await judgeAnswer(user, a.id, { message: c.message ?? '', documents: files.map((f) => f.name), expected: c.expected, msgs: r.msgs });
       return { ...base, ok: verdict.ok, detail: verdict.reason, ...(verdict.infra ? { infra: true } : {}), ms: Date.now() - t0, costUsd: conversationCost(r.conversationId) };
     }
     // Comparaison sans accents ni majuscules ; « a|b » : l'une des variantes suffit.
@@ -393,6 +393,7 @@ async function runCase(a: AgentRow, user: User, c: StoredCase & { id: string }):
  */
 async function judgeAnswer(
   user: User,
+  agentId: string,
   o: { message: string; documents: string[]; expected: string; msgs: ReturnType<typeof listMessages> },
 ): Promise<{ ok: boolean; reason: string; infra?: boolean }> {
   const answer = o.msgs.filter((m) => m.role === 'assistant').map((m) => ('text' in m ? m.text : '')).join('\n\n').slice(0, 12_000);
@@ -410,10 +411,12 @@ async function judgeAnswer(
   };
   try {
     const res = await callLlm(
-      providerForUser(user.id),
+      await providerForUser(user.id, 'review'),
       { purpose: 'agent_check', system: renderPrompt('agent.verification', 'system', vars), messages: [{ role: 'user', content: renderPrompt('agent.verification', 'user', vars) }], json: true, temperature: 0 },
       undefined,
       user.id,
+      undefined,
+      agentId,
     );
     const parsed = z.object({ ok: z.boolean(), raison: z.string().max(600).default('') }).safeParse(JSON.parse(res.text.replace(/^```(?:json)?\s*|\s*```$/g, '')));
     if (!parsed.success) return { ok: false, infra: true, reason: 'Vérification non faite : réponse illisible du service d’IA.' };

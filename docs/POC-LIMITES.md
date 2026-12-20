@@ -68,7 +68,7 @@
 - Connecteurs en **lecture seule** (`GET`). L'écriture et l'envoi, avec confirmation de l'utilisateur, restent à faire.
 - Pas de droits délégués Entra ID : un connecteur de ce type peut être déclaré, mais reste indisponible.
 - Pas de validation par un administrateur avant la publication d'un outil qui utilise un connecteur.
-- Workflows lancés à la demande uniquement : la planification (Rundeck) reste à faire.
+- Planification des workflows par un petit orchestrateur interne, pour essai : heure du serveur, pas de dépendances entre workflows ni de nouvelles tentatives automatiques. La production passe par Rundeck (jeton par workflow, job exporté).
 - L'exécution d'un workflow se fait dans un processus séparé, sans secret ni accès à la base, mais ce n'est pas un bac à
   sable du système d'exploitation. La protection vient du plan, qui ne contient pas de code, et du serveur, qui contrôle et
   réalise chaque effet.
