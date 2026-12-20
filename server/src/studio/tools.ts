@@ -27,6 +27,10 @@ export interface ForgeFunction extends FunctionTool {
   connector?: { id: string; name: string };
   /** Confirmation exigée quoi que dise la fiche (modification d'un service externe). */
   alwaysConfirm?: boolean;
+  /** Service appelé (nom affiché), pour regrouper ce que la Forge masque dans ses résultats. */
+  service?: string;
+  /** Domaines déclarés sûrs par l'administration : un lien seul vers eux n'est pas masqué. */
+  safeLinkHosts?: string[];
 }
 
 export interface ToolContext {
@@ -76,6 +80,8 @@ function connectorFunction(t: Extract<AgentTool, { kind: 'connector' }>): ForgeF
       },
       write,
       connector: { id: c.id, name: c.name },
+      service: c.name,
+      safeLinkHosts: c.safeLinkHosts,
       summary: (args) => `${op.label} sur « ${c.name} »${info?.userAuthorization ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
       // La passerelle relit le catalogue, valide les entrées, applique quotas et droits ; la déclaration est l'outil de la fiche.
       // Une modification d'un service externe part seulement après la confirmation de l'utilisateur (relue par la passerelle).
@@ -103,6 +109,8 @@ function mcpFunction(t: Extract<AgentTool, { kind: 'mcp' }>): ForgeFunction[] {
       parameters: tool.schema,
       write,
       connector: s.auth.type === 'oauth' ? { id: `mcp:${s.id}`, name: s.name } : undefined,
+      service: s.name,
+      safeLinkHosts: s.safeLinkHosts,
       summary: (args) => `${tool.label} sur « ${s.name} »${s.auth.type === 'oauth' ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
       execute: (args, ctx) => callMcpTool(t.tool, args, { userId: ctx.user.id, agentId: ctx.agentId, conversationId: ctx.conversationId, confirmed: ctx.confirmed }),
       // Une modification d'un service externe est toujours confirmée, même si la fiche ne le demande pas.

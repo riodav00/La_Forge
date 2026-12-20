@@ -400,6 +400,27 @@ export function studioRoutes(app: FastifyInstance) {
 
   // ---------------------------------------------------------------- Contrôles avant publication (cas d'essai, attaques)
 
+  /**
+   * Ce que la Forge a masqué ou coupé avant l'agent, sur les 30 derniers jours, par service : pour que le concepteur
+   * repère un service dont les résultats sont souvent amputés (liens inoffensifs à déclarer sûrs, par exemple).
+   */
+  app.get('/api/studio/agents/:id/masking', async (req) => {
+    const user = requireUser(req);
+    requireStudio();
+    const a = editableAgent((req.params as { id: string }).id, user);
+    const rows = all<{ service: string | null; n: number; masked: number | null; truncated: number | null; last: string }>(
+      `SELECT json_extract(details, '$.service') AS service, COUNT(*) AS n, SUM(json_extract(details, '$.masked')) AS masked,
+              SUM(CASE WHEN json_extract(details, '$.truncated') THEN 1 ELSE 0 END) AS truncated, MAX(at) AS last
+         FROM audit_log WHERE action = 'agent.guard.input' AND target_id = ? AND at >= datetime('now', '-30 days')
+        GROUP BY service ORDER BY masked DESC`,
+      [a.id],
+    );
+    return {
+      days: 30,
+      services: rows.map((r) => ({ service: r.service ?? 'Outil', calls: r.n, masked: r.masked ?? 0, truncated: r.truncated ?? 0, last: r.last })),
+    };
+  });
+
   app.get('/api/studio/agents/:id/checks', async (req) => {
     const user = requireUser(req);
     requireStudio();

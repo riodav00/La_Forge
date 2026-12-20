@@ -29,6 +29,7 @@ interface McpDef {
   auth: McpAuthDef;
   perUserPerDay: number;
   timeoutS: number;
+  safeLinkHosts?: string[];
 }
 interface ReviewedTool {
   name: string;
@@ -146,6 +147,24 @@ function McpList() {
   );
 }
 
+/** Domaines séparés par des virgules ; le texte saisi est gardé tel quel jusqu'à la sortie du champ. */
+export function HostsInput({ value, onChange }: { value?: string[]; onChange: (v: string[] | undefined) => void }) {
+  const [text, setText] = useState((value ?? []).join(', '));
+  return (
+    <input
+      type="text"
+      className="mono"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        const hosts = [...new Set(text.split(/[,;\s]+/).map((h) => h.trim().toLowerCase()).filter(Boolean))].slice(0, 10);
+        setText(hosts.join(', '));
+        onChange(hosts.length ? hosts : undefined);
+      }}
+    />
+  );
+}
+
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="champ">
@@ -235,6 +254,9 @@ function McpForm({ initial, create, onSaved, onCancel }: { initial: McpDef; crea
           <input type="number" min={2} max={60} value={v.timeoutS} onChange={(e) => set({ timeoutS: Number(e.target.value) || 20 })} />
         </Field>
       </div>
+      <Field label="Liens sûrs (facultatif)" hint="domaines séparés par des virgules (ex. « api.exemple.fr, *.exemple.fr ») : un lien vers eux, seul dans un champ de réponse, parvient aux agents au lieu d’être masqué">
+        <HostsInput value={v.safeLinkHosts} onChange={(safeLinkHosts) => set({ safeLinkHosts })} />
+      </Field>
       {v.auth.type === 'bearer' && (
         <Field label="Secret du jeton" hint="nom CONNECTOR_… (valeur saisie dans la console des connecteurs ou dans l’environnement du serveur)">
           <input type="text" className="mono" value={v.auth.secret ?? ''} onChange={(e) => setAuth({ secret: e.target.value.trim() })} />
@@ -384,7 +406,7 @@ function McpDetailPage() {
       </div>
       <ErrorMsg error={error} />
       {notice && <div className="message info">{notice}</div>}
-      {editing && <McpForm initial={{ id: d.id, name: d.name, description: d.description, provider: d.provider, url: d.url, auth: d.auth, perUserPerDay: d.perUserPerDay, timeoutS: d.timeoutS }} create={false} onSaved={() => { setEditing(false); void load(); }} />}
+      {editing && <McpForm initial={{ id: d.id, name: d.name, description: d.description, provider: d.provider, url: d.url, auth: d.auth, perUserPerDay: d.perUserPerDay, timeoutS: d.timeoutS, ...(d.safeLinkHosts ? { safeLinkHosts: d.safeLinkHosts } : {}) }} create={false} onSaved={() => { setEditing(false); void load(); }} />}
 
       {d.auth.type === 'oauth' && (
         <section className="carte">

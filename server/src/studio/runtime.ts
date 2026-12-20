@@ -122,9 +122,23 @@ export function asData(value: unknown, max = MAX_RESULT_CHARS): string {
   return maskData(value, max).text;
 }
 
+/** Le texte est-il seulement un lien https vers un domaine déclaré sûr (« api.x.fr », ou « *.x.fr » pour ses sous-domaines) ? */
+export function isSafeLink(text: string, hosts: readonly string[] | undefined): boolean {
+  if (!hosts?.length || /\s/.test(text.trim())) return false;
+  let u: URL;
+  try {
+    u = new URL(text.trim());
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  const h = u.hostname.toLowerCase();
+  return hosts.some((d) => (d.startsWith('*.') ? h.endsWith(d.slice(1)) && h.length > d.length - 1 : h === d));
+}
+
 /** Comme asData, avec ce qui a été retiré : valeurs masquées (ressemblant à une consigne), texte tronqué. */
-export function maskData(value: unknown, max = MAX_RESULT_CHARS): { text: string; masked: number; truncated: boolean } {
-  const count = { n: 0 };
+export function maskData(value: unknown, max = MAX_RESULT_CHARS, safeHosts?: readonly string[]): { text: string; masked: number; truncated: boolean } {
+  const count = { n: 0, safeHosts };
   // Masquage valeur par valeur : un lien dans un champ ne masque que ce champ, pas tout le résultat (un service qui
   // rend son JSON sur une seule ligne, comme un serveur MCP, serait sinon entièrement masqué).
   let text: string;
@@ -149,7 +163,7 @@ export function maskNotice(source: string, r: { masked: number; truncated?: bool
 }
 
 /** Chaque texte d'une valeur masqué s'il ressemble à une consigne ; un texte JSON (réponse d'un service) est d'abord relu. */
-function maskValues(v: unknown, count: { n: number }, depth = 0): unknown {
+function maskValues(v: unknown, count: { n: number; safeHosts?: readonly string[] }, depth = 0): unknown {
   if (typeof v === 'string') {
     const t = v.trim();
     if (depth < 20 && t.length > 1 && ((t[0] === '{' && t.endsWith('}')) || (t[0] === '[' && t.endsWith(']')))) {
@@ -159,6 +173,7 @@ function maskValues(v: unknown, count: { n: number }, depth = 0): unknown {
         /* texte ordinaire */
       }
     }
+    if (isSafeLink(v, count.safeHosts)) return v.trim();
     const m = maskSuspiciousText(v);
     count.n += m.masked;
     return m.text;
@@ -195,13 +210,13 @@ function documentText(f: AgentFile): { text: string; masked: number; truncated: 
 }
 
 /** Avis sur les documents joints lus en texte : lignes masquées, texte tronqué. */
-function documentNotices(files: AgentFile[]): string[] {
+function documentNotices(files: AgentFile[]): { text: string; masked: number; truncated: boolean }[] {
   return files.flatMap((f) => {
     if (NATIVE_FILE(f.mime)) return [];
     try {
       const d = documentText(f);
       const n = maskNotice(`Document « ${f.name} »`, d, 'ligne');
-      return n ? [n] : [];
+      return n ? [{ text: n, masked: d.masked, truncated: d.truncated }] : [];
     } catch {
       return [];
     }
@@ -391,12 +406,19 @@ export function beginTurn(c: ConversationRow, user: User, input: TurnInput): Age
     const agentFiles = files.map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') }));
     map.set(id, agentFiles);
     conversationFiles.set(c.id, map);
-    for (const n of documentNotices(agentFiles)) addMessage(c.id, { role: 'event', kind: 'guard', text: n });
+    for (const n of documentNotices(agentFiles)) {
+      addMessage(c.id, { role: 'event', kind: 'guard', text: n.text });
+      audit(user.id, 'agent.guard.input', 'agent', c.agent_id, { conversation: c.id, service: 'Documents joints', masked: n.masked, truncated: n.truncated });
+    }
   }
   // Données de l'application, transmises au premier message : signalées si la Forge en a retiré une partie.
   if (c.turns === 0 && c.context !== null) {
-    const n = maskNotice("Données transmises par l'application", maskData(conversationContext(c), 8000));
-    if (n) addMessage(c.id, { role: 'event', kind: 'guard', text: n });
+    const d = maskData(conversationContext(c), 8000);
+    const n = maskNotice("Données transmises par l'application", d);
+    if (n) {
+      addMessage(c.id, { role: 'event', kind: 'guard', text: n });
+      audit(user.id, 'agent.guard.input', 'agent', c.agent_id, { conversation: c.id, service: "Données de l'application", masked: d.masked, truncated: d.truncated });
+    }
   }
   if (!c.title) setConversation(c.id, { title: (text || files[0]?.name || 'Conversation').slice(0, 80) });
   setConversation(c.id, { turns: c.turns + 1, status: 'running' });
@@ -480,12 +502,12 @@ const consentAsked = new Map<string, Set<string>>();
 async function runTool(c: ConversationRow, user: User, fn: ForgeFunction, callId: string, args: Record<string, unknown>, confirmed?: boolean) {
   try {
     const value = await fn.execute(args, { user, agentId: c.agent_id, conversationId: c.id, confirmed: confirmed === true });
-    const data = maskData(value);
+    const data = maskData(value, MAX_RESULT_CHARS, fn.safeLinkHosts);
     addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: true, write: fn.write, ...(confirmed ? { confirmed } : {}), result: data.text });
     const notice = maskNotice(`Résultat de « ${fn.label} »`, data);
     if (notice) {
       addMessage(c.id, { role: 'event', kind: 'guard', text: notice });
-      audit(user.id, 'agent.guard.input', 'agent', c.agent_id, { conversation: c.id, tool: fn.name, masked: data.masked, truncated: data.truncated });
+      audit(user.id, 'agent.guard.input', 'agent', c.agent_id, { conversation: c.id, tool: fn.name, service: fn.service ?? fn.label, masked: data.masked, truncated: data.truncated });
     }
   } catch (e) {
     addMessage(c.id, { role: 'tool', callId, name: fn.name, label: fn.label, args, ok: false, write: fn.write, result: asData({ erreur: toolErrorMessage(e) }) });
@@ -523,8 +545,10 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
   running.set(c.id, controller);
   setConversation(c.id, { status: 'running' });
   try {
+    // Réponse structurée non conforme : renvoyée une fois au modèle avec l'écart relevé (jamais gardée dans la conversation).
+    let retry: AgentItem[] = [];
     for (let calls = 0; ; ) {
-      const input = historyItems(c, listMessages(c.id));
+      const input = [...historyItems(c, listMessages(c.id)), ...retry];
       const promptChars = instructions.length + input.reduce((n, it) => n + (it.type === 'message' ? it.text.length : it.type === 'call' ? it.arguments.length : it.output.length), 0);
       const t0 = Date.now();
       let res: AgentResponse;
@@ -532,7 +556,8 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
         res = await provider.respond({
           instructions,
           input,
-          tools: calls < limits.maxToolCallsPerTurn ? functions : [],
+          // Pendant la relance, pas d'outil : seule la forme de la réponse est à corriger.
+          tools: calls < limits.maxToolCallsPerTurn && !retry.length ? functions : [],
           native: { codeInterpreter: native.codeInterpreter, webSearch: native.webSearch },
           json: structured,
           maxOutputTokens: limits.maxOutputTokens,
@@ -604,6 +629,15 @@ async function loop(c: ConversationRow, user: User, spec: AgentSpec): Promise<Tu
       let result: unknown;
       if (structured) {
         const r = taskResult(guarded.text, spec.output);
+        if (!r.ok && !retry.length) {
+          const forme = JSON.stringify(spec.output ?? { reponse: 'string' });
+          retry = [
+            { type: 'message', role: 'assistant', text: guarded.text.slice(0, 4000) },
+            { type: 'message', role: 'user', text: renderPrompt('agent.execution', 'correction', { erreur: r.error.replace(/^Réponse non conforme : /, '').replace(/\.$/, ''), forme }) },
+          ];
+          addMessage(c.id, { role: 'event', kind: 'info', text: `Réponse non conforme, redemandée une fois à l'agent : ${r.error.replace(/^Réponse non conforme : /, '')}` });
+          continue;
+        }
         if (!r.ok) {
           addMessage(c.id, { role: 'event', kind: 'error', text: r.error });
           setConversation(c.id, { status: 'error' });

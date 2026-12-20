@@ -449,7 +449,12 @@ function AgentEditor({ id }: { id: string }) {
                 {dirty && <p className="aide">Enregistrez en haut de la page pour créer la version {agent.version + 1}.</p>}
               </>
             )}
-            {panel === 'confiance' && <TrustPanel trust={trust} issues={check?.issues ?? []} dirty={dirty} />}
+            {panel === 'confiance' && (
+              <>
+                <TrustPanel trust={trust} issues={check?.issues ?? []} dirty={dirty} />
+                {editable && <MaskingPanel agentId={id} />}
+              </>
+            )}
             {panel === 'controles' && editable && (
               <ChecksPanel key={agent.version} agentId={id} usages={agent.spec.usages} output={agent.spec.output} documents={agent.spec.native.documents} onChange={refreshChecks} />
             )}
@@ -492,6 +497,55 @@ export function TrustPanel({ trust, issues = [], dirty }: { trust: Trust | { sco
           <ul className="studio-problemes">
             {issues.map((i, k) => <li key={k} className={i.level}>{i.message}</li>)}
           </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface MaskingSummary {
+  days: number;
+  services: { service: string; calls: number; masked: number; truncated: number; last: string }[];
+}
+
+/** « 3 réponses touchées », « 1 document touché »… selon la source. */
+function touched(service: string, n: number): string {
+  const [noun, fem] = service === 'Documents joints' ? ['document', false] : service === "Données de l'application" ? ['envoi', false] : ['réponse', true];
+  const pl = n > 1 ? 's' : '';
+  return `${n} ${noun}${pl} touché${fem ? 'e' : ''}${pl}`;
+}
+
+/** Ce que la Forge a masqué ou coupé avant l'agent ces derniers jours, par service ou source de données. */
+function MaskingPanel({ agentId }: { agentId: string }) {
+  const [data, setData] = useState<MaskingSummary | null>(null);
+  useEffect(() => {
+    api<MaskingSummary>(`/api/studio/agents/${agentId}/masking`).then(setData, () => setData(null));
+  }, [agentId]);
+  if (!data) return null;
+  return (
+    <div className="panneau-confiance" style={{ marginTop: 12 }}>
+      <strong>Données masquées avant l’agent</strong>
+      <p className="aide">
+        Par sécurité, la Forge masque dans ce qu’elle transmet à l’agent les liens, le code et les phrases qui ressemblent à une consigne, et coupe les
+        contenus trop longs. {data.days} derniers jours, toutes conversations, applications et workflows confondus.
+      </p>
+      {data.services.length === 0 ? (
+        <p className="aide">Rien n’a été masqué.</p>
+      ) : (
+        <>
+          <ul className="studio-facteurs">
+            {data.services.map((s) => (
+              <li key={s.service} className="moins">
+                <span>{s.masked}</span> {s.service} — {touched(s.service, s.calls)}
+                {s.truncated > 0 && `, ${s.truncated} coupée${s.truncated > 1 ? 's' : ''}`}
+                <div className="aide">Dernière fois : {formatDate(s.last)}</div>
+              </li>
+            ))}
+          </ul>
+          <p className="aide">
+            Si un service renvoie toujours des liens inoffensifs (adresses de sa propre API), l’administration peut déclarer son domaine sûr dans la fiche
+            du service (Administration › Connecteurs ou Serveurs MCP) : ces liens parviendront alors à l’agent.
+          </p>
         </>
       )}
     </div>

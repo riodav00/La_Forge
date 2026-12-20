@@ -269,7 +269,7 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
    */
   const appends = new Map<
     string,
-    { handle: string; steps: string[]; columns: string[] | null; rows: number; location: string; as: 'csv' | 'excel'; sheet?: string; delimiter: string }
+    { handle: string; steps: string[]; columns: string[] | null; rows: number; size?: number; location: string; as: 'csv' | 'excel'; sheet?: string; delimiter: string }
   >();
 
   const checkSize = (step: Step, v: unknown, what: string) => {
@@ -502,10 +502,12 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
             }
           }
           input = { fichier: path, ajout: `${rows.length} ligne(s)` };
-          if (chunk) await viaHost(step, () => host.files.appendWrite!(a!.handle, Buffer.from(chunk, 'utf8').toString('base64')));
+          // Taille écrite jusqu'ici (fichier temporaire) : l'avancement se suit carte par carte pendant l'exécution.
+          const written = chunk ? await viaHost(step, () => host.files.appendWrite!(a!.handle, Buffer.from(chunk, 'utf8').toString('base64'))) : null;
           a.rows += rows.length;
+          if (written) a.size = written.size;
           dataOutChars += chunk.length;
-          output = { ajoutees: rows.length, total: a.rows };
+          output = { ajoutees: rows.length, total: a.rows, ...(a.size !== undefined ? { taille: a.size } : {}) };
           results[step.id] = output;
           break;
         }

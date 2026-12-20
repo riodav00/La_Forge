@@ -63,6 +63,17 @@ export const McpServerInputSchema = z
     auth: McpAuthSchema.default({ type: 'none' }),
     perUserPerDay: z.number().int().min(1).max(100_000).default(200),
     timeoutS: z.number().int().min(2).max(60).default(20),
+    /** Domaines dont les liens, rendus seuls dans un champ, sont transmis aux agents sans être masqués. */
+    safeLinkHosts: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/, 'domaine, ex. « api.exemple.fr » ou « *.exemple.fr »'),
+      )
+      .max(10)
+      .optional(),
   })
   .strict();
 export type McpServerInput = z.infer<typeof McpServerInputSchema>;

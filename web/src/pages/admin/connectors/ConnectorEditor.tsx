@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '../../../api.ts';
 import { ErrorMsg } from '../../../components.tsx';
+import { HostsInput } from '../McpTab.tsx';
 import {
   emptyOperation,
   type AuthDef,
@@ -175,6 +176,9 @@ export function ConnectorEditor(props: {
               </Field>
               <Field label="Taille maximale de réponse (Ko)">
                 <NumberInput value={value.maxResponseKb} onChange={(maxResponseKb) => set({ maxResponseKb })} />
+              </Field>
+              <Field label="Liens sûrs pour les agents (facultatif)" hint="domaines séparés par des virgules (ex. « api.exemple.fr, *.exemple.fr ») : un lien vers eux, seul dans un champ de réponse, parvient aux agents au lieu d’être masqué">
+                <HostsInput value={value.safeLinkHosts} onChange={(safeLinkHosts) => set({ safeLinkHosts })} />
               </Field>
               <Field label="Appels par minute et par utilisateur">
                 <NumberInput value={value.limits?.perUserPerMinute} onChange={(n) => set({ limits: { ...value.limits, perUserPerMinute: n } })} />

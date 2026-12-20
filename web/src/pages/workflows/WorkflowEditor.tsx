@@ -102,6 +102,20 @@ const TYPE_ICON: Record<StepType, typeof IconPlug> = {
 
 const ROOT: Target = { parentId: null, key: 'steps', index: 0 };
 
+/** « 3 200 lignes · 1,2 Mo » : dernier total connu d'une carte « Ajouter à une liste / à un fichier ». */
+function appendProgress(passes: RunStep[]): string | null {
+  for (let i = passes.length - 1; i >= 0; i--) {
+    const o = passes[i].output as { total?: unknown; taille?: unknown } | undefined;
+    if (typeof o?.total !== 'number') continue;
+    const rows = `${o.total.toLocaleString('fr-FR')} ligne${o.total > 1 ? 's' : ''}`;
+    const size = typeof o.taille === 'number' ? o.taille : null;
+    if (size === null) return rows;
+    const text = size >= 1024 * 1024 ? `${(size / 1024 / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo` : `${Math.max(1, Math.round(size / 1024))} Ko`;
+    return `${rows} · ${text}`;
+  }
+  return null;
+}
+
 type SideTab = 'assistant' | 'reglages' | 'resume' | 'executions' | 'versions' | 'bilan';
 
 /** Un éditeur neuf par workflow (ex. : après « Dupliquer », on arrive sur la copie). */
@@ -454,6 +468,11 @@ function WorkflowEditorPage() {
                 title={recovered ? `Dans l’exécution affichée : ${recovered} erreur(s) contournée(s) sur ${passes.length} passage(s)` : 'Dans l’exécution affichée'}
               >
                 {failed ? '✗' : recovered ? `⚠ ${recovered}/${passes.length}` : '✓'}{!recovered && passes.length > 1 ? ` ×${passes.length}` : ''}
+              </span>
+            )}
+            {run && (s.type === 'append' || s.type === 'append_file') && appendProgress(passes) && (
+              <span className={`badge ${run.status === 'running' ? 'exec-encours' : 'info'}`} title={run.status === 'running' ? 'Lignes ajoutées jusqu’ici' : 'Lignes ajoutées dans l’exécution affichée'}>
+                {appendProgress(passes)}
               </span>
             )}
           </div>

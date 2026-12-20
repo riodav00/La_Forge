@@ -66,6 +66,8 @@ export interface ConnectorDef {
   /** Nouvelles tentatives sur panne passagère (délai dépassé, réseau, 429, 5xx) : jamais sur un refus. */
   retry?: { attempts?: number; backoffMs?: number };
   maxResponseKb?: number;
+  /** Domaines dont les liens sont transmis aux agents sans être masqués. */
+  safeLinkHosts?: string[];
   limits?: { perUserPerMinute?: number; perUserPerDay?: number; maxPerSecond?: number };
   operations: OperationDef[];
 }

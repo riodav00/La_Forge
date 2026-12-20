@@ -189,6 +189,17 @@ const ConnectorSchema = z
       .strict()
       .default({}),
     maxResponseKb: z.number().int().min(1).max(10_240).default(1024),
+    /** Domaines dont les liens, rendus seuls dans un champ, sont transmis aux agents sans être masqués. */
+    safeLinkHosts: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/, 'domaine, ex. « api.exemple.fr » ou « *.exemple.fr »'),
+      )
+      .max(10)
+      .optional(),
     limits: z
       .object({
         perUserPerMinute: z.number().int().min(1).max(600).default(30),

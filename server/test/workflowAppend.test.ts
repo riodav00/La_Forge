@@ -201,6 +201,9 @@ describe('Ajouter à un fichier (au fur et à mesure)', () => {
     expect(csv.split('\r\n').filter(Boolean)).toEqual(['\ufeffNom;Montant;Source;Statut', 'ACME;10;a.csv;', 'Beta;20;a.csv;', 'Gamma;30;b.csv;', ';;c.csv;⚠ illisible']);
     const step = r.steps.filter((s: { stepId: string }) => s.stepId === 'ajout').at(-1);
     expect(step.output).toMatchObject({ total: 4, fichier: { name: 'fusion (2).csv', simulated: false } });
+    // Pendant l'exécution, chaque ajout dit le total et la taille écrite jusqu'ici.
+    const during = r.steps.find((s: { stepId: string; output?: { ajoutees?: number } }) => s.stepId === 'ajout' && s.output?.ajoutees !== undefined);
+    expect(during.output).toMatchObject({ ajoutees: 2, total: 2, taille: expect.any(Number) });
   });
 
   it('Excel : lignes gardées avec leurs colonnes, classeur écrit à la fin ; simulation sans écriture', async () => {
