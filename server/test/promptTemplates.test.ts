@@ -147,3 +147,19 @@ describe('consultation dans l’administration (lecture seule)', () => {
     expect(fabrication.texts.find((t) => t.name === 'bibliotheque')!.note).toBe('Une bibliothèque disponible (règle 6).');
   });
 });
+
+describe('relances (textes autrefois écrits dans le code)', () => {
+  it('rendent exactement les phrases attendues', () => {
+    expect(renderPrompt('workflow.commun', 'relance_analyse', { coupee: true, detail: '' })).toBe('Ta réponse a été coupée : elle était trop longue. Reste bref (le plan détaillé viendra après).');
+    expect(renderPrompt('workflow.commun', 'relance_analyse', { coupee: false, detail: 'x' })).toBe("Ta réponse n'était pas un JSON conforme (x).");
+    expect(renderPrompt('workflow.commun', 'relance_plan', { coupee: false, detail: 'x' })).toBe(`Ta réponse n'était pas un JSON exploitable (x). Renvoie UNIQUEMENT {"plan": {…}}.`);
+    expect(renderPrompt('workflow.commun', 'relance_controles', { points: '- a\n- b' })).toBe(
+      'Le plan proposé ne passe pas les contrôles de la Forge :\n- a\n- b\n\nCorrige ces points sans rien changer d\'autre et renvoie le plan COMPLET, au même format : {"plan": {…}}.',
+    );
+    expect(renderPrompt('workflow.commun', 'correction', { detail: 'p' })).toBe("\n\n## CORRECTION\np\nRéponds UNIQUEMENT par l'objet JSON demandé.");
+    expect(renderPrompt('workflow.commun', 'correction_rejouee', { detail: 'p' })).toBe('CORRECTION — p');
+    expect(renderPrompt('agent.conception', 'correction', { probleme: 'p' })).toBe('\n\nTa réponse précédente était invalide (p). Corrige-la en respectant exactement le format JSON demandé.');
+    expect(renderPrompt('connecteur.assistant', 'correction', { erreurs: 'e1\ne2' })).toBe('CORRECTION — la définition est refusée par le catalogue :\ne1\ne2\nRenvoie la définition complète corrigée (JSON).');
+    expect(renderPrompt('app.fabrication', 'code_inchange')).toMatch(/^Le code renvoyé est identique/);
+  });
+});

@@ -741,7 +741,7 @@ export async function buildConnector(
       messages: [
         ...req.messages,
         { role: 'assistant' as const, content: JSON.stringify(proposal) },
-        { role: 'user' as const, content: `CORRECTION — la définition est refusée par le catalogue :\n${issuesOf(check.error).join('\n')}\nRenvoie la définition complète corrigée (JSON).` },
+        { role: 'user' as const, content: text('correction', { erreurs: issuesOf(check.error).join('\n') }) },
       ],
     };
     proposal = normalizeProposal(await askLlm(userId, repair, 'corriger le connecteur', anyJson), source, selected, inventory, existing);

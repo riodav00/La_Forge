@@ -69,6 +69,9 @@ variables:
   exemples: exemples de plans du savoir-faire (texte « guide_exemple ») ; vide si aucun
   titre: titre de l'exemple
   demande: demande de l'exemple
+  coupee: vrai si la réponse précédente de l'IA a été coupée (trop longue) (textes « relance_* »)
+  detail: raison technique du rejet de la réponse précédente, ou consigne de relance (textes « relance_* », « correction »)
+  points: points à corriger relevés par la Forge, une ligne « - … » par point (texte « relance_controles »)
 texts:
   intro: |-
     Tu es l'assistant de conception des workflows de « La Forge », la plateforme interne d'un service public.
@@ -226,3 +229,23 @@ texts:
     ## Exemple : {{titre}}
     Demande : « {{demande}} »
     {{#if plan}}{"plan":{{plan}}}{{/if}}
+
+  # Relances, quand la réponse précédente de l'IA est inexploitable. La consigne est ajoutée à la fin de la demande
+  # (texte « correction »), ou envoyée à la suite de la réponse rejouée (texte « correction_rejouee »).
+  relance_analyse: |-
+    {{#if coupee}}Ta réponse a été coupée : elle était trop longue. Reste bref (le plan détaillé viendra après).{{else}}Ta réponse n'était pas un JSON conforme ({{detail}}).{{/if}}
+  relance_plan: |-
+    {{#if coupee}}Ta réponse a été coupée car trop longue. Renvoie le plan complet en JSON compact : sans espaces ni retours à la ligne, titres courts, pas de description superflue, et préfère une étape transform à plusieurs étapes répétées.{{else}}Ta réponse n'était pas un JSON exploitable ({{detail}}). Renvoie UNIQUEMENT {"plan": {…}}.{{/if}}
+  relance_controles: |-
+    Le plan proposé ne passe pas les contrôles de la Forge :
+    {{points}}
+
+    Corrige ces points sans rien changer d'autre et renvoie le plan COMPLET, au même format : {"plan": {…}}.
+  correction: |-
+
+
+    ## CORRECTION
+    {{detail}}
+    Réponds UNIQUEMENT par l'objet JSON demandé.
+  correction_rejouee: |-
+    CORRECTION — {{detail}}

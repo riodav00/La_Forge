@@ -3,6 +3,7 @@
  * cadrage → clarification → reformulation → génération → contrôles (+ boucle de correction) → aperçu → publication.
  * Indépendant du type d'outil : toute la partie spécifique est déléguée au module générateur.
  */
+import { renderPrompt } from '../core/promptTemplates.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
@@ -1247,7 +1248,7 @@ async function generate(id: string): Promise<void> {
           ...failureResult(
             'module.unchanged',
             'Modification effectuée',
-            "Le code renvoyé est identique à la version de départ : la modification demandée n'a pas été faite. Applique-la réellement (relis le diagnostic s'il y en a un).",
+            renderPrompt('app.fabrication', 'code_inchange'),
           ),
           userMessage: "L'IA a renvoyé l'outil sans aucun changement : la modification n'a pas pu être faite.",
         },

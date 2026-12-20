@@ -26,6 +26,7 @@ variables:
   reponse: réponse de l'administrateur
   consignes: consignes de l'administrateur ; vide si aucune
   secret: nom de la variable d'environnement proposée pour la clé (CONNECTOR_…_KEY)
+  erreurs: erreurs du catalogue sur la définition proposée, une par ligne (texte « correction »)
 texts:
   # Règles de la plateforme, début du message système des deux étapes.
   regles: |-
@@ -148,3 +149,9 @@ texts:
     {{#if retenues}}Détail des fonctions retenues (JSON) :{{else}}Fonctions de la spécification :{{/if}}
     {{fonctions}}{{/if}}
     </documentation>
+
+  # Relance, après la définition proposée (rejouée), quand le catalogue la refuse.
+  correction: |-
+    CORRECTION — la définition est refusée par le catalogue :
+    {{erreurs}}
+    Renvoie la définition complète corrigée (JSON).

@@ -109,6 +109,8 @@ vide.
 3. Lancez toute la suite (`npm test`). L'IA simulée des tests (`server/src/llm/mock.ts`) reconnaît certaines phrases des
    prompts, comme « Règles de cadrage », « Nature : », « Aucune : l'agent n'a joint aucun fichier d'exemple. » ou
    « ## Questions déjà posées ». Si vous changez l'une d'elles, adaptez aussi le simulateur.
+   Elle reconnaît aussi le début des relances (« CORRECTION », « ## CORRECTION ») : textes « correction » de
+   `workflow.commun`, `agent.conception` et `connecteur.assistant`.
 4. Si vous ajoutez une condition ou un texte, vérifiez qu'il est exercé par les tests :
    ```
    FORGE_PROMPT_COVERAGE=/tmp/couverture-prompts npx vitest run
@@ -139,8 +141,10 @@ Le code garde la mise en forme des **données**, qui n'est pas de la rédaction 
 - les problèmes relevés par les contrôles ;
 - le résumé d'une spécification OpenAPI.
 
-Il garde aussi les courts messages de relance envoyés après une réponse illisible (« ## CORRECTION … », « CORRECTION —
-… »).
+Les courts messages de relance envoyés après une réponse illisible ou refusée sont, eux aussi, dans les fichiers :
+textes « relance_* », « correction » et « correction_rejouee » de `workflow.commun`, « correction » de
+`agent.conception` et de `connecteur.assistant`, « code_inchange » et « correction » de `app.fabrication`, « correction »
+de `agent.execution`. Le code n'y met que la raison technique du rejet.
 
 ## Vérification de l'extraction
 

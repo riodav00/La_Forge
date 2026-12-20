@@ -139,3 +139,6 @@ texts:
 
     Corrige le code pour supprimer TOUS ces problèmes, sans changer le comportement attendu, et sans contourner les règles.
     Réponds avec le même format complet (===MANIFESTE=== / ===HTML=== / ===FIN===).
+  # Problème ajouté à la liste « problemes » quand une modification rend le code à l'identique.
+  code_inchange: |-
+    Le code renvoyé est identique à la version de départ : la modification demandée n'a pas été faite. Applique-la réellement (relis le diagnostic s'il y en a un).

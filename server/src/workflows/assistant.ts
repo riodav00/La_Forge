@@ -450,7 +450,7 @@ async function analyze(job: Job): Promise<void> {
       analysis = parsed;
       job.end('done');
     } catch (e) {
-      problem = res.truncated ? 'Ta réponse a été coupée : elle était trop longue. Reste bref (le plan détaillé viendra après).' : `Ta réponse n'était pas un JSON conforme (${(e as Error).message.slice(0, 200)}).`;
+      problem = renderPrompt('workflow.commun', 'relance_analyse', { coupee: res.truncated, detail: (e as Error).message.slice(0, 200) });
       job.end('failed', [res.truncated ? 'Réponse coupée (trop longue).' : "Réponse de l'IA inexploitable."]);
     }
   }
@@ -530,7 +530,7 @@ async function callWithFiles(provider: LlmProvider, attached: Attached | null, m
 function withCorrection(req: LlmRequest, problem: string): LlmRequest {
   const messages = [...req.messages];
   const last = messages.pop()!;
-  return { ...req, messages: [...messages, { role: 'user', content: `${last.content}\n\n## CORRECTION\n${problem}\nRéponds UNIQUEMENT par l'objet JSON demandé.` }] };
+  return { ...req, messages: [...messages, { role: 'user', content: `${last.content}${renderPrompt('workflow.commun', 'correction', { detail: problem })}` }] };
 }
 
 function llmFailed(job: Job, e: unknown, action: string, phase: Phase): void {
@@ -631,9 +631,7 @@ async function build(job: Job): Promise<void> {
       job.end('failed', lines);
       feedback = {
         lines,
-        text: res.truncated
-          ? "Ta réponse a été coupée car trop longue. Renvoie le plan complet en JSON compact : sans espaces ni retours à la ligne, titres courts, pas de description superflue, et préfère une étape transform à plusieurs étapes répétées."
-          : `Ta réponse n'était pas un JSON exploitable (${(e as Error).message.slice(0, 200)}). Renvoie UNIQUEMENT {"plan": {…}}.`,
+        text: renderPrompt('workflow.commun', 'relance_plan', { coupee: res.truncated, detail: (e as Error).message.slice(0, 200) }),
       };
       continue;
     }
@@ -663,7 +661,7 @@ async function build(job: Job): Promise<void> {
     feedback = {
       lines,
       raw: res.text,
-      text: ['Le plan proposé ne passe pas les contrôles de la Forge :', ...lines.slice(0, 20).map((l) => `- ${l}`), '', 'Corrige ces points sans rien changer d\'autre et renvoie le plan COMPLET, au même format : {"plan": {…}}.'].join('\n'),
+      text: renderPrompt('workflow.commun', 'relance_controles', { points: lines.slice(0, 20).map((l) => `- ${l}`).join('\n') }),
     };
   }
 
@@ -723,7 +721,7 @@ function issueText(i: Issue): string {
 function repairRequest(req: LlmRequest, feedback: { text: string; raw?: string }): LlmRequest {
   // La réponse précédente est rejouée si elle est lisible et de taille raisonnable ; sinon la consigne suffit.
   if (feedback.raw && feedback.raw.length < 60_000)
-    return { ...req, messages: [...req.messages, { role: 'assistant', content: feedback.raw }, { role: 'user', content: `CORRECTION — ${feedback.text}` }] };
+    return { ...req, messages: [...req.messages, { role: 'assistant', content: feedback.raw }, { role: 'user', content: renderPrompt('workflow.commun', 'correction_rejouee', { detail: feedback.text }) }] };
   return withCorrection(req, feedback.text);
 }
 

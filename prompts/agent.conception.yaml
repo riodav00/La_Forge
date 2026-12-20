@@ -33,6 +33,7 @@ variables:
   description: description de cet agent ; vide si aucune (texte « candidat »)
   resume: fiche résumée de cet agent, ou à défaut le début de ses consignes (texte « candidat »)
   donnees: fichiers d'exemple joints à la conversation (prompt « donnees-fichiers ») ; vide s'il n'y en a pas
+  probleme: raison du rejet de la réponse précédente (texte « correction »)
 texts:
   system: |-
     Tu es l'assistant de conception d'agents du Studio de « La Forge », plateforme interne d'outils métier. Tu aides un
@@ -153,3 +154,9 @@ texts:
     Description : {{description}}{{/if}}
     {{resume}}
     </agent>
+
+  # Relance, ajoutée à la fin de la demande quand la réponse précédente est inexploitable.
+  correction: |-
+
+
+    Ta réponse précédente était invalide ({{probleme}}). Corrige-la en respectant exactement le format JSON demandé.

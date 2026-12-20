@@ -13,6 +13,7 @@
  * une durée estimée d'après les derniers appels. Un brouillon (conversation de conception) accompagne l'agent une
  * fois créé : on continue d'en discuter depuis son éditeur.
  */
+import { renderPrompt } from '../core/promptTemplates.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { z } from 'zod';
@@ -510,7 +511,7 @@ async function analyze(job: Job): Promise<void> {
   const request = (block: string | null, problem: string) => {
     const req = designRequest({ catalog, current, history, message: last.text, rounds, dataBlock: block, similar });
     if (!problem) return req;
-    return { ...req, messages: [{ role: 'user' as const, content: `${req.messages[0].content}\n\nTa réponse précédente était invalide (${problem}). Corrige-la en respectant exactement le format JSON demandé.` }] };
+    return { ...req, messages: [{ role: 'user' as const, content: `${req.messages[0].content}${renderPrompt('agent.conception', 'correction', { probleme: problem })}` }] };
   };
   const send = async (problem: string): Promise<LlmResponse> => {
     const call = () => callLlm(provider, { ...request(attached?.current.dataBlock ?? null, problem), ...(attached ? { attachments: attached.current.attachments } : {}) }, undefined, user.id, undefined, d.agent_id ?? undefined);
