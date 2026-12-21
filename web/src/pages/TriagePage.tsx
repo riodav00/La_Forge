@@ -1,6 +1,7 @@
 import { useEffect, useState, type DragEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type Card, type ComponentKind, type Triage, type TriageScenario } from '../api.ts';
+import { SolutionDiagram } from '../solutionDiagram.tsx';
 import { ErrorMsg, Spinner } from '../components.tsx';
 import { Composer, LogSummary, ProgressPanel, QuestionsForm, Typing, useScrollToBottom } from '../chat.tsx';
 import { CardIcon, IconFile, IconLock, Logo } from '../icons.tsx';
@@ -18,13 +19,17 @@ function componentLine(c: TriageScenario['components'][number]): string {
 /**
  * Assistant de conception (ADR-004) : l'IA tient le cahier du besoin, pose des séries de questions, vérifie si l'IA est
  * nécessaire, puis propose des scénarios du plus sobre au plus lourd. Seuls les plus sobres qui répondent au besoin se
- * lancent directement ; les autres demandent une justification, que l'IA analyse.
+ * lancent directement ; les autres demandent une justification, que l'IA analyse. Une solution ne se fabrique que sur
+ * un cahier entièrement clair (décision 20). Rouverte depuis une solution (/nouveau/aide/:id), la conversation met le
+ * cahier à jour et mène à l'évolution de la solution (décisions 21 et 22).
  */
 export function TriagePage() {
+  const { id: existing } = useParams<{ id: string }>();
+  const [search] = useSearchParams();
   const [cards, setCards] = useState<Card[] | null>(null);
   const [triage, setTriage] = useState<Triage | null>(null);
   const [offset, setOffset] = useState(0);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(search.get('message') ?? '');
   const [files, setFiles] = useState<File[]>([]);
   const [hover, setHover] = useState(false);
   const [sending, setSending] = useState(false);
@@ -37,13 +42,43 @@ export function TriagePage() {
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    api<Card[]>('/api/cards').then(setCards, (e) => setError(e.message));
-  }, []);
-
   const receive = (t: Triage) => {
     setTriage(t);
     setOffset(t.now - Date.now());
+  };
+
+  useEffect(() => {
+    api<Card[]>('/api/cards').then(setCards, (e) => setError(e.message));
+  }, []);
+  // Conversation existante (celle d'une solution) : rouverte telle quelle.
+  useEffect(() => {
+    if (existing) api<Triage>(`/api/triage/${existing}`).then(receive, (e) => setError(e.message));
+  }, [existing]);
+  const [evolving, setEvolving] = useState(false);
+
+  /** L'utilisateur confirme une hypothèse du cahier : la section devient claire. */
+  const confirm = async (key: string) => {
+    if (!triage) return;
+    setError(null);
+    try {
+      receive(await api<Triage>(`/api/triage/${triage.id}/brief/${key}/confirm`, { body: {} }));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  /** Conversation d'une solution : l'architecte propose les composants à reprendre (plan à valider dans le dossier). */
+  const evolve = async () => {
+    if (!triage?.solution) return;
+    setEvolving(true);
+    setError(null);
+    try {
+      await api(`/api/solutions/${triage.solution.id}/evolution`, { body: {} });
+      navigate(`/solutions/${triage.solution.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setEvolving(false);
+    }
   };
 
   // Analyse en tâche de fond : l'avancement est relu jusqu'à la réponse.
@@ -124,12 +159,15 @@ export function TriagePage() {
     }
   };
 
-  if (!cards) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
+  if (!cards || (existing && !triage)) return error ? <ErrorMsg error={error} /> : <Spinner text="Chargement…" />;
 
   const messages = triage?.messages ?? [];
   const last = messages.at(-1);
-  const proposal = working ? null : triage?.proposal ?? null;
+  const solution = triage?.solution ?? null;
+  // Conversation d'une solution : pas de scénarios, le cahier est mis à jour.
+  const proposal = working || solution ? null : triage?.proposal ?? null;
   const busy = sending || working;
+  const unclear = triage?.unclear ?? [];
 
   return (
     <div className="conception">
@@ -145,8 +183,18 @@ export function TriagePage() {
             <h1>Assistant de conception</h1>
             <div className="aide">Je comprends votre besoin et vous propose la réponse la plus simple qui le couvre</div>
           </div>
-          <button className="btn secondaire petit" onClick={() => navigate('/nouveau')}>Choisir moi-même</button>
+          {solution ? (
+            <Link className="btn secondaire petit" to={`/solutions/${solution.id}`}>Dossier de la solution</Link>
+          ) : (
+            <button className="btn secondaire petit" onClick={() => navigate('/nouveau')}>Choisir moi-même</button>
+          )}
         </div>
+        {solution && (
+          <div className="message info bandeau-conversation-solution">
+            Conversation de la solution <Link to={`/solutions/${solution.id}`}>« {solution.name} »</Link> : précisez ou faites évoluer le besoin. Quand le cahier
+            est à jour et entièrement clair, l'architecte vous dira ce qui change pour chaque composant ; rien ne part en fabrication sans votre accord.
+          </div>
+        )}
 
         <div className="fil">
           <div className="msg assistant">
@@ -196,6 +244,22 @@ export function TriagePage() {
                       disabled={busy}
                       onSubmit={(answers) => answer(m.questions!, answers)}
                     />
+                  )}
+                  {m === last && !busy && m.kind === 'brief' && solution && (
+                    <div className="actions-bulle">
+                      {solution.evolutionPending ? (
+                        <Link className="btn" to={`/solutions/${solution.id}`}>Voir l'évolution proposée</Link>
+                      ) : (
+                        <button
+                          className="btn"
+                          disabled={evolving || unclear.length > 0 || !solution.changed}
+                          title={unclear.length ? 'Clarifiez d’abord tout le cahier' : !solution.changed ? 'Le cahier n’a pas changé' : undefined}
+                          onClick={() => void evolve()}
+                        >
+                          {evolving ? 'L’architecte analyse…' : 'Faire évoluer la solution'}
+                        </button>
+                      )}
+                    </div>
                   )}
                   {m === last && !busy && triage && triage.log.length > 0 && <LogSummary log={triage.log} />}
                 </div>
@@ -249,6 +313,7 @@ export function TriagePage() {
                         level={triage.levels[s.level] ?? `Niveau ${s.level}`}
                         recommended={s.id === proposal.recommended}
                         threshold={proposal.threshold}
+                        unclear={unclear.length}
                         creating={creating}
                         justifying={justifying === s.id}
                         justification={justification}
@@ -308,9 +373,11 @@ export function TriagePage() {
           placeholder={
             !triage
               ? 'Par exemple : tous les mois je reçois les relevés de ventes en CSV et je dois faire le total par client dans un Excel.'
-              : proposal
-                ? 'Une précision ou une correction du besoin ? Je revois ma proposition…'
-                : 'Votre réponse ou une précision…'
+              : solution
+                ? 'Ce qui change ou ce qui doit être précisé dans votre besoin…'
+                : proposal
+                  ? 'Une précision ou une correction du besoin ? Je revois ma proposition…'
+                  : 'Votre réponse ou une précision…'
           }
           files={triage ? undefined : files}
           onFiles={triage ? undefined : addFiles}
@@ -320,13 +387,16 @@ export function TriagePage() {
         />
       </div>
 
-      {triage && <BriefPanel triage={triage} />}
+      {triage && <BriefPanel triage={triage} busy={busy} onConfirm={(k) => void confirm(k)} />}
     </div>
   );
 }
 
-/** Cahier du besoin : chaque section avec son état (clair, hypothèse, à préciser). */
-function BriefPanel({ triage }: { triage: Triage }) {
+/**
+ * Cahier du besoin : chaque section avec son état (clair, hypothèse, à préciser). Une hypothèse se confirme d'un clic ;
+ * « Reste à clarifier » liste ce qui bloque la fabrication d'une solution (décision 20).
+ */
+function BriefPanel({ triage, busy, onConfirm }: { triage: Triage; busy: boolean; onConfirm: (key: string) => void }) {
   const brief = triage.brief;
   return (
     <aside className="cahier carte">
@@ -342,13 +412,40 @@ function BriefPanel({ triage }: { triage: Triage }) {
               <div key={s.key} className={`section-cahier ${v.state}`}>
                 <dt>
                   {s.label}
-                  <span className={`etat-cahier ${v.state}`}>{STATE_LABEL[v.state]}</span>
+                  <span className={`etat-cahier ${v.state}`}>{v.confirmed ? 'Confirmé par vous' : STATE_LABEL[v.state]}</span>
                 </dt>
-                <dd>{v.text || '—'}</dd>
+                <dd>
+                  {v.text || '—'}
+                  {v.state !== 'clair' && v.text.trim() && (
+                    <div className="confirmer-section">
+                      <button className="btn lien petit" disabled={busy} onClick={() => onConfirm(s.key)} title="Ce qui est écrit est juste : la section devient claire">
+                        Je confirme
+                      </button>
+                    </div>
+                  )}
+                </dd>
               </div>
             );
           })}
         </dl>
+      )}
+      {brief && (
+        <div className={`reste-a-clarifier${triage.unclear.length ? '' : ' ok'}`}>
+          {triage.unclear.length ? (
+            <>
+              <strong>Reste à clarifier</strong> avant de fabriquer une solution :
+              <ul>
+                {triage.unclear.map((u) => (
+                  <li key={u.key}>
+                    {u.label} : {u.state === 'hypothese' ? 'confirmez l’hypothèse, ou corrigez-la dans un message' : 'répondez aux questions, ou précisez-le dans un message'}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <strong>Tout est clair.</strong>
+          )}
+        </div>
       )}
     </aside>
   );
@@ -359,6 +456,8 @@ function ScenarioCard(props: {
   level: string;
   recommended: boolean;
   threshold: number;
+  /** Sections du cahier encore à clarifier : une solution attend qu'il n'en reste plus. */
+  unclear: number;
   creating: string | null;
   justifying: boolean;
   justification: string;
@@ -389,6 +488,7 @@ function ScenarioCard(props: {
           </li>
         ))}
       </ul>
+      {s.solution && s.components.length > 1 && <SolutionDiagram components={s.components} flows={s.flows} compact />}
       {s.exchanges && <p className="aide">Échanges : {s.exchanges}</p>}
       <ul className="arguments">
         {s.covers.map((p) => (
@@ -403,7 +503,11 @@ function ScenarioCard(props: {
         {s.solution ? ' · Plusieurs composants : une solution, fabriquée et testée par l’assistant' : ''}
       </div>
       <div className="actions-bulle">
-        {s.choosable ? (
+        {s.choosable && s.solution && props.unclear > 0 ? (
+          <button className="btn secondaire" disabled title="Une solution ne se fabrique que sur un besoin entièrement clair : voyez « Reste à clarifier » dans le cahier">
+            <IconLock /> Clarifiez d'abord le besoin ({props.unclear} point{props.unclear > 1 ? 's' : ''})
+          </button>
+        ) : s.choosable ? (
           <button className={`btn${props.recommended ? '' : ' secondaire'}`} disabled={Boolean(props.creating) || props.busy} onClick={props.onCreate}>
             {props.creating === s.id ? 'Lancement…' : props.recommended ? 'Lancer (recommandé)' : 'Lancer ce scénario'}
           </button>

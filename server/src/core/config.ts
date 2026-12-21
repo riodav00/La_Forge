@@ -74,7 +74,12 @@ export function readYaml<T>(file: string): T {
 
 let appConfig: AppConfig | undefined;
 export function getAppConfig(): AppConfig {
-  appConfig ??= readYaml<AppConfig>('app.yaml');
+  if (!appConfig) {
+    appConfig = readYaml<AppConfig>('app.yaml');
+    // Ports surchargés : faire tourner une seconde Forge à côté (par exemple avec l'IA simulée).
+    if (process.env.FORGE_PORT) appConfig.server = { ...appConfig.server, port: Number(process.env.FORGE_PORT) };
+    if (process.env.FORGE_TOOLS_PORT) appConfig.toolsOrigin = { ...appConfig.toolsOrigin, port: Number(process.env.FORGE_TOOLS_PORT) };
+  }
   return appConfig;
 }
 

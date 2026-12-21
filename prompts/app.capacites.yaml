@@ -27,6 +27,8 @@ variables:
   champs_utiles: champs utiles de la réponse complète, séparés par « ; » ; vide si non décrits
   exemple: exemple d'entrées en JSON ; vide si aucun
   interdit_dossier: vrai si l'opération ne peut pas servir dans un outil qui lit un dossier
+  fichier: vrai si l'opération renvoie un fichier (ADR-005) ; la réponse est alors un objet File
+  types_fichier: types de fichiers que l'opération peut renvoyer, en clair ; vide si l'opération ne renvoie pas de fichier
   agents: vrai si des agents du Studio peuvent être intégrés à l'outil
   liste_agents: agents disponibles, un par ligne (identifiant, nom, usages, description, forme du résultat)
   workflows: vrai si l'outil peut lancer des workflows de son auteur
@@ -148,6 +150,6 @@ texts:
   operation: |-
     - forge.call('{{ref}}', {…}) — {{libelle}} ({{connecteur}}{{#if fournisseur}}, {{fournisseur}}{{/if}}){{#if description}} : {{description}}{{/if}}
       Entrées : {{#if entrees}}{{entrees}}{{else}}aucune{{/if}}
-    {{#if reponse_filtree}}  Réponse (seuls ces champs sont transmis, valeurs éventuellement nulles) : {{champs_transmis}}{{else}}  Réponse : le JSON complet renvoyé par le service{{#if champs_utiles}}. Champs utiles : {{champs_utiles}}{{/if}}. Un champ peut être absent ou null : teste-le avant usage.{{/if}}{{#if exemple}}
+    {{#if fichier}}  Réponse : un objet File (name, type, size, arrayBuffer(), text()), comme un fichier lu dans un dossier : {{types_fichier}}, contrôlé par la Forge (type reconnu d'après le contenu : file.type et l'extension de file.name sont fiables). Son nom vient du service, sinon « fichier » : si tu connais le vrai nom (ex. celui d'une pièce jointe, lu dans un autre appel), utilise-le pour l'affichage ou l'enregistrement. Un fichier refusé (type non permis, macros, trop gros) fait échouer l'appel avec un message clair.{{else}}{{#if reponse_filtree}}  Réponse (seuls ces champs sont transmis, valeurs éventuellement nulles) : {{champs_transmis}}{{else}}  Réponse : le JSON complet renvoyé par le service{{#if champs_utiles}}. Champs utiles : {{champs_utiles}}{{/if}}. Un champ peut être absent ou null : teste-le avant usage.{{/if}}{{/if}}{{#if exemple}}
       Exemple : await forge.call('{{ref}}', {{exemple}}){{/if}}{{#if interdit_dossier}}
       Interdit dans un outil qui lit un dossier (déclaration refusée).{{/if}}

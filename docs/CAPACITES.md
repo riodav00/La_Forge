@@ -15,6 +15,16 @@ manifeste, des capacités facultatives :
 | `dialogs` | des messages et questions (`forge.notify`, `forge.confirm`) affichés **par la Forge**, au nom de l'outil | rien n'est conservé |
 | `storage` (`stores`) | des **espaces de stockage** : données JSON (`forge.data`) ou fichiers (`forge.store`), personnels ou communs | **dans la Forge**, chiffrés (voir [Espaces de stockage](#espaces-de-stockage)) |
 
+### Formulaires
+
+Le bac à sable n'a pas `allow-forms` : le navigateur bloque l'envoi d'un formulaire **avant** l'évènement `submit`
+(message « Blocked form submission » dans la console), si bien que le code d'un outil qui écoute `submit` ne serait
+jamais appelé. La surveillance des erreurs (`server/src/sdk/forge-watch.js`, version 3) rejoue donc `submit` sur le
+formulaire : bouton d'envoi (après validation des champs, et seulement si l'outil n'a pas empêché le clic), touche
+Entrée dans un formulaire sans bouton d'envoi, `requestSubmit()`. Rien n'est jamais envoyé (`form-action 'none'`). Les
+outils packagés avant cette version (surveillance 1 ou 2) restent conformes mais ne profitent du correctif qu'à leur
+prochaine version.
+
 ### Impression et messages
 
 Le bac à sable des outils (`sandbox allow-scripts allow-downloads`, iframe et en-tête) bloque sans bruit `window.print()`,

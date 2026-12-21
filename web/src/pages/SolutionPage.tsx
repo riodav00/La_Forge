@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, type Solution, type SolutionComponent } from '../api.ts';
+import { api, type RecetteItem, type Solution, type SolutionComponent } from '../api.ts';
 import { ErrorMsg, formatDate, formatUsd, Spinner } from '../components.tsx';
 import { CardIcon } from '../icons.tsx';
+import { SolutionDiagram } from '../solutionDiagram.tsx';
 
 /**
- * Dossier d'une solution (ADR-004) : le besoin, l'architecture, l'avancement de la fabrication, les essais, les coûts
+ * Dossier d'une solution (ADR-004) : le besoin, l'architecture, l'avancement de la fabrication, les contrôles et la recette, les coûts
  * et les réglages (paramètres, partage, dissolution). Les composants restent des objets normaux : chacun s'ouvre dans
  * sa propre page ; la solution les relie, épinglés à une version.
  */
@@ -15,7 +16,7 @@ const TABS: [Tab, string][] = [
   ['avancement', 'Avancement'],
   ['besoin', 'Besoin'],
   ['architecture', 'Architecture'],
-  ['essais', 'Essais'],
+  ['essais', 'Contrôles et recette'],
   ['vie', 'Vie'],
   ['couts', 'Coûts'],
   ['reglages', 'Réglages'],
@@ -23,7 +24,7 @@ const TABS: [Tab, string][] = [
 
 export const SOLUTION_STATUS: Record<Solution['status'], string> = {
   building: 'En fabrication',
-  testing: 'En essai',
+  testing: 'En recette',
   active: 'En service',
   dissolved: 'Dissoute',
 };
@@ -112,6 +113,7 @@ export function SolutionPage() {
         ))}
       </nav>
 
+      {tab === 'avancement' && <Evolution s={s} busy={busy} act={act} />}
       {tab === 'avancement' && <Pilot s={s} busy={busy} act={act} />}
       {tab === 'avancement' && <Progress s={s} busy={busy} act={act} />}
       {tab === 'besoin' && <Need s={s} />}
@@ -131,9 +133,13 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
       <div className="composant-entete">
         <CardIcon id={CARD[c.kind]} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="etiquette">{KIND[c.kind]} · {c.status === 'ready' && c.action === 'create' ? 'créé pour la solution' : ACTION[c.action]}</div>
+          <div className="etiquette">
+            {KIND[c.kind]} · {c.status === 'ready' && c.action === 'create' ? 'créé pour la solution' : ACTION[c.action]}
+            {c.owned ? ' · appartient à la solution' : c.action !== 'reuse' && c.status === 'ready' ? ' · indépendant' : ''}
+          </div>
           <strong>{c.name}</strong>
           <div className="aide">{c.role}</div>
+          {c.change && <div className="aide"><strong>Évolution :</strong> {c.change}</div>}
         </div>
         <span className={`badge ${tone}`}>{label}</span>
       </div>
@@ -148,6 +154,19 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
         <span className="espace" />
         {c.draftUrl && <Link className="btn petit secondaire" to={c.draftUrl}>Ouvrir la conversation</Link>}
         {c.url && c.status === 'ready' && <Link className="btn petit secondaire" to={c.url}>Ouvrir</Link>}
+        {s.mine && s.status !== 'dissolved' && c.owned && c.status === 'ready' && (
+          <button
+            className="btn petit lien"
+            disabled={busy}
+            title="Il se modifiera seul ; la solution gardera sa version épinglée et vous proposera ses nouvelles versions après analyse d'impact"
+            onClick={() => {
+              if (window.confirm(`Détacher « ${c.name} » de la solution ? Il se modifiera seul, et la solution le traitera comme un composant réemployé.`))
+                void act(() => api<Solution>(`/api/solutions/${s.id}/components/${c.id}/detach`, { body: {} }));
+            }}
+          >
+            Détacher
+          </button>
+        )}
         {s.mine && s.status !== 'dissolved' && (c.status === 'planned' || c.status === 'failed') && (
           <button className="btn petit" disabled={busy || c.blockedBy.length > 0} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/components/${c.id}/build`, { body: {} }))}>
             {c.status === 'failed' ? 'Relancer la fabrication' : 'Fabriquer'}
@@ -159,6 +178,44 @@ function ComponentCard({ c, s, busy, act }: { c: SolutionComponent; s: Solution;
 }
 
 /** Pilotage : l'architecte fait avancer les fabriques ; l'utilisateur peut reprendre la main à tout moment. */
+/** Évolution (décision 22) : plan de l'architecte à valider, puis fabrication pilotée, contrôles et recette. */
+function Evolution({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
+  const e = s.evolution;
+  if (!e) return null;
+  return (
+    <div className="carte evolution-solution">
+      <div className="etiquette">{e.status === 'proposed' ? 'Évolution proposée par l’architecte' : 'Évolution en cours'}</div>
+      <p style={{ margin: '4px 0' }}><strong>{e.summary || 'Le cahier du besoin change.'}</strong></p>
+      {e.changes.length > 0 ? (
+        <>
+          <div className="aide">Composants à reprendre (nouvelle version, fabrication pilotée) :</div>
+          <ul>{e.changes.map((c) => <li key={c.componentId}><strong>{KIND[c.kind]} « {c.name} »</strong> : {c.change}</li>)}</ul>
+        </>
+      ) : (
+        <p className="aide">Aucun composant à reprendre : seul le cahier du besoin sera mis à jour.</p>
+      )}
+      {e.blocked.length > 0 && (
+        <div className="message attention">
+          Composants réemployés que la solution ne modifie pas :
+          <ul>{e.blocked.map((b) => <li key={b.name}><strong>{b.name}</strong> : {b.why}</li>)}</ul>
+          Adaptez-en une copie, ou demandez une nouvelle version à son propriétaire.
+        </div>
+      )}
+      {e.status === 'proposed' && s.mine ? (
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/evolution/confirm`, { body: {} }))}>
+            {e.changes.length ? 'Lancer l’évolution' : 'Mettre à jour le cahier'}
+          </button>
+          <button className="btn secondaire" disabled={busy} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/evolution`, { method: 'DELETE' }))}>Abandonner</button>
+          {e.cost !== null && <span className="aide">Analyse de l'architecte : {formatUsd(e.cost)}</span>}
+        </div>
+      ) : (
+        <p className="aide" style={{ marginBottom: 0 }}>Puis contrôles et recette : la mise en service créera la nouvelle version de la solution.</p>
+      )}
+    </div>
+  );
+}
+
 function Pilot({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
   const [budget, setBudget] = useState(s.costs?.budgetUsd ? String(s.costs.budgetUsd) : '');
   if (!s.mine || s.status === 'dissolved' || s.components.every((c) => c.status === 'ready')) return null;
@@ -256,8 +313,20 @@ function Progress({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () =
 }
 
 function Need({ s }: { s: Solution }) {
-  if (!s.brief) return <p className="aide">Le cahier du besoin n'a pas été conservé.</p>;
+  const reopen = s.mine && s.status !== 'dissolved' && (
+    <div className="actions" style={{ marginTop: 0, marginBottom: 12 }}>
+      {s.triageId ? (
+        <Link className="btn" to={`/nouveau/aide/${s.triageId}`}>Clarifier ou faire évoluer le besoin</Link>
+      ) : (
+        <span className="aide">La conversation de conception de cette solution n'a pas été conservée.</span>
+      )}
+      {s.evolution && <span className="aide">Une évolution est {s.evolution.status === 'proposed' ? 'proposée' : 'en cours'} (onglet Avancement).</span>}
+    </div>
+  );
+  if (!s.brief) return <>{reopen}<p className="aide">Le cahier du besoin n'a pas été conservé.</p></>;
   return (
+    <>
+    {reopen}
     <div className="carte">
       <dl className="cahier-dossier">
         {BRIEF_LABELS.map(([k, label]) => {
@@ -265,7 +334,7 @@ function Need({ s }: { s: Solution }) {
           if (!v) return null;
           return (
             <div key={k} className={`section-cahier ${v.state}`}>
-              <dt>{label} <span className={`etat-cahier ${v.state}`}>{STATE_LABEL[v.state]}</span></dt>
+              <dt>{label} <span className={`etat-cahier ${v.state}`}>{v.confirmed ? 'Confirmé par vous' : STATE_LABEL[v.state]}</span></dt>
               <dd>{v.text || '—'}</dd>
             </div>
           );
@@ -273,6 +342,7 @@ function Need({ s }: { s: Solution }) {
       </dl>
       {s.files.length > 0 && <p className="aide">Fichiers d'exemple : {s.files.join(', ')}</p>}
     </div>
+    </>
   );
 }
 
@@ -283,6 +353,7 @@ function Architecture({ s }: { s: Solution }) {
     <div className="carte">
       <h3 style={{ marginTop: 0 }}>{a.scenario}</h3>
       <p>{a.summary}</p>
+      <SolutionDiagram components={s.components} flows={a.flows} />
       {a.exchanges && <p><strong>Échanges entre les composants :</strong> {a.exchanges}</p>}
       <ul className="arguments">
         {a.covers.map((p) => <li key={`+${p}`} className="pour"><span className="signe">+</span>{p}</li>)}
@@ -303,53 +374,124 @@ function Architecture({ s }: { s: Solution }) {
 
 const CHECK: Record<'ok' | 'warning' | 'error', [string, string]> = { ok: ['Réussi', 'published'], warning: ['À surveiller', 'warning'], error: ['Écart', 'blocking'] };
 
-/** Essais d'assemblage (sans IA) et mise en service. */
+/**
+ * Contrôles (cohérence, sans IA) puis recette par l'utilisateur, obligatoire avant la mise en service (décision 25).
+ * La version de la solution est créée par la mise en service.
+ */
 function Tests({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
-  const [comment, setComment] = useState('');
   const allReady = s.components.every((c) => c.status === 'ready');
   const t = s.tests;
+  const r = s.recette;
+  const editable = s.mine && s.status !== 'dissolved';
   return (
-    <div className="carte">
-      <p className="aide" style={{ marginTop: 0 }}>
-        Les essais vérifient, sans IA, que les composants s'accordent : chacun est prêt et utilisable (la sécurité prime sur la version épinglée), chaque
-        application déclare les workflows qu'elle lance et leur donne les entrées obligatoires, chaque workflow passe ses contrôles et s'exécute en simulation,
-        chaque agent a passé ses contrôles.
-      </p>
-      {s.testsRunning ? (
-        <Spinner text="Essais en cours…" />
-      ) : t ? (
-        <>
-          <p>
-            <strong>{t.ok ? 'Aucun écart bloquant.' : 'Des écarts sont à corriger.'}</strong> <span className="aide">Essais du {formatDate(t.at)}</span>
-          </p>
-          <ul className="essais-solution">
-            {t.checks.map((c, i) => (
-              <li key={i} className={c.status}>
-                <span className={`badge ${CHECK[c.status][1]}`}>{CHECK[c.status][0]}</span> <strong>{c.label}</strong>
-                <div className="aide">{c.detail}</div>
-              </li>
-            ))}
+    <>
+      <div className="carte">
+        <h3 style={{ marginTop: 0 }}>1. Contrôles</h3>
+        <p className="aide" style={{ marginTop: 0 }}>
+          La Forge vérifie, sans IA, que les composants s'accordent : chacun est prêt et utilisable (la sécurité prime sur la version épinglée), chaque application
+          déclare les workflows et agents qu'elle utilise et leur donne les entrées obligatoires, chaque workflow passe ses contrôles et s'exécute en simulation,
+          chaque agent a passé ses contrôles. Ils ne disent pas si la solution répond à votre besoin : c'est la recette.
+        </p>
+        {s.testsRunning ? (
+          <Spinner text="Contrôles en cours…" />
+        ) : t ? (
+          <>
+            <p>
+              <strong>{t.ok ? 'Aucun écart bloquant.' : 'Des écarts sont à corriger.'}</strong> <span className="aide">Contrôles du {formatDate(t.at)}</span>
+            </p>
+            <ul className="essais-solution">
+              {t.checks.map((c, i) => (
+                <li key={i} className={c.status}>
+                  <span className={`badge ${CHECK[c.status][1]}`}>{CHECK[c.status][0]}</span> <strong>{c.label}</strong>
+                  <div className="aide">{c.detail}</div>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="aide">{allReady ? 'Aucun contrôle pour le moment.' : 'Ils se lancent quand tous les composants sont prêts.'}</p>
+        )}
+        {editable && (
+          <div className="actions">
+            <button className="btn secondaire" disabled={busy || s.testsRunning || !allReady} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/tests`, { body: {} }))}>
+              {t ? 'Relancer les contrôles' : 'Lancer les contrôles'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="carte">
+        <h3 style={{ marginTop: 0 }}>2. Recette</h3>
+        <p className="aide" style={{ marginTop: 0 }}>
+          Utilisez la solution comme au quotidien, avec vos fichiers d'exemple{s.files.length ? ` (${s.files.join(', ')})` : ''}, puis validez chaque point tiré du cahier
+          du besoin. Un point refusé ouvre une évolution, votre remarque en tête. La recette porte sur les versions actuelles des composants : si l'un change, elle
+          est à refaire.
+        </p>
+        {r.blocker ? (
+          <p className="aide"><strong>Pas encore :</strong> {r.blocker}</p>
+        ) : r.items.length === 0 ? (
+          <p className="aide">Le cahier du besoin ne décrit aucun résultat à vérifier : précisez-le (onglet Besoin).</p>
+        ) : (
+          <ul className="recette-solution">
+            {r.items.map((i) => <RecetteLine key={i.id} item={i} s={s} busy={busy} editable={editable} act={act} />)}
           </ul>
-        </>
-      ) : (
-        <p className="aide">{allReady ? 'Aucun essai pour le moment.' : 'Ils se lancent quand tous les composants sont prêts.'}</p>
-      )}
-      {s.mine && s.status !== 'dissolved' && (
-        <div className="actions">
-          <button className="btn secondaire" disabled={busy || s.testsRunning || !allReady} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/tests`, { body: {} }))}>
-            {t ? 'Relancer les essais' : 'Lancer les essais'}
-          </button>
-          {t?.ok && !s.testsRunning && (
-            <>
-              <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={s.status === 'active' ? 'Ce qui change' : 'Mise en service'} aria-label="Commentaire de version" />
-              <button className="btn" disabled={busy} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/publish`, { body: { comment } }))}>
-                {s.status === 'active' ? 'Publier une nouvelle version' : 'Mettre en service'}
-              </button>
-            </>
-          )}
+        )}
+        {s.components.some((c) => c.kind === 'app' && c.url) && (
+          <p className="aide">
+            Ouvrir :{' '}
+            {s.components.filter((c) => c.kind === 'app' && c.url).map((c, j) => (
+              <span key={c.id}>{j > 0 && ', '}<Link to={c.url!}>{c.name}</Link></span>
+            ))}
+          </p>
+        )}
+        {editable && (
+          <div className="actions">
+            <button
+              className="btn"
+              disabled={busy || s.testsRunning || !t?.ok || !r.done}
+              title={!t?.ok ? 'Les contrôles doivent passer sans écart bloquant' : !r.done ? 'Validez chaque point de la recette' : undefined}
+              onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/publish`, { body: {} }))}
+            >
+              {s.evolution?.status === 'running' ? 'Mettre en service l’évolution' : s.versions.length ? 'Remettre en service' : 'Mettre en service'}
+            </button>
+            <span className="aide">La mise en service crée la version {(s.versions[0]?.version ?? 0) + 1} de la solution.</span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function RecetteLine({ item, s, busy, editable, act }: { item: RecetteItem; s: Solution; busy: boolean; editable: boolean; act: (fn: () => Promise<Solution>) => Promise<void> }) {
+  const [refusing, setRefusing] = useState(false);
+  const [remark, setRemark] = useState(item.remark);
+  const mark = (state: RecetteItem['state'], text = '') => void act(() => api<Solution>(`/api/solutions/${s.id}/recette/${item.id}`, { method: 'PUT', body: { state, remark: text } }));
+  return (
+    <li className={item.state}>
+      <strong>{item.label}</strong>
+      {item.state !== 'todo' && <span className={`badge ${item.state === 'ok' ? 'published' : 'blocking'}`} style={{ marginLeft: 8 }}>{item.state === 'ok' ? 'Validé' : 'Refusé'}</span>}
+      <div className="aide">Attendu : {item.detail}</div>
+      {item.state === 'ko' && item.remark && (
+        <div className="aide">
+          Votre remarque : {item.remark}{' '}
+          {s.triageId && <Link to={`/nouveau/aide/${s.triageId}?message=${encodeURIComponent(`${item.label} : ${item.remark}`)}`}>Faire évoluer le besoin</Link>}
         </div>
       )}
-    </div>
+      {editable && !refusing && (
+        <div className="actions">
+          {item.state !== 'ok' && <button className="btn petit" disabled={busy} onClick={() => mark('ok')}>Conforme</button>}
+          {item.state !== 'ko' && <button className="btn petit secondaire" disabled={busy} onClick={() => setRefusing(true)}>Pas conforme</button>}
+          {item.state !== 'todo' && <button className="btn petit lien" disabled={busy} onClick={() => mark('todo')}>Annuler</button>}
+        </div>
+      )}
+      {refusing && (
+        <div className="actions">
+          <input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="Ce qui ne va pas, en une phrase" aria-label="Ce qui ne va pas" style={{ flex: 1 }} />
+          <button className="btn petit" disabled={busy || remark.trim().length < 5} onClick={() => { setRefusing(false); mark('ko', remark); }}>Refuser</button>
+          <button className="btn petit secondaire" onClick={() => setRefusing(false)}>Annuler</button>
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -444,16 +586,16 @@ function Life({ s, setS }: { s: Solution; setS: (s: Solution) => void }) {
                 <>
                   <ul>{impact.changes.map((x, i) => <li key={i}>{x}</li>)}</ul>
                   <p className={impact.breaking ? 'message attention' : 'aide'}>
-                    {impact.breaking ? 'Cette version casserait un échange de la solution : les essais le confirmeront, et la version actuelle restera épinglée.' : 'Aucun échange cassé détecté. Les essais d’assemblage seront rejoués avant de garder la nouvelle version.'}
+                    {impact.breaking ? 'Cette version casserait un échange de la solution : les contrôles le confirmeront, et la version actuelle restera épinglée.' : 'Aucun échange cassé détecté. Les contrôles seront rejoués avant de garder la nouvelle version.'}
                   </p>
                   <div className="actions">
                     <button className="btn" disabled={!!busy} onClick={() => void step('montee', async () => {
                       const r = await api<{ upgraded: boolean; solution: Solution }>(`/api/solutions/${s.id}/components/${c.id}/upgrade`, { body: {} });
                       setS(r.solution);
                       setImpact(null);
-                      if (!r.upgraded) setError('Montée annulée : les essais signalent des écarts (voir l’onglet « Essais »).');
+                      if (!r.upgraded) setError('Montée annulée : les contrôles signalent des écarts (voir l’onglet « Contrôles et recette »).');
                       await load();
-                    })}>{busy === 'montee' ? 'Essais en cours…' : `Monter en version ${impact.to}`}</button>
+                    })}>{busy === 'montee' ? 'Contrôles en cours…' : `Monter en version ${impact.to}`}</button>
                   </div>
                 </>
               ) : (
@@ -505,7 +647,6 @@ function Settings({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () =
   const [users, setUsers] = useState(s.sharedWith.join(', '));
   const [name, setName] = useState(s.name);
   const [description, setDescription] = useState(s.description);
-  const [comment, setComment] = useState('');
   const disabled = busy || s.status === 'dissolved';
   return (
     <div className="grille-reglages">
@@ -541,10 +682,8 @@ function Settings({ s, busy, act }: { s: Solution; busy: boolean; act: (fn: () =
       </section>
       <section className="carte">
         <h3 style={{ marginTop: 0 }}>Versions</h3>
-        <p className="aide">Une version fige les composants et leurs versions épinglées, avec les paramètres.</p>
-        <ul>{s.versions.map((v) => <li key={v.version}>Version {v.version} · {formatDate(v.created_at)} · {v.comment}</li>)}</ul>
-        <input value={comment} placeholder="Ce qui change" aria-label="Commentaire de version" onChange={(e) => setComment(e.target.value)} />
-        <div className="actions"><button className="btn secondaire" disabled={disabled || !comment.trim()} onClick={() => void act(() => api<Solution>(`/api/solutions/${s.id}/versions`, { body: { comment } }))}>Figer une version</button></div>
+        <p className="aide">Une version fige les composants, leurs versions épinglées et les paramètres. Elle naît de la mise en service, d'une évolution ou d'une montée de version.</p>
+        {s.versions.length ? <ul>{s.versions.map((v) => <li key={v.version}>Version {v.version} · {formatDate(v.created_at)} · {v.comment}</li>)}</ul> : <p className="aide">Aucune version : la solution n'a pas encore été mise en service.</p>}
       </section>
       {s.status !== 'dissolved' && (
         <section className="carte">

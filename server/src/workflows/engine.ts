@@ -114,7 +114,7 @@ export interface AgentDocumentRef {
 }
 
 export interface Host {
-  call(operation: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; retries?: number }): Promise<unknown>;
+  call(operation: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; retries?: number; saveTo?: { location: string; path: string | null } }): Promise<unknown>;
   /**
    * Demande unique à un agent du Studio (résultat structuré), avec les droits du propriétaire du workflow.
    * Absent : hôte sans Studio (l'étape échoue).
@@ -324,6 +324,8 @@ export async function execute(plan: Plan, opts: ExecuteOptions): Promise<RunResu
             output = await host.call(step.operation, values, {
               ...(step.timeout_s ? { timeoutMs: step.timeout_s * 1000 } : {}),
               ...(step.retries !== undefined ? { retries: step.retries } : {}),
+              // Fichier renvoyé (ADR-005) : déposé par le serveur dans l'emplacement, avec ses règles.
+              ...(step.save_to ? { saveTo: { location: step.save_to, path: step.save_path ? asText(resolveValue(step.save_path, scope)).trim() || null : null } } : {}),
             });
           } catch (e) {
             // Quota du jour épuisé : les appels suivants seraient tous refusés, l'exécution s'arrête.

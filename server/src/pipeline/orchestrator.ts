@@ -69,6 +69,7 @@ import { prepareFiles, profileOnly, type SharedFiles } from './sharing.ts';
 import { purgeToolStorage } from '../storage/stores.ts';
 import { workflowCard, workflowSkills } from '../workflows/assistant.ts';
 import { closeStep, estimate, openStep, plural, type ProgressStep, type StepOptions } from './progress.ts';
+import { assertNotSolutionOwned } from '../core/solutionGuard.ts';
 
 export class UserError extends Error {
   constructor(
@@ -455,6 +456,7 @@ export function createSession(args: {
     const tool = getTool(args.baseToolId);
     if (!tool || !canView(tool, args.user)) throw new UserError('Outil introuvable', 404);
     if (mode === 'version' && !canEdit(tool, args.user)) throw new UserError('Seul le propriétaire peut créer une nouvelle version.', 403);
+    if (mode === 'version') assertNotSolutionOwned('app', tool.id);
   }
 
   // Profilage local : seul envoi au modèle s'il ne sait pas lire de fichiers (voir sharing.ts).

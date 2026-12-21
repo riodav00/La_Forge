@@ -1,6 +1,7 @@
 # ADR-004 — Assistant de conception et solutions
 
-- **Statut** : accepté ; lots 1 à 6 développés (voir docs/SOLUTIONS.md, section « Limites connues »)
+- **Statut** : accepté ; lots 1 à 6 développés (voir docs/SOLUTIONS.md, section « Limites connues ») ; complément du
+  2026-12-21 (décisions 20 à 25) après le premier essai
 - **Date** : 2026-12-20
 - **Portée** : remplace « Aide-moi à choisir » par l'**assistant de conception**, et ajoute un objet, la **solution**,
   qui relie une application, un workflow et un agent IA quand le besoin l'exige vraiment. Les trois fabriques
@@ -52,6 +53,22 @@ vérifie et teste. La Forge contrôle ce qu'il produit, comme le reste.**
 | 17 | Une application lance un workflow et **suit son exécution** : suivi affiché par la Forge si elle est courte, notification et résultats dans un espace de la solution si elle dure. |
 | 18 | **Vie de la solution** : erreurs d'application, exécutions en échec, agent retiré au rejeu, nouvelle version d'un composant épinglé remontent à l'assistant, qui diagnostique sans IA d'abord et **notifie avec une proposition**. L'analyse par l'IA part au clic (coût sur le bouton) ; rien n'est modifié sans accord. |
 | 19 | Une solution réduite à un seul composant est **dissoute** sur proposition : le composant redevient un outil ordinaire. |
+
+## Complément du 2026-12-21 : retour du premier essai
+
+Le premier essai réel (factures PDF reçues par e-mail, tableau de bord des dépenses) a montré cinq manques : une
+solution partie en fabrication avec un cahier encore en « hypothèse » ; la conversation de conception perdue au bout de
+24 h, sans moyen de revenir au besoin ; des composants modifiables hors de la solution ; aucun schéma ; un onglet
+« Essais » qui ne fait que des contrôles et une « nouvelle version » manuelle sans objet.
+
+| # | Décision |
+|---|---|
+| 20 | **Besoin clair avant de fabriquer une solution.** Une solution ne se crée que si les 8 sections du cahier sont « claires ». Une hypothèse se lève par une réponse, ou par l'utilisateur qui la **confirme** d'un clic (« claire, confirmée par vous ») ; une section « à préciser » demande une réponse. Le cahier affiche « Reste à clarifier » et le scénario solution reste grisé tant que la liste n'est pas vide. Les outils simples (un seul composant) gardent la souplesse actuelle : hypothèses affichées, non bloquantes. |
+| 21 | **La conversation de conception appartient à la solution** : jamais purgée tant que la solution existe, rouverte depuis l'onglet Besoin (« Clarifier ou faire évoluer le besoin »). Rouverte, elle ne propose plus de scénarios : elle met le cahier à jour. |
+| 22 | **Évolution d'une solution.** Quand le cahier change, l'utilisateur demande « Faire évoluer la solution » : l'architecte (IA) dit quels composants **fabriqués par la solution** sont touchés et ce qui change pour chacun ; l'utilisateur valide ce plan ; les fabriques reprennent ces composants (nouvelle version), pilotées comme à la création ; contrôles puis recette ; la mise en service fige une **nouvelle version de la solution, créée automatiquement** avec la note de l'évolution. Un composant réemployé n'est jamais modifié par une évolution : l'architecte le signale. |
+| 23 | **Lien fort avec ce que la solution fabrique.** Un composant **créé** par la solution (ou copié du catalogue pour elle) lui appartient : il ne se modifie que depuis elle (sa page le dit et renvoie au dossier ; ses assistants refusent une modification directe). Il reste **réemployable** ailleurs tel quel, à sa version publiée, ou par copie. « **Détacher de la solution** » (concepteur) le rend indépendant : la solution le garde alors comme un composant réemployé (lien faible, épinglage et montée de version). Un composant **réemployé** garde le lien faible (décision 9). |
+| 24 | **Schéma de la solution dessiné par la Forge**, jamais par l'IA : l'IA décrit les échanges sous forme structurée (de qui, vers qui, quoi) ; la Forge dessine les cases (vous, chaque composant, les sources et dossiers) et les flèches. Mini-schéma sur chaque scénario solution, schéma complet dans l'onglet Architecture. |
+| 25 | **Contrôles, puis recette obligatoire.** L'onglet « Essais » devient « Contrôles » (cohérence sans IA, inchangés). S'y ajoute la **recette** : une liste de vérifications tirée du cahier (résultats attendus, règles, cas particuliers, accès), que l'utilisateur coche en utilisant la solution avec ses fichiers d'exemple. La mise en service exige des contrôles sans écart bloquant **et** une recette entièrement validée pour les versions épinglées en cours (un composant qui change l'invalide). Un point refusé ouvre une évolution, sa remarque en tête. Le bouton manuel « Publier une nouvelle version » disparaît : les versions naissent de la mise en service, d'une évolution ou d'une montée de version. |
 
 ## L'échelle de sobriété
 

@@ -142,6 +142,16 @@ export class MockProvider implements LlmProvider {
         case 'agent_design':
           return mockAgentDesign(req.system, req.messages[0].content);
         case 'architect':
+          if (req.system.includes('a fait évoluer le cahier')) {
+            // Évolution : l'application fabriquée par la solution change (sinon le premier composant fabriqué).
+            const owned = [...req.messages[0].content.matchAll(/^- \[(\d+)\] (\S+).*\(fabriqué par la solution\)/gm)].map(([, id, kind]) => ({ id, kind }));
+            const pick = owned.filter((c) => c.kind === 'application');
+            return JSON.stringify({
+              summary: 'Le tableau de bord ajoute la répartition par fournisseur (simulation).',
+              changes: (pick.length ? pick : owned.slice(0, 1)).map((c) => ({ id: c.id, change: 'Ajouter la répartition par fournisseur (simulation).' })),
+              blocked: [],
+            });
+          }
           if (req.system.includes('diagnostic'))
             return JSON.stringify({
               summary: 'Analyse simulée : des exécutions échouent faute de dossier relié.',
@@ -431,6 +441,17 @@ export class MockProvider implements LlmProvider {
       cas_particuliers: { state: 'a_preciser', text: '' },
       acces: { state: 'hypothese', text: 'Le demandeur seulement (simulation).' },
     };
+    // « [[mock:clair]] » : l'utilisateur a tout précisé, le cahier est entièrement clair.
+    if (/\[\[mock:clair\]\]/.test(said)) for (const v of Object.values(brief)) Object.assign(v, { state: 'clair', text: v.text || 'Précisé par l’utilisateur (simulation).' });
+    if (system.includes('## Solution existante'))
+      return JSON.stringify({
+        status: 'proposal',
+        brief: {
+          ...Object.fromEntries(Object.entries(brief).map(([k, v]) => [k, { state: 'clair', text: v.text || 'Précisé par l’utilisateur (simulation).' }])),
+          resultats: { state: 'clair', text: `Mis à jour : ${said.split('\n').at(-1)?.replace(/^Utilisateur : /, '') ?? ''}` },
+        },
+        scenarios: [],
+      });
     if (!batch && !screen && asked === 0 && !system.includes('réponds maintenant'))
       return JSON.stringify({
         status: 'questions',
@@ -466,6 +487,7 @@ export class MockProvider implements LlmProvider {
         summary: 'Un agent lit les documents variés (simulation).',
         components: [single, component('agent', 'create', 'Agent de lecture', 'Lit les documents aux mises en page différentes')],
         exchanges: 'L’agent rend des champs structurés au composant (simulation).',
+        flows: [{ from: 'user', to: 'c1', what: 'dépose les documents' }, { from: 'c1', to: 'c2', what: 'confie chaque document' }, { from: 'c2', to: 'c1', what: 'rend les champs lus' }],
         confidence: ai ? 86 : 70,
         covers: ['Le traitement décrit', 'Les documents variés'],
         not_covered: [],
@@ -478,6 +500,7 @@ export class MockProvider implements LlmProvider {
         summary: 'Une application pour saisir, un workflow pour traiter (simulation).',
         components: [component('app', 'create', 'Application de saisie', 'Saisie et consultation'), component('workflow', 'create', 'Traitement', 'Traitement automatique')],
         exchanges: 'L’application dépose les demandes dans un espace de la solution, le workflow les traite (simulation).',
+        flows: [{ from: 'user', to: 'c1', what: 'saisit les demandes' }, { from: 'c1', to: 'c2', what: 'lance le traitement' }, { from: 'c2', to: 'Dossier Résultats', what: 'dépose les résultats' }],
         confidence: 88,
         covers: ['La saisie', 'Le traitement automatique'],
         not_covered: [],

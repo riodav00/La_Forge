@@ -21,7 +21,8 @@ import { all, json, one, run, tx } from '../core/db.ts';
 import { canView, getTool, isUsable } from '../catalog/access.ts';
 import type { SampleFile } from '../modules/types.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
-import { acceptedFilesFor, launchComponent, registerSolutionFactory, type Brief, type ComponentKind, type Proposal, type Scenario, type ScenarioComponent } from '../pipeline/triage.ts';
+import { acceptedFilesFor, launchComponent, registerSolutionFactory, type Brief, type ComponentKind, type Flow, type Proposal, type Scenario, type ScenarioComponent } from '../pipeline/triage.ts';
+import { registerSolutionOwner } from '../core/solutionGuard.ts';
 import { getAgent } from '../studio/store.ts';
 import { assistantState } from '../workflows/assistant.ts';
 import { workflowPlan } from '../workflows/store.ts';
@@ -48,6 +49,10 @@ export interface SolutionRow {
   files: string | null;
   piloted: number;
   tests: string | null;
+  /** Évolution proposée ou en cours (décision 22). */
+  evolution: string | null;
+  /** Recette de l'utilisateur (décision 25). */
+  recette: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -67,6 +72,12 @@ export interface ComponentRow {
   status: ComponentStatus;
   note: string | null;
   escalation: string | null;
+  /** 1 : fabriqué par la solution (lien fort, décision 23) ; 0 : réemployé ou détaché (lien faible). */
+  owned: number;
+  /** Évolution en cours : version de départ (le composant est prêt quand une version plus récente existe). */
+  base_version: number | null;
+  /** Évolution en cours : ce qui change pour ce composant (demande transmise à sa fabrique). */
+  change: string | null;
 }
 
 export interface SolutionParam {
@@ -84,6 +95,8 @@ export interface Architecture {
   aiReason: string;
   aiNeed: { needed: boolean; reason: string };
   confidence: number;
+  /** Échanges pour le schéma (décision 24) : « user », « c1 »… (composants dans l'ordre de la solution) ou un libellé. */
+  flows?: Flow[];
 }
 
 const KIND_LABEL: Record<ComponentKind, string> = { app: "l'application", workflow: 'le workflow', agent: "l'agent IA" };
@@ -175,8 +188,20 @@ function buildOrder(list: ScenarioComponent[]): ScenarioComponent[] {
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
+/** Échanges du scénario renumérotés dans l'ordre de fabrication (« c1 » = premier composant de la solution). */
+function reorderFlows(flows: Flow[] | undefined, from: ScenarioComponent[], to: ScenarioComponent[]): Flow[] {
+  const map = (n: string) => {
+    const m = /^c(\d)$/.exec(n);
+    if (!m) return n;
+    const pos = to.indexOf(from[Number(m[1]) - 1]);
+    return pos < 0 ? n : `c${pos + 1}`;
+  };
+  return (flows ?? []).map((f) => ({ from: map(f.from), to: map(f.to), what: f.what }));
+}
+
 export function createSolution(triageId: string | null, user: User, scenario: Scenario, brief: Brief | null, files: SampleFile[], proposal: Pick<Proposal, 'aiNeed'> | null): string {
   const id = `s_${randomBytes(6).toString('hex')}`;
+  const ordered = buildOrder(scenario.components);
   const architecture: Architecture = {
     scenario: scenario.title,
     summary: scenario.summary,
@@ -186,6 +211,7 @@ export function createSolution(triageId: string | null, user: User, scenario: Sc
     aiReason: scenario.aiReason,
     aiNeed: { needed: proposal?.aiNeed.needed ?? false, reason: proposal?.aiNeed.reason ?? '' },
     confidence: scenario.confidence,
+    flows: reorderFlows(scenario.flows, scenario.components, ordered),
   };
   tx(() => {
     run('INSERT INTO solutions (id, owner_id, name, description, brief, architecture, triage_id, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
@@ -198,10 +224,10 @@ export function createSolution(triageId: string | null, user: User, scenario: Sc
       triageId,
       JSON.stringify(storeFiles(id, files)),
     ]);
-    buildOrder(scenario.components).forEach((c, i) => {
+    ordered.forEach((c, i) => {
       run(
-        `INSERT INTO solution_components (solution_id, position, kind, action, name, role, request, ref_id, status, pinned_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, i, c.kind, c.action, c.name, c.role, componentRequest(scenario, c), c.ref ?? null, c.action === 'reuse' ? 'ready' : 'planned', c.action === 'reuse' ? currentVersion(c.kind, c.ref!) : null],
+        `INSERT INTO solution_components (solution_id, position, kind, action, name, role, request, ref_id, status, pinned_version, owned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, i, c.kind, c.action, c.name, c.role, componentRequest(scenario, c), c.ref ?? null, c.action === 'reuse' ? 'ready' : 'planned', c.action === 'reuse' ? currentVersion(c.kind, c.ref!) : null, ownedBySolution(c, user) ? 1 : 0],
       );
     });
   });
@@ -223,6 +249,18 @@ function componentRequest(s: Scenario, c: ScenarioComponent): string {
     .filter((l, i, a) => l || a[i - 1])
     .join('\n')
     .trim();
+}
+
+/**
+ * Lien fort (décision 23) : ce que la solution fabrique lui appartient, une création ou la copie d'un composant qui
+ * n'est pas à l'auteur ; l'adaptation de son propre composant (nouvelle version) et le réemploi gardent le lien faible.
+ */
+function ownedBySolution(c: ScenarioComponent, user: User): boolean {
+  if (c.action === 'create') return true;
+  if (c.action === 'reuse' || !c.ref) return false;
+  if (c.kind === 'app') return getTool(c.ref)?.owner_id !== user.id;
+  if (c.kind === 'agent') return getAgent(c.ref)?.owner_id !== user.id;
+  return false;
 }
 
 function currentVersion(kind: ComponentKind, ref: string): number | null {
@@ -262,6 +300,14 @@ export function buildComponent(solutionId: string, componentId: number, user: Us
   const c = list.find((x) => x.id === componentId);
   if (!c) throw new UserError('Composant introuvable', 404);
   if (c.status === 'ready') throw new UserError('Ce composant est déjà prêt.', 409);
+  // Évolution (décision 22) : la fabrique reprend le composant existant, avec ce qui change.
+  if (c.change && c.ref_id) {
+    const created = launchComponent(user, { kind: c.kind, action: 'adapt', ref: c.ref_id, name: c.name, role: c.role }, evolutionRequest(s, c, list), (accepted) => solutionFiles(s, accepted));
+    if (created.kind === 'tool' || created.kind === 'workflow' || created.kind === 'agent') run("UPDATE solution_components SET draft_id = ?, status = 'building', note = NULL WHERE id = ?", [created.id, c.id]);
+    event(s.id, 'build', `Évolution lancée : ${KIND_LABEL[c.kind]} « ${c.name} ».`, { component: c.id, created });
+    audit(user.id, 'solution.evolve-component', 'solution', s.id, { component: c.id, kind: c.kind, created });
+    return one<ComponentRow>('SELECT * FROM solution_components WHERE id = ?', [c.id])!;
+  }
   if (c.draft_id && (c.status === 'building' || c.status === 'waiting')) throw new UserError('La fabrication de ce composant est déjà en cours.', 409);
   const waiting = blockedBy(list, c);
   if (waiting.length) throw new UserError(`Fabriquez d'abord ${waiting.map((x) => `${KIND_LABEL[x.kind]} « ${x.name} »`).join(', ')} : l'application les utilise.`, 409);
@@ -274,6 +320,18 @@ export function buildComponent(solutionId: string, componentId: number, user: Us
   event(s.id, 'build', `Fabrication lancée : ${KIND_LABEL[c.kind]} « ${c.name} ».`, { component: c.id, created });
   audit(user.id, 'solution.build', 'solution', s.id, { component: c.id, kind: c.kind, created });
   return one<ComponentRow>('SELECT * FROM solution_components WHERE id = ?', [c.id])!;
+}
+
+/** Demande d'évolution transmise à la fabrique d'un composant : ce qui change, dans le contexte de la solution. */
+function evolutionRequest(s: SolutionRow, c: ComponentRow, list: ComponentRow[]): string {
+  const a = json.parse<Architecture | null>(s.architecture, null);
+  return [
+    `Évolution de « ${c.name} » (${c.role}), qui fait partie de la solution « ${s.name} »${a?.summary ? ` : ${a.summary}` : ''}.`,
+    '',
+    `Ce qui change : ${c.change}`,
+    '',
+    'Garde tout le reste à l\'identique (mêmes entrées, mêmes résultats, mêmes échanges avec les autres composants), sauf si le changement l\'exige.',
+  ].join('\n') + dependencyNote(list, c);
 }
 
 const WAITING_SESSION = ['questions', 'plan', 'ready', 'nonconforming', 'doc_review', 'similar'];
@@ -300,18 +358,22 @@ export function syncComponents(solutionId: string): ComponentRow[] {
       const plan = w ? workflowPlan(c.draft_id, w.current_version) : null;
       const a = assistantState(c.draft_id);
       const ok = Boolean(plan && plan.steps.length && verifyPlan(plan).ok);
+      // Évolution : le workflow n'est prêt qu'avec une version plus récente que celle de départ.
+      const evolved = c.base_version === null || (w?.current_version ?? 0) > c.base_version;
       if (!w) next = { status: 'failed', note: 'Workflow supprimé' };
       else if (a.working) next = { status: 'building', note: null };
-      else if (ok) next = { status: 'ready', ref: c.draft_id, version: w.current_version };
+      else if (ok && evolved) next = { status: 'ready', ref: c.draft_id, version: w.current_version };
       else next = { status: 'waiting', note: 'Le workflow attend une réponse ou une validation' };
     } else {
       const d = one<{ agent_id: string | null; status: string }>('SELECT agent_id, status FROM agent_drafts WHERE id = ?', [c.draft_id]);
       const a = d?.agent_id ? getAgent(d.agent_id) : undefined;
       if (!d) next = { status: 'failed', note: 'Conception abandonnée' };
-      else if (a) next = { status: 'ready', ref: a.id, version: a.current_version };
+      else if (a && (c.base_version === null || a.current_version > c.base_version)) next = { status: 'ready', ref: a.id, version: a.current_version };
       else next = { status: d.status === 'idle' ? 'waiting' : 'building', note: d.status === 'idle' ? "La conception de l'agent attend une réponse" : null };
     }
     if (next.status === c.status && next.note === c.note && !next.ref) continue;
+    // Prêt : l'évolution de ce composant est terminée.
+    if (next.status === 'ready') run('UPDATE solution_components SET change = NULL, base_version = NULL WHERE id = ?', [c.id]);
     run('UPDATE solution_components SET status = ?, ref_id = COALESCE(?, ref_id), pinned_version = COALESCE(?, pinned_version), note = ? WHERE id = ?', [
       next.status,
       next.ref ?? null,
@@ -445,6 +507,29 @@ export function removeComponent(id: string, componentId: number, user: User): vo
   audit(user.id, 'solution.remove-component', 'solution', s.id, { component: c.id, kind: c.kind, ref: c.ref_id });
 }
 
+/** « Détacher de la solution » : le composant devient indépendant ; la solution le garde comme un composant réemployé. */
+export function detachComponent(id: string, componentId: number, user: User): void {
+  const s = ownSolution(id, user);
+  const c = components(s.id).find((x) => x.id === componentId);
+  if (!c) throw new UserError('Composant introuvable', 404);
+  if (!c.owned) throw new UserError("Ce composant n'appartient pas à la solution : il vit déjà seul.", 409);
+  if (c.status !== 'ready') throw new UserError('Attendez la fin de sa fabrication.', 409);
+  run('UPDATE solution_components SET owned = 0 WHERE id = ?', [c.id]);
+  event(s.id, 'detach', `« ${c.name} » est détaché de la solution : il se modifie seul ; la solution garde la version ${c.pinned_version} et proposera ses nouvelles versions après analyse d'impact.`, { component: c.id });
+  audit(user.id, 'solution.detach', 'solution', s.id, { component: c.id, kind: c.kind, ref: c.ref_id });
+}
+
+/** Solution qui possède ce composant prêt (lien fort) : pendant une fabrication ou une évolution, il reste modifiable. */
+function owningSolution(kind: ComponentKind, ref: string): { id: string; name: string } | null {
+  return (
+    one<{ id: string; name: string }>(
+      `SELECT s.id, s.name FROM solution_components c JOIN solutions s ON s.id = c.solution_id
+        WHERE c.kind = ? AND c.ref_id = ? AND c.owned = 1 AND c.status = 'ready' AND s.status <> 'dissolved' LIMIT 1`,
+      [kind, ref],
+    ) ?? null
+  );
+}
+
 // ------------------------------------------------------------------ Vue « Dossier »
 
 /** Coûts d'IA connus : fabrication (conversations des fabriques) et usage (agents sollicités par les exécutions). */
@@ -513,6 +598,10 @@ function componentView(c: ComponentRow, list: ComponentRow[], user: User) {
     blockedBy: blockedBy(list, c).map((x) => x.name),
     /** Ce que l'architecte remonte à l'utilisateur (pilotage) : le composant attend son arbitrage. */
     escalation: json.parse<{ items: { id: string; question: string; reason: string; why: string }[]; at: string } | null>(c.escalation, null),
+    /** Lien fort : le composant ne se modifie que depuis la solution (décision 23). */
+    owned: Boolean(c.owned),
+    /** Évolution en cours : ce qui change. */
+    change: c.change,
   };
 }
 
@@ -538,6 +627,10 @@ export function solutionView(id: string, user: User) {
     costs: mine ? costs(fresh, list) : null,
     results: recentResults(list, user),
     piloted: Boolean(fresh.piloted),
+    /** Conversation de conception, rouverte pour clarifier ou faire évoluer le besoin (décision 21). */
+    triageId: fresh.triage_id && one('SELECT 1 FROM triage_sessions WHERE id = ?', [fresh.triage_id]) ? fresh.triage_id : null,
+    evolution: json.parse<unknown>(fresh.evolution, null),
+    recette: recetteView(fresh, list),
     tests: json.parse<unknown>(fresh.tests, null),
     testsRunning: assemblyState(fresh.id),
     dissolvable: mine && fresh.status !== 'dissolved' && shouldDissolve(list),
@@ -557,6 +650,12 @@ export function renameSolution(id: string, user: User, name: string, description
 
 // ------------------------------------------------------------------ Branchements
 
+/** Branché par la recette (décision 25). */
+let recetteView: (s: SolutionRow, list: ComponentRow[]) => unknown = () => null;
+export function registerRecetteView(f: typeof recetteView) {
+  recetteView = f;
+}
+
 /** Branché par les essais d'assemblage (lot 5) : essais en cours. */
 let assemblyState: (id: string) => boolean = () => false;
 export function registerAssemblyState(f: typeof assemblyState) {
@@ -566,3 +665,4 @@ export function registerAssemblyState(f: typeof assemblyState) {
 registerSolutionFactory((triageId, user, scenario, brief, files, proposal) => createSolution(triageId, user, scenario, brief, files, proposal));
 registerSolutionSettings(settingsForTool);
 registerWorkflowPin(pinnedWorkflowFor);
+registerSolutionOwner(owningSolution);

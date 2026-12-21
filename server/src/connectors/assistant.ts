@@ -526,7 +526,12 @@ export function normalizeProposal(raw: unknown, source: Source, selected: Invent
     op.input = Object.fromEntries(
       Object.entries(pick(op.input, Object.keys((op.input as object) ?? {}))).map(([n, f]) => [n, pick(f, INPUT_KEYS)]),
     ) as ProposedOperation['input'];
-    op.output = pick(op.output, ['fields', 'pick']) as ProposedOperation['output'];
+    op.output = pick(op.output, ['fields', 'pick', 'file']) as ProposedOperation['output'];
+    // Fichier (ADR-005) : champs connus seulement ; une sortie « fichier » ne restreint pas la réponse.
+    if (op.output?.file) {
+      const f = pick(op.output.file, ['field', 'encoding', 'nameField', 'types', 'maxKb']);
+      op.output = { ...(op.output.fields ? { fields: op.output.fields } : {}), file: f as NonNullable<NonNullable<ProposedOperation['output']>['file']> };
+    }
     op.id = sel.existingId ?? sel.id;
     const spec = source.spec?.operations.find((s) => s.key === sel.key);
     if (spec) return alignWithSpec(op, spec);

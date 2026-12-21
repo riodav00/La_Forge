@@ -1390,3 +1390,31 @@ details.similaires .liste-similaires { margin-top: 10px; }
 .tableau-usages tr.groupe td { font-weight: 600; background: var(--fond); text-align: left; }
 .tableau-usages td.alerte { color: var(--rouge); }
 .tableau-usages td .badge { margin-left: 6px; }
+
+/* Complément ADR-004 : cahier à clarifier, schéma de la solution, recette, évolution */
+.reste-a-clarifier { margin-top: 12px; padding: 10px 12px; border-radius: var(--rayon-sm); background: var(--orange-fond); border: 1px solid var(--orange-bord); font-size: .86rem; }
+.reste-a-clarifier.ok { background: var(--vert-fond); border-color: var(--vert-bord); }
+.reste-a-clarifier ul { margin: 6px 0 0; padding-left: 18px; }
+.confirmer-section { margin-top: 4px; }
+.etat-cahier.confirme { background: var(--vert-fond); color: var(--vert); }
+.bandeau-conversation-solution { margin-bottom: 12px; }
+.schema-solution { margin: 8px 0 12px; overflow-x: auto; }
+.schema-solution svg { display: block; width: 100%; min-width: 520px; max-width: 980px; height: auto; }
+.schema-solution.compact svg { min-width: 420px; max-width: 640px; }
+.schema-solution .case rect { fill: var(--surface); stroke: var(--bord-fort); stroke-width: 1.2; }
+.schema-solution .case.user rect { fill: var(--accent-fond); stroke: var(--encre); }
+.schema-solution .case.agent rect { fill: var(--orange-fond); stroke: var(--orange-bord); }
+.schema-solution .case.workflow rect { fill: var(--vert-fond); stroke: var(--vert-bord); }
+.schema-solution .case.external rect { fill: none; stroke-dasharray: 5 4; }
+.schema-solution .case .titre { font-size: 12.5px; font-weight: 600; fill: var(--encre); }
+.schema-solution .case .sous { font-size: 10.5px; fill: var(--texte-doux); }
+.schema-solution .echange path { fill: none; stroke: var(--texte-doux); stroke-width: 1.4; }
+.schema-solution .echange text { font-size: 11px; fill: var(--texte); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.schema-solution .pointe { fill: var(--texte-doux); }
+.recette-solution { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.recette-solution li { border: 1px solid var(--bord); border-radius: var(--rayon-sm); padding: 10px 12px; }
+.recette-solution li.ok { border-left: 3px solid var(--vert-vif); }
+.recette-solution li.ko { border-left: 3px solid var(--rouge-vif); }
+.recette-solution .actions { margin-top: 6px; }
+.evolution-solution { border-left: 3px solid var(--orange-vif); }
+.evolution-solution ul { margin: 6px 0; }

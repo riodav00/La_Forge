@@ -118,6 +118,45 @@ Rien dans le code n'est propre à cette API : elle n'existe que dans le catalogu
 
 Sans assistant : **Créer sans assistant** ouvre le même formulaire, vide.
 
+## Opérations qui renvoient un fichier (ADR-005)
+
+Une lecture (`GET`) peut renvoyer un fichier : une pièce jointe de messagerie, un export, un document. Elle se déclare par
+`output.file`, dans le formulaire (« Renvoie un fichier ») ou par l'assistant, qui reconnaît une réponse binaire ou un champ
+`format: byte` dans une spécification OpenAPI.
+
+```json
+"output": { "file": { "field": "data", "encoding": "base64url", "nameField": "filename", "types": ["data", "office"], "maxKb": 10240 } }
+```
+
+| Clé | Rôle |
+| --- | --- |
+| `field` | Champ de la réponse JSON qui contient le fichier encodé. Absent : la réponse **est** le fichier (contenu brut). |
+| `encoding` | `base64` ou `base64url` (Gmail, Google) ; obligatoire avec `field`, interdit sans. |
+| `nameField` | Champ du nom du fichier, s'il existe. |
+| `types` | Familles acceptées : `data` (CSV, TSV, texte, JSON, XML), `office` (Word, Excel, PowerPoint, OpenDocument), `pdf`. Toutes par défaut. |
+| `maxKb` | Taille maximale, 10 240 Ko (10 Mo) au plus et par défaut. |
+
+`pick` est interdit avec `file`.
+
+**Contrôle par la Forge, quel que soit le type annoncé par le service.** Le type est reconnu d'après le contenu, et le nom
+reçoit toujours l'extension de ce type. Sont refusés :
+- les documents à macros (`vbaProject.bin`, types `macroEnabled`, `Basic/` ou `Scripts/` d'OpenDocument) ;
+- les objets OLE ou ActiveX incorporés ;
+- les anciens formats Office (`.doc`, `.xls`, `.ppt`) ;
+- les PDF actifs (`/JavaScript`, `/Launch`, fichiers joints, `/RichMedia`, y compris dans les flux compressés) ;
+- les images, archives, exécutables et tout autre type.
+
+Un refus est une erreur « réponse illisible » (« Fichier refusé par la Forge : … »), tracée avec le motif ; le type d'un
+fichier accepté est tracé (`connector_calls.file_type`).
+
+**Ce que reçoit chacun :**
+- **une application** : un objet `File` (`await forge.call(...)` → `r.name`, `r.type`, `r.size`, `await r.text()`…) ;
+- **un workflow** : le fichier est déposé dans un emplacement (`save_to`, chemin facultatif `save_path`), sans écraser ; voir docs/WORKFLOWS.md ;
+- **un agent IA** : la description du fichier et son texte extrait, jamais le fichier. Un classeur est rendu en CSV, feuille par feuille.
+
+Dans la console, **Tester l'appel** décrit le fichier reconnu (nom, type, taille), sans en montrer le contenu. Une
+opération qui devient (ou cesse d'être) une fonction « fichier » est un changement qui casse les outils existants.
+
 ## Quand l'API évolue
 
 Chaque version d'un connecteur garde la **version de l'API** qu'elle décrit.
@@ -310,3 +349,4 @@ quarantaine qu'au **rescan** (Règles de contrôle › Rescan), comme pour une b
   `oauth2-authorization-code` (adresses dérivées du tenant).
 - OAuth 2.0 : authentification du client par `private_key_jwt` ou mTLS ; flux « device code ».
 - **Traitement par lot.**
+- **Fichiers** (ADR-005) : images, archives et envoi de fichiers vers un service.

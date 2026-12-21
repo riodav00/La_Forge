@@ -8,15 +8,17 @@
  * 4. quotas par utilisateur (minute, jour) et débit maximal vers le fournisseur ;
  * 5. appel avec l'URL figée du catalogue, sans redirection, avec délai et taille de réponse bornés ; jeton OAuth 2.0
  *    obtenu par la Forge (connectors/oauth.ts), renouvelé une fois si l'API le refuse (401) ;
- * 6. réponse transmise en entier (lecture), sauf si le catalogue la restreint à certains champs (output.pick) ;
+ * 6. réponse transmise en entier (lecture), sauf si le catalogue la restreint à certains champs (output.pick) ; un
+ *    fichier (output.file, ADR-005) est décodé, reconnu d'après son contenu et refusé s'il n'est pas d'un type permis ;
  * 7. trace (connector_calls) : qui, quel outil, quelle opération, résultat, durée, volume — jamais le contenu.
  */
 import { all, one, run } from '../core/db.ts';
-import { connectorAvailability, connectorRecords, currentConnectors, findOperation, PATH_VARIABLE, type Connector, type InputField, type Operation } from '../core/connectors.ts';
+import { connectorAvailability, connectorRecords, currentConnectors, findOperation, MAX_FILE_KB, PATH_VARIABLE, type Connector, type InputField, type Operation } from '../core/connectors.ts';
 import { readSecret } from '../core/secrets.ts';
 import { applicationToken, consentMessage, rejectUserAuthorization, userToken } from './oauth.ts';
 
 import { ConnectorError } from './errors.ts';
+import { decodeFileField, fieldAt, inspectFile, withoutField, type ConnectorFile } from './files.ts';
 
 export { ConnectorError };
 
@@ -42,6 +44,8 @@ export interface CallContext {
    * soit le chemin (application, simulation, essai d'un agent sans confirmation).
    */
   write?: 'confirmed' | 'workflow' | 'test';
+  /** Nom proposé par l'appelant pour un fichier renvoyé (ADR-005) ; l'extension est toujours celle du type reconnu. */
+  fileName?: string | null;
 }
 
 /** Bornes des réglages par appel (carte de workflow). */
@@ -63,7 +67,7 @@ export function errorKind(e: unknown): string {
   if (e.code === 'quota_day') return 'daily_quota';
   if (e.code === 'quota' || e.code === 'throttle' || http === 429) return 'quota';
   if (e.code === 'upstream') return http === 404 ? 'not_found' : http >= 500 ? 'unavailable' : 'refused';
-  if (e.code === 'size' || e.code === 'format') return 'invalid_response';
+  if (e.code === 'size' || e.code === 'format' || e.code === 'file') return 'invalid_response';
   if (e.code === 'input') return 'invalid_input';
   return 'error';
 }
@@ -75,6 +79,8 @@ export interface CallResult {
   bytes: number;
   /** Essais faits (plus de 1 : le service a été réessayé). */
   attempts?: number;
+  /** Fichier renvoyé, contrôlé (opération « fichier », ADR-005). value : le reste de la réponse (métadonnées), ou null. */
+  file?: ConnectorFile;
 }
 
 // ------------------------------------------------------------------ Entrées
@@ -270,11 +276,11 @@ export function connectorQuota(c: Connector, userId: number): ConnectorQuota {
   };
 }
 
-function trace(ctx: CallContext, c: string, op: string, r: { ok: boolean; status?: number; ms?: number; bytes?: number; error?: string }) {
+function trace(ctx: CallContext, c: string, op: string, r: { ok: boolean; status?: number; ms?: number; bytes?: number; error?: string; fileType?: string }) {
   run(
-    `INSERT INTO connector_calls (user_id, tool_id, session_id, workflow_run_id, connector, operation, ok, http_status, duration_ms, bytes, error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [ctx.userId, ctx.toolId ?? null, ctx.sessionId ?? null, ctx.workflowRunId ?? null, c, op, r.ok ? 1 : 0, r.status ?? null, r.ms ?? null, r.bytes ?? null, r.error?.slice(0, 200) ?? null],
+    `INSERT INTO connector_calls (user_id, tool_id, session_id, workflow_run_id, connector, operation, ok, http_status, duration_ms, bytes, error, file_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [ctx.userId, ctx.toolId ?? null, ctx.sessionId ?? null, ctx.workflowRunId ?? null, c, op, r.ok ? 1 : 0, r.status ?? null, r.ms ?? null, r.bytes ?? null, r.error?.slice(0, 200) ?? null, r.fileType ?? null],
   );
 }
 
@@ -359,7 +365,13 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
   try {
     const values = validateInput(op, rawInput);
     const url = buildUrl(c, op, values);
-    const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'La-Forge/1.0' };
+    const fileOut = op.output.file;
+    // Fichier brut : la réponse est le fichier, quel que soit son type annoncé (contrôlé d'après son contenu).
+    const rawFile = Boolean(fileOut && !fileOut.field);
+    const fileMaxKb = fileOut?.maxKb ?? MAX_FILE_KB;
+    // Taille lue : celle du fichier (brut), ou du fichier encodé en base 64 (un tiers de plus) et de ses métadonnées.
+    const maxBytes = fileOut ? (rawFile ? fileMaxKb * 1024 : Math.max(c.maxResponseKb * 1024, Math.ceil((fileMaxKb * 1024 * 4) / 3) + 256 * 1024)) : c.maxResponseKb * 1024;
+    const headers: Record<string, string> = { Accept: rawFile ? '*/*' : 'application/json', 'User-Agent': 'La-Forge/1.0' };
     const payload = buildBody(op, values);
     if (payload) headers['Content-Type'] = 'application/json';
     if (c.auth.type === 'api-key') {
@@ -414,12 +426,14 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
           throw Object.assign(new ConnectorError(`Le service « ${c.name} » refuse le jeton de la Forge (erreur 401) : vérifiez le client et ses droits.`, 502, 'upstream'), { httpStatus: 401 });
         }
         retryAfterMs = retryAfter(res.headers.get('retry-after'));
-        const body = await readLimited(res, c.maxResponseKb * 1024);
+        const body = await readLimited(res, maxBytes);
         let data: unknown = null;
-        try {
-          data = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : null;
-        } catch {
-          if (res.ok) throw new ConnectorError(`Réponse illisible du service « ${c.name} ».`, 502, 'format');
+        if (!(rawFile && res.ok)) {
+          try {
+            data = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : null;
+          } catch {
+            if (res.ok) throw new ConnectorError(`Réponse illisible du service « ${c.name} ».`, 502, 'format');
+          }
         }
         if (!res.ok) {
           const detail = upstreamMessage(data);
@@ -432,6 +446,15 @@ export async function callOperation(ref: string, rawInput: unknown, ctx: CallCon
             ),
             { httpStatus: res.status },
           );
+        }
+        if (fileOut) {
+          // Fichier (ADR-005) : décodé, reconnu d'après son contenu, refusé s'il n'est pas d'un type permis.
+          const bytes = rawFile ? Buffer.from(body) : decodeFileField(fieldAt(data, fileOut.field!), fileOut.encoding!);
+          const named = fileOut.nameField ? fieldAt(data, fileOut.nameField) : undefined;
+          const file = inspectFile(bytes, { name: typeof named === 'string' && named.trim() ? named : ctx.fileName, families: fileOut.types, maxKb: fileMaxKb });
+          const result = { value: rawFile ? null : withoutField(data, fileOut.field!), status: res.status, durationMs: Date.now() - started, bytes: body.byteLength, attempts: attempt, file };
+          trace(ctx, c.id, op.id, { ok: true, status: res.status, ms: Date.now() - t0, bytes: result.bytes, fileType: file.ext });
+          return result;
         }
         const value = op.output.pick ? pickFields(data, op.output.pick) : data;
         const result = { value, status: res.status, durationMs: Date.now() - started, bytes: body.byteLength, attempts: attempt };

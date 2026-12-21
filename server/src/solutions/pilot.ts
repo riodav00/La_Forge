@@ -150,7 +150,7 @@ async function loop(id: string): Promise<void> {
     const list = syncComponents(s.id);
     if (list.every((c) => c.status === 'ready')) {
       run("UPDATE solutions SET piloted = 0, status = CASE WHEN status = 'building' THEN 'testing' ELSE status END WHERE id = ?", [s.id]);
-      event(s.id, 'pilot', 'Tous les composants sont prêts : place aux essais d’assemblage.');
+      event(s.id, 'pilot', 'Tous les composants sont prêts : place aux contrôles, puis à la recette.');
       afterBuild(s.id, user);
       return;
     }

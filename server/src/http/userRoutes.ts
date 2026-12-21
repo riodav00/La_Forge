@@ -1,4 +1,4 @@
-import { createFromTriage, createTriage, creationCards, sendTriageMessage, sessionToWorkflow, triageState } from '../pipeline/triage.ts';
+import { confirmBriefSection, createFromTriage, createTriage, creationCards, sendTriageMessage, sessionToWorkflow, triageState } from '../pipeline/triage.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
@@ -203,6 +203,12 @@ export function userRoutes(app: FastifyInstance) {
     // scenario : justification du choix d'un scénario plus lourd que ceux qui se choisissent directement.
     const { message, scenario } = z.object({ message: z.string().max(4000), scenario: z.string().max(10).optional() }).parse(req.body);
     return sendTriageMessage((req.params as { id: string }).id, user, message, { scenario });
+  });
+
+  /** L'utilisateur confirme une hypothèse du cahier : la section devient claire (décision 20). */
+  app.post('/api/triage/:id/brief/:key/confirm', async (req) => {
+    const { id, key } = req.params as { id: string; key: string };
+    return confirmBriefSection(id, requireUser(req), key);
   });
 
   /** Lancement du scénario choisi (création d'un composant, ouverture d'un outil existant ou solution). */

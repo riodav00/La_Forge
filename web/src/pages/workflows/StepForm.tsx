@@ -468,14 +468,23 @@ function IfExistsField({ value, onChange }: { value: 'fail' | 'rename'; onChange
   );
 }
 
-function ConnectorForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'connector'>>) {
+function ConnectorForm({ step, plan, catalog, ctx, onChange }: FormProps<StepOf<'connector'>>) {
   const op = catalog.operations.find((o) => o.ref === step.operation);
   // Un groupe par connecteur, titré « Fournisseur · Nom » comme dans la palette.
   const connectors = [...new Set(catalog.operations.map((o) => o.connectorId))];
   return (
     <>
       <Field label="Opération">
-        <select value={step.operation} onChange={(e) => onChange({ ...step, operation: e.target.value, input: {} })}>
+        <select
+          value={step.operation}
+          onChange={(e) => {
+            const next = catalog.operations.find((o) => o.ref === e.target.value);
+            const { save_to: _s, save_path: _p, ...rest } = step;
+            // Opération qui renvoie un fichier : un emplacement où le déposer est proposé d'emblée.
+            const writable = plan.locations.find((l) => l.access !== 'read');
+            onChange({ ...rest, operation: e.target.value, input: {}, ...(next?.file ? { save_to: step.save_to ?? writable?.id } : {}) });
+          }}
+        >
           {!op && <option value={step.operation}>{step.operation} (absente du catalogue)</option>}
           {connectors.map((c) => (
             <optgroup key={c} label={connectorTitle(catalog.operations.find((o) => o.connectorId === c)!)}>
@@ -505,7 +514,29 @@ function ConnectorForm({ step, catalog, ctx, onChange }: FormProps<StepOf<'conne
             />
           </Field>
         ))}
-      {op && op.fields.length > 0 && <p className="aide">Champs du résultat : {op.fields.map((f) => `steps.${step.id}.${f}`).join(', ')}</p>}
+      {op?.file && (
+        <>
+          <Field
+            label="Déposer le fichier dans *"
+            hint={`Cette opération renvoie un fichier (${op.file}). La Forge le contrôle (type reconnu d’après son contenu, macros refusées) et le dépose sans jamais écraser. Il est décrit ensuite dans steps.${step.id}.fichier (nom, chemin, type, taille).`}
+          >
+            <select value={step.save_to ?? ''} onChange={(e) => onChange({ ...step, save_to: e.target.value || undefined })}>
+              {!step.save_to && <option value="">Choisissez un emplacement</option>}
+              {plan.locations
+                .filter((l) => l.access !== 'read')
+                .map((l) => (
+                  <option key={l.id} value={l.id}>
+                    Déposer dans « {l.label} »
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label="Nom ou chemin du fichier (facultatif)" hint="Dans l’emplacement, par exemple pieces/{{vars.nom}}. Vide : le nom donné par le service. L’extension est toujours celle du type reconnu.">
+            <ValueInput value={step.save_path} onChange={(save_path) => onChange({ ...step, save_path })} ctx={ctx} />
+          </Field>
+        </>
+      )}
+      {op && !op.file && op.fields.length > 0 && <p className="aide">Champs du résultat : {op.fields.map((f) => `steps.${step.id}.${f}`).join(', ')}</p>}
     </>
   );
 }

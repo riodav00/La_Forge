@@ -17,7 +17,7 @@ import { audit } from '../core/audit.ts';
 import { getAppConfig } from '../core/config.ts';
 import { currentSkill, listSkillIds, skillAtVersion, type Skill } from '../core/skills.ts';
 import { connectorQuota } from '../connectors/gateway.ts';
-import { connectorAvailability, currentConnectors, connectorUsableBy } from '../core/connectors.ts';
+import { connectorAvailability, currentConnectors, connectorUsableBy, fileTypesText } from '../core/connectors.ts';
 import { all, json, one, run } from '../core/db.ts';
 import type { User } from '../core/auth.ts';
 import { callLlm, providerForUser } from '../llm/gateway.ts';
@@ -39,6 +39,7 @@ import { toolStoresFor } from './toolStores.ts';
 import { workflowAgents } from './agentStep.ts';
 import { platformCapabilities } from '../core/capabilities.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
+import { assertNotSolutionOwned } from '../core/solutionGuard.ts';
 
 // ------------------------------------------------------------------ Fil de conversation
 
@@ -207,6 +208,7 @@ const MAX_MESSAGE = 4000;
 
 function editable(workflowId: string, user: User) {
   const w = ownWorkflow(workflowId, user);
+  assertNotSolutionOwned('workflow', workflowId);
   if (w.archived_at) throw new UserError('Ce workflow est archivé : désarchivez-le pour le modifier.');
   if (jobs.has(workflowId)) throw new UserError("Patientez : l'assistant travaille déjà sur ce workflow.", 409);
   return w;
@@ -1001,6 +1003,7 @@ function connectorCatalog(): string {
           description: o.description ?? '',
           entrees: inputs.join(' ; '),
           champs: fields.slice(0, 40).join(' ; '),
+          fichier: fileTypesText(o),
         }),
       );
     }

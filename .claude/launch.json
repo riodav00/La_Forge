@@ -4,14 +4,29 @@
     {
       "name": "forge-dev",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 5173
     },
     {
       "name": "forge-mock",
       "runtimeExecutable": "cmd",
-      "runtimeArgs": ["/c", "set FORGE_DATA_DIR=data-mock&& set FORGE_LLM_PROVIDER=mock&& npm run dev"],
+      "runtimeArgs": [
+        "/c",
+        "set FORGE_DATA_DIR=data-mock&& set FORGE_LLM_PROVIDER=mock&& npm run dev"
+      ],
       "port": 5173
+    },
+    {
+      "name": "forge-mock-alt",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": [
+        "/c",
+        "set FORGE_DATA_DIR=data-mock&& set FORGE_LLM_PROVIDER=mock&& set FORGE_PORT=3100&& set FORGE_TOOLS_PORT=3101&& npm run dev --workspace server"
+      ],
+      "port": 3100
     }
   ]
 }

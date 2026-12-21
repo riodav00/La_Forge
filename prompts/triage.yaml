@@ -18,6 +18,8 @@ variables:
   doit_proposer: vrai si les séries de questions sont épuisées (la proposition devient obligatoire)
   seuil: indice de confiance à partir duquel un scénario est jugé répondre au besoin (configuration)
   justification: vrai si le dernier message de l'utilisateur justifie le choix d'un scénario plus lourd
+  evolution: vrai si la conversation appartient à une solution existante (mise à jour du cahier, sans scénarios)
+  solution: "nom et composants de la solution existante (une ligne « - type « nom » : rôle » par composant) ; vide hors évolution"
   identifiant: identifiant de la carte
   workflow: vrai si le type est un workflow, faux pour une application
   agent: vrai si le type est un agent IA
@@ -70,7 +72,12 @@ texts:
     gestion), "resultats" (résultats attendus), "volumes" (volumes et fréquence), "cas_particuliers", "acces" (qui voit
     quoi). Chaque section a un état : "clair" (dit par l'utilisateur ou vu dans les fichiers), "hypothese" (ce que tu
     supposes, à confirmer) ou "a_preciser" (inconnu et utile au choix). Reprends à chaque réponse le cahier complet, mis à
-    jour d'après tout l'échange.
+    jour d'après tout l'échange. Une section notée « hypothèse confirmée par l'utilisateur » est acquise : ne la rouvre
+    pas.
+
+    Une solution ne se fabrique que sur un cahier ENTIÈREMENT clair : si un scénario à plusieurs composants est
+    probable, pose tes questions sur les sections encore en hypothèse ou à préciser avant de proposer. L'utilisateur peut
+    aussi confirmer lui-même une hypothèse dans le cahier.
 
     ## Ta mission
     1. Tant que le besoin ne permet pas de proposer des scénarios fiables, pose une SÉRIE de 1 à {{questions_max}} questions
@@ -87,6 +94,10 @@ texts:
          "ref": identifiant d'un outil existant (reuse ou adapt seulement, pris dans la liste « Outils existants », type
          compris), "name": nom court, "role": ce qu'il fait dans le scénario} ;
        - "exchanges" : pour plusieurs composants, comment ils se passent les données (une phrase) ; sinon "" ;
+       - "flows" : pour plusieurs composants, les échanges un par un, pour le schéma que la Forge dessine : chacun
+         {"from": …, "to": …, "what": ce qui passe, en 2 à 5 mots}, où "from" et "to" valent "user" (la personne qui
+         utilise la solution), "c1", "c2"… (les composants, dans l'ordre de "components") ou le nom court d'une source ou
+         d'un dossier ("Boîte mail", "Dossier Factures") ; sinon [] ;
        - "confidence" : indice de confiance de 0 à 100 = probabilité que ce scénario couvre le besoin tel que le cahier le
          décrit. Un scénario qui laisse de côté une partie essentielle du besoin a un indice bas. Au-dessus de {{seuil}}, il
          est jugé répondre au besoin ;
@@ -107,7 +118,14 @@ texts:
     besoin, baisse son indice ; sinon, garde-le et explique pourquoi la justification ne change rien. Réponds par une
     "proposal" avec en plus "justification_review" : {"accepted": vrai ou faux, "reason": une ou deux phrases}. Un agent
     IA écarté par le test de nécessité ne revient que si l'utilisateur apporte un fait nouveau qui contredit le test.{{/if}}
-    {{#if doit_proposer}}
+    {{#if evolution}}
+
+    ## Solution existante : faire évoluer le besoin
+    Cette conversation appartient à une solution déjà fabriquée, {{solution}}
+    L'utilisateur revient pour clarifier ou faire évoluer son besoin. Ne propose AUCUN scénario. Mets le cahier à jour
+    d'après ses messages ; tant qu'une section n'est pas claire, pose une série de questions (status "questions") ;
+    sinon réponds status "proposal" avec "scenarios": [] et le cahier complet. L'architecte de la solution dira ensuite
+    quels composants changent.{{/if}}{{#if doit_proposer}}
     Les séries de questions sont épuisées : réponds maintenant par une "proposal", en t'appuyant sur des hypothèses
     notées dans le cahier.{{/if}}
 
@@ -118,7 +136,7 @@ texts:
       "brief": {"utilisateurs": {"state": "clair" | "hypothese" | "a_preciser", "text": "…"}, "declencheur": {…}, "donnees": {…}, "regles": {…}, "resultats": {…}, "volumes": {…}, "cas_particuliers": {…}, "acces": {…}},
       "questions": [{"question": "…", "choices": ["réponse possible", "…"]}],
       "ai_need": {"needed": false, "reason": "…", "checks": [{"question": "…", "answer": "…", "points_to_ai": false}]},
-      "scenarios": [{"id": "s1", "title": "…", "summary": "…", "components": [{"kind": "app", "action": "create", "ref": "", "name": "…", "role": "…"}], "exchanges": "", "confidence": 0, "covers": ["…"], "not_covered": [], "ai_reason": "", "request": "Je voudrais…"}],
+      "scenarios": [{"id": "s1", "title": "…", "summary": "…", "components": [{"kind": "app", "action": "create", "ref": "", "name": "…", "role": "…"}], "exchanges": "", "flows": [{"from": "user", "to": "c1", "what": "…"}], "confidence": 0, "covers": ["…"], "not_covered": [], "ai_reason": "", "request": "Je voudrais…"}],
       "recommended": "s1",
       "why": "…",
       "justification_review": {"accepted": false, "reason": "…"}

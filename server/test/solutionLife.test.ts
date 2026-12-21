@@ -41,7 +41,7 @@ beforeAll(async () => {
   await loadModules();
   migrateStudio();
   as = await session('alice');
-  let t = (await as('POST', '/api/triage', { message: 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les regroupe dans un fichier' })).json();
+  let t = (await as('POST', '/api/triage', { message: 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les regroupe dans un fichier [[mock:clair]]' })).json();
   await pendingTriage(t.id);
   t = (await as('GET', `/api/triage/${t.id}`)).json();
   const sc = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
@@ -60,7 +60,9 @@ beforeAll(async () => {
   run('UPDATE tool_versions SET content = ? WHERE tool_id = ?', [html, appRef]);
   await as('POST', `/api/solutions/${id}/tests`, {});
   await pendingAssembly(id);
-  expect((await as('POST', `/api/solutions/${id}/publish`, { comment: 'Mise en service' })).json().status).toBe('active');
+  // Recette (décision 25) : chaque point validé avant la mise en service.
+  for (const item of (await as('GET', `/api/solutions/${id}`)).json().recette.items) await as('PUT', `/api/solutions/${id}/recette/${item.id}`, { state: 'ok' });
+  expect((await as('POST', `/api/solutions/${id}/publish`, {})).json().status).toBe('active');
 });
 
 describe("Vie d'une solution", () => {
@@ -99,6 +101,8 @@ describe("Vie d'une solution", () => {
   });
 
   it("montée de version : impact sans IA, essais rejoués, ancienne version gardée en cas d'écart", async () => {
+    // Le workflow fabriqué par la solution est détaché pour évoluer seul (lien faible : montée de version).
+    await as('POST', `/api/solutions/${id}/components/${flow.id}/detach`, {});
     const cur = (await as('GET', `/api/workflows/${flow.ref}`)).json();
     // Nouvelle entrée obligatoire : l'application ne la donne pas → montée refusée par les essais.
     const breaking = { ...cur.plan, trigger: { type: 'manual', inputs: [...cur.plan.trigger.inputs, { name: 'service_cible', label: 'Service cible', required: true }] } };

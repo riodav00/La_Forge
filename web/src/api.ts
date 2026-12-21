@@ -127,6 +127,14 @@ export interface Plan {
 }
 
 export type BriefState = 'clair' | 'hypothese' | 'a_preciser';
+/** Section du cahier du besoin ; `confirmed` : hypothèse confirmée par l'utilisateur. */
+export type BriefSection = { state: BriefState; text: string; confirmed?: boolean };
+/** Échange pour le schéma d'une solution : « user », « c1 »… (composants dans l'ordre) ou un libellé. */
+export interface Flow {
+  from: string;
+  to: string;
+  what: string;
+}
 export type ComponentKind = 'app' | 'workflow' | 'agent';
 
 export interface TriageScenario {
@@ -135,6 +143,7 @@ export interface TriageScenario {
   summary: string;
   components: { kind: ComponentKind; action: 'reuse' | 'adapt' | 'create'; ref?: string; name: string; role: string }[];
   exchanges: string;
+  flows: Flow[];
   /** Indice de confiance (0 à 100) : probabilité que le scénario couvre le besoin. */
   confidence: number;
   covers: string[];
@@ -154,7 +163,7 @@ export interface Triage {
   id: string;
   messages: {
     role: 'user' | 'assistant';
-    kind?: 'questions' | 'proposal' | 'justification';
+    kind?: 'questions' | 'proposal' | 'justification' | 'brief';
     text: string;
     questions?: { question: string; choices: string[] }[];
     scenario?: string;
@@ -167,8 +176,12 @@ export interface Triage {
   log: ProgressStep[];
   /** Heure du serveur, pour caler les durées affichées. */
   now: number;
-  brief: Record<string, { state: BriefState; text: string }> | null;
+  brief: Record<string, BriefSection> | null;
   sections: { key: string; label: string }[];
+  /** Sections à clarifier avant de fabriquer (ou faire évoluer) une solution. */
+  unclear: { key: string; label: string; state: BriefState; text: string }[];
+  /** Conversation d'une solution : elle met le cahier à jour, sans scénarios. */
+  solution: { id: string; name: string; status: string; changed: boolean; evolutionPending: boolean } | null;
   levels: Record<number, string>;
   proposal: {
     scenarios: TriageScenario[];
@@ -421,6 +434,27 @@ export interface SolutionComponent {
   draftUrl: string | null;
   blockedBy: string[];
   escalation: { items: { id: string; question: string; reason: string; why: string }[]; at: string } | null;
+  /** Lien fort : le composant ne se modifie que depuis la solution. */
+  owned: boolean;
+  /** Évolution en cours : ce qui change. */
+  change: string | null;
+}
+
+export interface SolutionEvolution {
+  status: 'proposed' | 'running';
+  summary: string;
+  changes: { componentId: number; name: string; kind: ComponentKind; change: string }[];
+  blocked: { name: string; why: string }[];
+  at: string;
+  cost: number | null;
+}
+
+export interface RecetteItem {
+  id: string;
+  label: string;
+  detail: string;
+  state: 'todo' | 'ok' | 'ko';
+  remark: string;
 }
 
 export interface SolutionSummary {
@@ -440,7 +474,7 @@ export interface Solution {
   status: SolutionSummary['status'];
   mine: boolean;
   owner: string;
-  brief: Record<string, { state: BriefState; text: string }> | null;
+  brief: Record<string, BriefSection> | null;
   architecture: {
     scenario: string;
     summary: string;
@@ -450,6 +484,7 @@ export interface Solution {
     aiReason: string;
     aiNeed: { needed: boolean; reason: string };
     confidence: number;
+    flows?: Flow[];
   } | null;
   params: { name: string; label: string; value: string | number | boolean }[];
   components: SolutionComponent[];
@@ -462,6 +497,10 @@ export interface Solution {
   tests: { at: string; ok: boolean; checks: { label: string; status: 'ok' | 'warning' | 'error'; detail: string; component?: number }[] } | null;
   testsRunning: boolean;
   dissolvable: boolean;
+  /** Conversation de conception, rouverte pour clarifier ou faire évoluer le besoin. */
+  triageId: string | null;
+  evolution: SolutionEvolution | null;
+  recette: { items: RecetteItem[]; at: string | null; blocker: string | null; done: boolean };
   files: string[];
   createdAt: string;
   updatedAt: string;

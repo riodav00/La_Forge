@@ -103,7 +103,7 @@ Un essai qui échoue (réponse illisible ou **coupée** à la limite de longueur
 
 | Étape (`type`) | Rôle | Résultat (`steps.<id>`) |
 | --- | --- | --- |
-| `connector` | Appelle une opération du catalogue, par la passerelle | La réponse de l'API |
+| `connector` | Appelle une opération du catalogue, par la passerelle. Une opération qui renvoie un fichier (ADR-005) le dépose dans `save_to` (emplacement en écriture, obligatoire), au chemin `save_path` (facultatif, sinon le nom donné par le service), sans écraser ; rien n'est déposé en simulation | La réponse de l'API ; pour un fichier, `{ fichier: { nom, chemin, emplacement, type, taille, simule }, reponse }` |
 | `for_each` | Répète ses étapes pour chaque élément d'une liste (`as` nomme l'élément) ; avec `collect`, récupère une ligne par passage | `{ count }`, et `rows` avec `collect` |
 | `if` | Exécute `then` ou `else` selon une condition (`all` : toutes les règles, `any` : l'une d'elles) | `{ branch }` |
 | `set` | Retient des valeurs, lisibles ensuite par `vars.<nom>` | Les valeurs retenues |
@@ -400,6 +400,7 @@ liste des agents utilisables avec la forme de leur résultat.
   - le connecteur est ouvert aux workflows (`usableBy`, ou à défaut `skills`, doit contenir `workflows`) ;
   - une opération qui **modifie** le service (`effect: write`) est listée parmi les effets d'écriture (`operation:<ref>`) et dans le résumé (« Modifier dans … ») : elle n'est **pas faite en simulation** (résultat `{ simule: true }`), n'est faite qu'au lancement réel confirmé, et n'est jamais rejouée ;
   - les paramètres sont décrits au catalogue, les paramètres obligatoires sont renseignés, et chaque valeur fixe est conforme (type, motif, bornes) ;
+  - une opération qui renvoie un fichier a un emplacement de dépôt (`save_to`) en écriture ; `save_to` et `save_path` sont refusés sur une autre opération ;
 - **les calculs :** chacun est connu, avec le bon nombre de valeurs, sur 8 niveaux d'imbrication au plus ;
 - **les formats :** un fichier déposé sous un nom fixe a une extension conforme à son format, et un format qui lit un type précis (Excel, PDF) ne lit que lui. Une option sans effet pour le format choisi est signalée ;
 - **les traitements :** la ligne en cours n'est connue que dans les opérations ; un regroupement a des colonnes, et ses calculs ont la colonne qu'il leur faut ;

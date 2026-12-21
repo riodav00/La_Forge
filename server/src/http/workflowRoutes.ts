@@ -26,7 +26,7 @@ function runAiEquivalent(r: RunRow) {
 }
 import { z } from 'zod';
 import { audit } from '../core/audit.ts';
-import { connectorAvailability, connectorUsableBy, currentConnectors } from '../core/connectors.ts';
+import { connectorAvailability, connectorUsableBy, currentConnectors, fileTypesText } from '../core/connectors.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { CALC } from '../workflows/calc.ts';
 import { AGGREGATES, FILE_FORMATS, FORMAT_READ_EXTENSIONS, FORMAT_WRITE_EXTENSIONS, WRITE_EXTENSIONS } from '../workflows/plan.ts';
@@ -57,6 +57,7 @@ import { platformCapabilities } from '../core/capabilities.ts';
 import { assistantActivity, assistantState, confirmScenario, createFromDescription, noteRestore, resumeAssistant, sendAssistantMessage, stopAssistant } from '../workflows/assistant.ts';
 import { requireAdmin, requireUser } from './common.ts';
 import { bindLocation, deleteFileRoot, fileRoot, fileRoots, rootReachable, rootsFor, rootUsage, saveFileRoot, workflowBindings } from '../workflows/files.ts';
+import { assertNotSolutionOwned } from '../core/solutionGuard.ts';
 
 const SaveBody = z.object({
   plan: z.unknown(),
@@ -101,6 +102,7 @@ export function workflowRoutes(app: FastifyInstance) {
           effect: o.effect,
           input: o.input,
           fields: o.output.fields ?? o.output.pick ?? [],
+          file: o.output.file ? fileTypesText(o) : null,
           available: a.available,
           reason: a.reason,
           /** Réglages par défaut de l'appel (une carte peut les changer). */
@@ -212,6 +214,7 @@ export function workflowRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const id = (req.params as { id: string }).id;
     const body = SaveBody.extend({ baseVersion: z.number().int().positive() }).parse(req.body);
+    assertNotSolutionOwned('workflow', id);
     const { plan, verification } = parsePlan(body.plan);
     try {
       const r = saveWorkflow(id, plan, user, { baseVersion: body.baseVersion, comment: body.comment });
@@ -302,6 +305,7 @@ export function workflowRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const body = z.object({ version: z.number().int().positive() }).parse(req.body);
     const w = ownWorkflow(id, user);
+    assertNotSolutionOwned('workflow', id);
     const plan = workflowPlan(id, body.version);
     if (!plan) throw new UserError('Version introuvable.', 404);
     const r = saveWorkflow(id, plan, user, { baseVersion: w.current_version, comment: `Retour à la version ${body.version}`, source: 'restore' });

@@ -1006,7 +1006,16 @@ export class ForgeHost {
         : null;
     if (!url) throw new HostError('Service indisponible dans ce contexte.');
     try {
-      const r = await api<{ value: unknown }>(url, { body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) } });
+      const r = await api<{ value: unknown; file?: { name: string; type: string; size: number; data: string } }>(url, {
+        body: { operation, input: p.input ?? {}, ...(this.cfg.toolId ? { version: this.cfg.version } : {}) },
+      });
+      // Opération qui renvoie un fichier (ADR-005) : contrôlé par la Forge, remis à l'outil comme un fichier lu dans un dossier.
+      if (r.file) {
+        const bin = atob(r.file.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new File([bytes], r.file.name, { type: r.file.type });
+      }
       return r.value;
     } catch (e) {
       // Connexion au service absente ou expirée : la panneau « Accès et données » de l’outil propose « Se connecter ».

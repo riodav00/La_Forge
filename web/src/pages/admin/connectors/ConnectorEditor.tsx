@@ -5,7 +5,9 @@ import { ErrorMsg } from '../../../components.tsx';
 import { HostsInput } from '../McpTab.tsx';
 import {
   emptyOperation,
+  FILE_FAMILIES,
   type AuthDef,
+  type FileOutput,
   type ConnectorDef,
   type Impact,
   type InputDef,
@@ -575,11 +577,12 @@ function OperationEditor(props: { op: OperationDef; connector: ConnectorDef; val
             + Ajouter une entrée
           </button>
 
+          <FileOutputFields op={op} set={set} />
           <div className="deux-colonnes">
             <Field label="Champs utiles de la réponse" hint="un par ligne, avec leur signification ; documentation pour l’IA, ne filtre rien">
               <textarea style={{ minHeight: 120 }} value={(op.output.fields ?? []).join('\n')} onChange={(e) => set({ output: { ...op.output, fields: lines(e.target.value).length ? lines(e.target.value) : undefined } })} />
             </Field>
-            <Field label="Restreindre la réponse (facultatif)" hint="un chemin par ligne, ex. results[].siren ; vide = réponse complète">
+            <Field label="Restreindre la réponse (facultatif)" hint={op.output.file ? 'sans objet pour une fonction qui renvoie un fichier' : 'un chemin par ligne, ex. results[].siren ; vide = réponse complète'}>
               <textarea style={{ minHeight: 120 }} className="mono" value={(op.output.pick ?? []).join('\n')} onChange={(e) => set({ output: { ...op.output, pick: lines(e.target.value).length ? lines(e.target.value) : undefined } })} />
             </Field>
           </div>
@@ -749,10 +752,86 @@ export function TestPanel(props: {
       )}
       {result && (
         <>
-          <div className="message ok">
-            Réponse HTTP {result.status} en {result.durationMs} ms ({Math.round(result.bytes / 1024)} Ko reçus) ; voici exactement ce que l’outil reçoit :
+          {result.file ? (
+            <div className="message ok">
+              Réponse HTTP {result.status} en {result.durationMs} ms : fichier accepté par la Forge, « {result.file.name} » ({result.file.type}, {Math.max(1, Math.round(result.file.size / 1024))} Ko).
+              L’outil le reçoit comme un fichier{result.value !== null ? ', avec ces autres informations :' : '.'}
+            </div>
+          ) : (
+            <div className="message ok">
+              Réponse HTTP {result.status} en {result.durationMs} ms ({Math.round(result.bytes / 1024)} Ko reçus) ; voici exactement ce que l’outil reçoit :
+            </div>
+          )}
+          {(!result.file || result.value !== null) && <pre className="code" style={{ maxHeight: 320 }}>{JSON.stringify(result.value, null, 2)}</pre>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Fonction qui renvoie un fichier (ADR-005) : où le trouver dans la réponse, types acceptés, taille. */
+function FileOutputFields({ op, set }: { op: OperationDef; set: (patch: Partial<OperationDef>) => void }) {
+  const f = op.output.file;
+  const setFile = (file: FileOutput | undefined) => {
+    const { file: _old, pick: _pick, ...rest } = op.output;
+    set({ output: { ...rest, ...(file ? { file } : op.output.pick ? { pick: op.output.pick } : {}) } });
+  };
+  const types = f?.types ?? FILE_FAMILIES.map(([k]) => k);
+  return (
+    <div className="bloc-reglage">
+      <label className="case">
+        <input type="checkbox" checked={Boolean(f)} disabled={op.method !== 'GET'} onChange={(e) => setFile(e.target.checked ? { field: 'data', encoding: 'base64url' } : undefined)} />
+        Renvoie un fichier (pièce jointe, export, document) : la Forge le contrôle d’après son contenu — macros, PDF actifs et autres types refusés
+      </label>
+      {f && (
+        <>
+          <div className="deux-colonnes">
+            <Field label="Où est le fichier" hint="dans un champ de la réponse JSON, encodé ; ou la réponse elle-même (contenu brut)">
+              <select value={f.field !== undefined ? 'field' : 'raw'} onChange={(e) => setFile(e.target.value === 'raw' ? { types: f.types, maxKb: f.maxKb } : { ...f, field: 'data', encoding: 'base64url' })}>
+                <option value="field">Dans un champ de la réponse JSON</option>
+                <option value="raw">La réponse est le fichier</option>
+              </select>
+            </Field>
+            {f.field !== undefined && (
+              <Field label="Encodage">
+                <select value={f.encoding ?? 'base64url'} onChange={(e) => setFile({ ...f, encoding: e.target.value as FileOutput['encoding'] })}>
+                  <option value="base64url">base64url (Gmail, Google…)</option>
+                  <option value="base64">base64</option>
+                </select>
+              </Field>
+            )}
           </div>
-          <pre className="code" style={{ maxHeight: 320 }}>{JSON.stringify(result.value, null, 2)}</pre>
+          {f.field !== undefined && (
+            <div className="deux-colonnes">
+              <Field label="Champ du fichier" hint="chemin, ex. data ou contenu.fichier">
+                <input className="mono" value={f.field} onChange={(e) => setFile({ ...f, field: e.target.value.trim() })} />
+              </Field>
+              <Field label="Champ du nom (facultatif)" hint="sinon, le nom proposé par l’outil, ou « fichier »">
+                <input className="mono" value={f.nameField ?? ''} onChange={(e) => setFile({ ...f, nameField: e.target.value.trim() || undefined })} />
+              </Field>
+            </div>
+          )}
+          <Field label="Types acceptés">
+            <div>
+              {FILE_FAMILIES.map(([k, label]) => (
+                <label key={k} className="case">
+                  <input
+                    type="checkbox"
+                    checked={types.includes(k)}
+                    onChange={(e) => {
+                      const next = e.target.checked ? [...types, k] : types.filter((t) => t !== k);
+                      if (!next.length) return;
+                      setFile({ ...f, types: next.length === FILE_FAMILIES.length ? undefined : next });
+                    }}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </Field>
+          <Field label="Taille maximale du fichier (Ko)" hint="10 240 Ko (10 Mo) au plus et par défaut">
+            <input type="number" min={1} max={10240} value={f.maxKb ?? ''} placeholder="10240" onChange={(e) => setFile({ ...f, maxKb: e.target.value ? Math.min(10240, Math.max(1, Math.round(Number(e.target.value)))) : undefined })} />
+          </Field>
         </>
       )}
     </div>

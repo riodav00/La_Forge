@@ -166,9 +166,45 @@ describe('contrôle caps.declared', () => {
     expect(v1).not.toBe(current);
     expect(acceptedWatchVersion(sha256(v1))).toBe(1);
     expect(caps(await check(plain.replace(current, () => v1))).verdict).toBe('pass');
+    const v2 = readFileSync(resolve(ROOT, 'server', 'src', 'sdk', 'forge-watch-2.js'), 'utf8').replace(/\r\n?/g, '\n');
+    expect(acceptedWatchVersion(sha256(v2))).toBe(2);
     const tampered = plain.replace('var MAX = 20;', 'var MAX = 20; window.y = 1;');
     expect(caps(await check(tampered)).findings.map((f) => f.message).join(' | ')).toMatch(/Surveillance des erreurs de la Forge modifiée/);
   });
+
+  it("formulaires : le bac à sable bloque l'envoi avant « submit », la surveillance le rejoue (bouton, Entrée, requestSubmit)", async () => {
+    const tool = pack(
+      doc(`document.body.innerHTML = '<form id="a"><input id="q" required><button id="go">Rechercher</button><button type="button" id="other">Autre</button></form>'
+        + '<form id="b"><input id="seul"></form>';
+      window.seen = [];
+      for (const id of ['a', 'b']) document.getElementById(id).addEventListener('submit', (e) => { e.preventDefault(); window.seen.push(id + ':' + (e.submitter ? e.submitter.id : '-')); });`),
+    );
+    const parent = `<!doctype html><html><body><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe></body></html>`;
+    const channel = getAppConfig().browser.channel;
+    const browser = await chromium.launch({ channel: channel === 'chromium' ? undefined : channel, headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.route('http://localhost:39998/**', (r) => r.fulfill({ contentType: 'text/html', body: parent }));
+      await page.goto('http://localhost:39998/');
+      await page.evaluate(async (html) => {
+        const f = document.getElementById('f') as HTMLIFrameElement;
+        f.srcdoc = html;
+        await new Promise((r) => f.addEventListener('load', r, { once: true }));
+      }, tool);
+      const frame = page.frames()[1];
+      await frame.click('#go'); // champ obligatoire vide : la validation arrête l'envoi
+      await frame.click('#other'); // bouton ordinaire : pas d'envoi
+      await frame.fill('#q', 'factures');
+      await frame.click('#go');
+      await frame.press('#q', 'Enter');
+      await frame.press('#seul', 'Enter');
+      await frame.evaluate(`document.getElementById('b').requestSubmit()`);
+      await frame.waitForTimeout(100);
+      expect(await frame.evaluate('window.seen')).toEqual(['a:go', 'a:go', 'b:-', 'b:-']);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 
   it('appel au SDK sans capacité déclarée : refusé ; un objet « forge » propre à l\'outil reste permis', async () => {
     expect(caps(await check(pack(doc(`forge.files('entree');`)))).verdict).toBe('fail');

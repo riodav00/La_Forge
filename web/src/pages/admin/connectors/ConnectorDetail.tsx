@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../../api.ts';
 import { ErrorMsg, formatDate, Spinner } from '../../../components.tsx';
 import { ConnectorEditor, ImpactView, TestPanel } from './ConnectorEditor.tsx';
-import { AUTH_LABEL, SOURCE_LABEL, type ConnectorDef, type Impact } from './types.ts';
+import { AUTH_LABEL, FILE_FAMILIES, SOURCE_LABEL, type ConnectorDef, type Impact } from './types.ts';
 import { AuthChain } from './AuthChain.tsx';
 import { AUTH_CHANGED, notifyAuthChanged } from '../../../connections.ts';
 
@@ -220,7 +220,14 @@ export function ConnectorDetail() {
                   {Object.entries(o.input).map(([n, f]) => `${n}${f.required ? '*' : ''} (${f.type}) ${f.label}`).join(' ; ') || 'aucune'}
                 </p>
                 <p className="aide">
-                  Réponse transmise : {o.output.pick ? <>restreinte à <span className="mono">{o.output.pick.join(', ')}</span></> : 'complète'}
+                  Réponse transmise :{' '}
+                  {o.output.file ? (
+                    <>un fichier, contrôlé par la Forge ({(o.output.file.types ?? FILE_FAMILIES.map(([k]) => k)).map((k) => FILE_FAMILIES.find(([f]) => f === k)![1].replace(/ \(.*\)$/, '').toLowerCase()).join(', ')})</>
+                  ) : o.output.pick ? (
+                    <>restreinte à <span className="mono">{o.output.pick.join(', ')}</span></>
+                  ) : (
+                    'complète'
+                  )}
                   {o.output.fields?.length ? <> · champs décrits pour l’IA : {o.output.fields.length}</> : null}
                 </p>
                 {u && u.tools.length > 0 && (

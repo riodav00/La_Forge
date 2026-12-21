@@ -6,6 +6,7 @@
 import type { User } from '../core/auth.ts';
 import { describeOperation, findOperation, type InputField } from '../core/connectors.ts';
 import { callOperation, ConnectorError } from '../connectors/gateway.ts';
+import { FILE_TYPES, fileText } from '../connectors/files.ts';
 import { canView, isUsable } from '../catalog/access.ts';
 import { getRecord, listRecords, listFiles, putRecord, readFile, removeRecord, storeAccess, StoreError, writeFile } from '../storage/stores.ts';
 import { extractText, kindOf } from '../pipeline/documents.ts';
@@ -85,7 +86,17 @@ function connectorFunction(t: Extract<AgentTool, { kind: 'connector' }>): ForgeF
       summary: (args) => `${op.label} sur « ${c.name} »${info?.userAuthorization ? ' avec votre compte' : ' avec le compte de la Forge'} : ${JSON.stringify(args).slice(0, 300)}`,
       // La passerelle relit le catalogue, valide les entrées, applique quotas et droits ; la déclaration est l'outil de la fiche.
       // Une modification d'un service externe part seulement après la confirmation de l'utilisateur (relue par la passerelle).
-      execute: async (args, ctx) => (await callOperation(t.operation, args, { userId: ctx.user.id, declared: [t.operation], ...(write && ctx.confirmed ? { write: 'confirmed' as const } : {}) })).value,
+      execute: async (args, ctx) => {
+        const r = await callOperation(t.operation, args, { userId: ctx.user.id, declared: [t.operation], ...(write && ctx.confirmed ? { write: 'confirmed' as const } : {}) });
+        if (!r.file) return r.value;
+        // Fichier (ADR-005) : l'agent reçoit sa description et son texte extrait par la Forge, jamais le fichier lui-même.
+        const { text, truncated } = fileText(r.file, MAX_RESULT_CHARS - 2000);
+        return {
+          fichier: { nom: r.file.name, type: FILE_TYPES[r.file.ext].label, taille_octets: r.file.size },
+          ...(text === null ? { texte: null, note: 'Texte non extractible par la Forge (PDF scanné ou document sans texte).' } : { texte: text, ...(truncated ? { note: 'Texte tronqué : fichier trop long.' } : {}) }),
+          ...(r.value && typeof r.value === 'object' && Object.keys(r.value).length ? { autres_informations: r.value } : {}),
+        };
+      },
       /** Toujours confirmée, même si la fiche ne demande pas de confirmer les écritures dans les espaces. */
       alwaysConfirm: write,
     },

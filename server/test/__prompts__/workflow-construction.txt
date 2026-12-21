@@ -47,6 +47,7 @@ Calculs permis : add (Additionner ; nombre, nombre…) · subtract (Soustraire ;
 ## Étapes ("type") et leur résultat steps.<id>
 - connector : { "operation": "connecteur.operation", "input": { "<entrée>": <valeur> }, "timeout_s": 20, "retries": 2 } → la réponse de l'API
   "timeout_s" (1 à 60) et "retries" (0 à 3, nouvelles tentatives sur délai dépassé, réseau, 429 ou 5xx — jamais sur un refus) sont facultatifs : à défaut, les réglages du connecteur.
+  Opération qui renvoie un FICHIER : "save_to": "<emplacement>" (obligatoire, droit d'écriture) et "save_path" (facultatif, chemin dans l'emplacement, ex. "pieces/{{vars.nom}}") ; la Forge contrôle le fichier (type reconnu d'après son contenu, extension fixée par elle) et le dépose sans écraser (nouveau nom s'il existe) → { "fichier": { "nom", "chemin", "emplacement", "type", "taille", "simule" }, "reponse": autres informations éventuelles } ; lis-le ensuite avec read_file (chemin steps.<id>.fichier.chemin) ou confie-le à un agent (documents).
 - "on_error" (facultatif) sur connector, list_files, read_file, write_file, append_file, move_file, read_store, write_store, agent — absent, une erreur arrête le workflow :
   { "action": "continue" } → l'exécution poursuit et steps.<id> vaut { "error": { "kind": "timeout"|"network"|"quota"|"daily_quota"|"not_found"|"refused"|"unavailable"|"invalid_response"|"invalid_input"|"file"|"error", "message": "…" } } (steps.<id>.error est vide en cas de succès)
   { "action": "fallback", "value": <valeur> } → l'exécution poursuit et steps.<id> vaut la valeur de repli
@@ -170,6 +171,7 @@ Calculs permis : add (Additionner ; nombre, nombre…) · subtract (Soustraire ;
 ## Étapes ("type") et leur résultat steps.<id>
 - connector : { "operation": "connecteur.operation", "input": { "<entrée>": <valeur> }, "timeout_s": 20, "retries": 2 } → la réponse de l'API
   "timeout_s" (1 à 60) et "retries" (0 à 3, nouvelles tentatives sur délai dépassé, réseau, 429 ou 5xx — jamais sur un refus) sont facultatifs : à défaut, les réglages du connecteur.
+  Opération qui renvoie un FICHIER : "save_to": "<emplacement>" (obligatoire, droit d'écriture) et "save_path" (facultatif, chemin dans l'emplacement, ex. "pieces/{{vars.nom}}") ; la Forge contrôle le fichier (type reconnu d'après son contenu, extension fixée par elle) et le dépose sans écraser (nouveau nom s'il existe) → { "fichier": { "nom", "chemin", "emplacement", "type", "taille", "simule" }, "reponse": autres informations éventuelles } ; lis-le ensuite avec read_file (chemin steps.<id>.fichier.chemin) ou confie-le à un agent (documents).
 - "on_error" (facultatif) sur connector, list_files, read_file, write_file, append_file, move_file, read_store, write_store, agent — absent, une erreur arrête le workflow :
   { "action": "continue" } → l'exécution poursuit et steps.<id> vaut { "error": { "kind": "timeout"|"network"|"quota"|"daily_quota"|"not_found"|"refused"|"unavailable"|"invalid_response"|"invalid_input"|"file"|"error", "message": "…" } } (steps.<id>.error est vide en cas de succès)
   { "action": "fallback", "value": <valeur> } → l'exécution poursuit et steps.<id> vaut la valeur de repli

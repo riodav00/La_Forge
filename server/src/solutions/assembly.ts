@@ -1,5 +1,5 @@
 /**
- * Essais d'assemblage et mise en service d'une solution (ADR-004, lot 5).
+ * Contrôles d'assemblage, recette et mise en service d'une solution (ADR-004, lot 5 ; décision 25).
  *
  * Les essais vérifient que les composants s'accordent, sans IA :
  * - chaque composant est prêt et utilisable (la sécurité prime sur l'épinglage : quarantaine, retrait, archive) ;
@@ -23,7 +23,8 @@ import { getRun, startRun, waitForRun } from '../workflows/runs.ts';
 import { workflowPlan, type WorkflowRow } from '../workflows/store.ts';
 import { verifyPlan } from '../workflows/verify.ts';
 import { registerAfterBuild } from './pilot.ts';
-import { components, event, registerAssemblyState, getSolution, ownSolution, snapshot, solutionParams, syncComponents, type ComponentRow, type SolutionRow } from './solutions.ts';
+import { components, event, registerAssemblyState, registerRecetteView, getSolution, ownSolution, snapshot, solutionParams, syncComponents, type ComponentRow, type SolutionRow } from './solutions.ts';
+import type { Brief, BriefKey } from '../pipeline/triage.ts';
 
 export type CheckStatus = 'ok' | 'warning' | 'error';
 
@@ -65,7 +66,7 @@ export function startAssembly(id: string, user: User): void {
   if (jobs.has(s.id)) return;
   const p = runAssembly(s.id, user)
     .then(() => undefined)
-    .catch((e) => event(s.id, 'failed', `Les essais d'assemblage se sont interrompus : ${(e as Error).message}`))
+    .catch((e) => event(s.id, 'failed', `Les contrôles se sont interrompus : ${(e as Error).message}`))
     .finally(() => jobs.delete(s.id));
   jobs.set(s.id, p);
 }
@@ -183,8 +184,8 @@ async function runAssembly(id: string, user: User): Promise<AssemblyReport> {
     id,
     report.ok ? 'tests' : 'signal',
     report.ok
-      ? `Essais d'assemblage réussis (${checks.length} vérifications${warnings ? `, ${warnings} point${warnings > 1 ? 's' : ''} à surveiller` : ''}) : la solution peut être mise en service.`
-      : `Essais d'assemblage : ${errors} écart${errors > 1 ? 's' : ''} à corriger avant la mise en service.`,
+      ? `Contrôles réussis (${checks.length} vérifications${warnings ? `, ${warnings} point${warnings > 1 ? 's' : ''} à surveiller` : ''}) : place à la recette, avant la mise en service.`
+      : `Contrôles : ${errors} écart${errors > 1 ? 's' : ''} à corriger avant la recette.`,
   );
   return report;
 }
@@ -223,17 +224,103 @@ export function unusable(c: ComponentRow): string | null {
   return a.archived ? 'Agent archivé.' : null;
 }
 
-/** Mise en service : essais réussis, version figée, statut « en service ». */
-export function publishSolution(id: string, user: User, comment: string): number {
-  const s = ownSolution(id, user);
-  if (jobs.has(s.id)) throw new UserError('Les essais sont en cours.', 409);
-  const list = components(s.id);
-  if (list.some((c) => c.status !== 'ready')) throw new UserError('Tous les composants doivent être prêts.', 409);
+// ------------------------------------------------------------------ Recette (décision 25)
+
+export interface RecetteItem {
+  id: string;
+  label: string;
+  /** Ce que le cahier du besoin attend. */
+  detail: string;
+  state: 'todo' | 'ok' | 'ko';
+  remark: string;
+}
+
+interface Recette {
+  /** Versions épinglées recettées : un composant qui change invalide la recette. */
+  signature: string;
+  items: RecetteItem[];
+  at: string | null;
+}
+
+/** Sections du cahier qui donnent un point de recette, dans l'ordre où l'on vérifie. */
+const RECETTE_SECTIONS: { key: BriefKey; label: string }[] = [
+  { key: 'declencheur', label: 'Le déclenchement se passe comme prévu' },
+  { key: 'resultats', label: 'Les résultats sont ceux attendus' },
+  { key: 'regles', label: 'Les règles de gestion sont respectées' },
+  { key: 'cas_particuliers', label: 'Les cas particuliers sont bien traités' },
+  { key: 'acces', label: 'Chacun voit ce qu’il doit voir' },
+];
+
+function signature(list: ComponentRow[]): string {
+  return list.map((c) => `${c.id}:${c.ref_id ?? ''}:${c.pinned_version ?? ''}`).join('|');
+}
+
+function freshRecette(s: SolutionRow, list: ComponentRow[]): Recette {
+  const brief = json.parse<Brief | null>(s.brief, null);
+  const items = RECETTE_SECTIONS.filter((x) => brief?.[x.key]?.text.trim()).map((x) => ({ id: x.key, label: x.label, detail: brief![x.key].text, state: 'todo' as const, remark: '' }));
+  return { signature: signature(list), items, at: null };
+}
+
+/** Recette en cours : celle enregistrée si elle porte sur les versions épinglées actuelles, sinon une nouvelle. */
+function currentRecette(s: SolutionRow, list: ComponentRow[]): Recette {
+  const saved = json.parse<Recette | null>(s.recette, null);
+  return saved && saved.signature === signature(list) ? saved : freshRecette(s, list);
+}
+
+/** Recette prête à être faite : composants prêts et contrôles sans écart bloquant. */
+function recetteBlocker(s: SolutionRow, list: ComponentRow[]): string | null {
+  if (list.some((c) => c.status !== 'ready')) return 'Tous les composants doivent être prêts.';
   const report = lastReport(s);
-  if (!report) throw new UserError("Lancez d'abord les essais d'assemblage.", 409);
-  if (!report.ok) throw new UserError("Les essais d'assemblage signalent des écarts à corriger.", 409);
-  const version = snapshot(s.id, user, comment || 'Mise en service');
-  run("UPDATE solutions SET status = 'active', updated_at = datetime('now') WHERE id = ?", [s.id]);
+  if (!report) return "Les contrôles n'ont pas encore été faits.";
+  if (!report.ok) return 'Les contrôles signalent des écarts à corriger.';
+  return null;
+}
+
+export function recetteView(s: SolutionRow, list: ComponentRow[]) {
+  const r = currentRecette(s, list);
+  return {
+    items: r.items,
+    at: r.at,
+    blocker: recetteBlocker(s, list),
+    /** Tous les points validés : la mise en service est possible. */
+    done: r.items.length > 0 && r.items.every((i) => i.state === 'ok'),
+  };
+}
+
+/** L'utilisateur valide ou refuse un point de recette, après avoir utilisé la solution avec ses fichiers d'exemple. */
+export function markRecette(id: string, user: User, itemId: string, state: 'ok' | 'ko' | 'todo', remark: string): void {
+  const s = ownSolution(id, user);
+  const list = components(s.id);
+  const blocker = recetteBlocker(s, list);
+  if (blocker) throw new UserError(blocker, 409);
+  const r = currentRecette(s, list);
+  const item = r.items.find((i) => i.id === itemId);
+  if (!item) throw new UserError('Point de recette introuvable.', 404);
+  if (state === 'ko' && remark.trim().length < 5) throw new UserError('Dites en une phrase ce qui ne va pas : cette remarque ouvrira une évolution.', 400);
+  item.state = state;
+  item.remark = remark.trim().slice(0, 1000);
+  r.at = new Date().toISOString();
+  run("UPDATE solutions SET recette = ?, updated_at = datetime('now') WHERE id = ?", [JSON.stringify(r), s.id]);
+  if (state !== 'todo') event(s.id, 'recette', `Recette : « ${item.label} » ${state === 'ok' ? 'validé' : `refusé (${item.remark})`}.`);
+  audit(user.id, 'solution.recette', 'solution', s.id, { item: itemId, state });
+}
+
+/**
+ * Mise en service : contrôles sans écart bloquant ET recette entièrement validée (décision 25). La version de la
+ * solution est créée automatiquement, avec la note de l'évolution s'il y en a une.
+ */
+export function publishSolution(id: string, user: User): number {
+  const s = ownSolution(id, user);
+  if (jobs.has(s.id)) throw new UserError('Les contrôles sont en cours.', 409);
+  const list = components(s.id);
+  const blocker = recetteBlocker(s, list);
+  if (blocker) throw new UserError(blocker, 409);
+  const recette = recetteView(s, list);
+  if (!recette.done) throw new UserError('Faites la recette jusqu’au bout : chaque point doit être validé avant la mise en service.', 409, 'recette');
+  const evolution = json.parse<{ status: string; summary: string } | null>(s.evolution, null);
+  const comment = evolution?.status === 'running' ? `Évolution : ${evolution.summary || 'besoin mis à jour'}` : s.current_version ? 'Remise en service' : 'Mise en service';
+  const version = snapshot(s.id, user, comment);
+  run("UPDATE solutions SET status = 'active', evolution = NULL, updated_at = datetime('now') WHERE id = ?", [s.id]);
   event(s.id, 'active', `Solution en service (version ${version}).`);
   audit(user.id, 'solution.publish', 'solution', s.id, { version });
   return version;
@@ -244,10 +331,11 @@ registerAfterBuild((id, user) => {
   if (s && !jobs.has(id)) {
     const p = runAssembly(id, user)
       .then(() => undefined)
-      .catch((e) => event(id, 'failed', `Les essais d'assemblage se sont interrompus : ${(e as Error).message}`))
+      .catch((e) => event(id, 'failed', `Les contrôles se sont interrompus : ${(e as Error).message}`))
       .finally(() => jobs.delete(id));
     jobs.set(id, p);
   }
 });
 
 registerAssemblyState(assemblyRunning);
+registerRecetteView(recetteView);

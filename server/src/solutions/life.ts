@@ -282,11 +282,11 @@ export async function upgrade(id: string, componentId: number, user: User) {
   const report = await assemble(s.id, user);
   if (!report.ok) {
     run('UPDATE solution_components SET pinned_version = ? WHERE id = ?', [impact.from, componentId]);
-    event(s.id, 'signal', `Montée de « ${impact.name} » en version ${impact.to} annulée : les essais signalent des écarts. La version ${impact.from} reste épinglée.`);
+    event(s.id, 'signal', `Montée de « ${impact.name} » en version ${impact.to} annulée : les contrôles signalent des écarts. La version ${impact.from} reste épinglée.`);
     audit(user.id, 'solution.upgrade', 'solution', s.id, { component: componentId, to: impact.to, kept: false });
     return { upgraded: false, impact, report };
   }
-  event(s.id, 'upgrade', `« ${impact.name} » passe en version ${impact.to} (essais d'assemblage réussis).`);
+  event(s.id, 'upgrade', `« ${impact.name} » passe en version ${impact.to} (contrôles réussis).`);
   audit(user.id, 'solution.upgrade', 'solution', s.id, { component: componentId, to: impact.to, kept: true });
   if (s.status === 'active') snapshot(s.id, user, `Montée de « ${impact.name} » en version ${impact.to}`);
   return { upgraded: true, impact, report };

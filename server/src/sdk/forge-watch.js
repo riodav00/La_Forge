@@ -1,10 +1,13 @@
-/* La Forge : surveillance des erreurs, version 2 (ajoute les actions pour le journal de la séance). Embarquée par la plateforme dans chaque outil, avant tout autre
- * script, vérifiée par empreinte : ne pas modifier.
- * Elle observe sans rien changer au fonctionnement de l'outil : exceptions, promesses rejetées sans traitement et
- * messages console.error, avec la dernière action de l'utilisateur (« Clic sur « Rechercher » »), jamais les valeurs
- * saisies ni les données traitées. Dans la Forge, chaque erreur est transmise à l'interface (qui la signale), ainsi
- * que les actions (journal de la séance, affiché en mode avancé et jamais conservé) ; hors de la Forge (outil
- * téléchargé), un bandeau discret propose de copier le détail des erreurs pour le concepteur. */
+/* La Forge : surveillance des erreurs, version 3 (ajoute les formulaires). Embarquée par la plateforme dans chaque outil,
+ * avant tout autre script, vérifiée par empreinte : ne pas modifier.
+ * Elle observe les exceptions, promesses rejetées sans traitement et messages console.error, avec la dernière action
+ * de l'utilisateur (« Clic sur « Rechercher » »), jamais les valeurs saisies ni les données traitées. Dans la Forge,
+ * chaque erreur est transmise à l'interface (qui la signale), ainsi que les actions (journal de la séance, affiché en
+ * mode avancé et jamais conservé) ; hors de la Forge (outil téléchargé), un bandeau discret propose de copier le
+ * détail des erreurs pour le concepteur.
+ * Formulaires (version 3) : le bac à sable des outils (sans allow-forms) bloque l'envoi d'un formulaire AVANT
+ * l'évènement « submit », que le code de l'outil n'aurait donc jamais reçu. La surveillance le lui rejoue : bouton
+ * d'envoi, touche Entrée, requestSubmit(). Rien n'est jamais envoyé (form-action 'none'). */
 (function () {
   'use strict';
   var hosted = window.parent !== window;
@@ -85,6 +88,66 @@
     },
     true
   );
+
+  /**
+   * Formulaires : rejoue « submit » sur le formulaire, après les gestionnaires de clic de l'outil (un clic dont l'outil a
+   * empêché l'action par défaut n'envoie rien). La validation des champs est faite comme le navigateur l'aurait faite.
+   */
+  function replaySubmit(form, submitter) {
+    try {
+      if (!form || !form.isConnected) return;
+      if (!form.noValidate && !(submitter && submitter.formNoValidate) && form.reportValidity && !form.reportValidity()) return;
+      var ev;
+      try {
+        ev = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter || null });
+      } catch (e) {
+        ev = new Event('submit', { bubbles: true, cancelable: true });
+      }
+      form.dispatchEvent(ev);
+    } catch (e) {
+      /* la surveillance ne doit jamais gêner l'outil */
+    }
+  }
+  function isSubmitter(el) {
+    if (!el || !el.form || el.disabled) return false;
+    if (el.tagName === 'BUTTON') return (el.getAttribute('type') || 'submit').toLowerCase() === 'submit';
+    return el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image');
+  }
+  document.addEventListener(
+    'click',
+    function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('button, input') : null;
+      if (!isSubmitter(t)) return;
+      setTimeout(function () {
+        if (!e.defaultPrevented) replaySubmit(t.form, t);
+      }, 0);
+    },
+    true
+  );
+  // Entrée dans un champ d'un formulaire sans bouton d'envoi (avec un bouton, le navigateur simule un clic dessus).
+  document.addEventListener(
+    'keydown',
+    function (e) {
+      var t = e.target;
+      if (e.key !== 'Enter' || e.isComposing || !t || t.tagName !== 'INPUT' || !t.form) return;
+      if (/^(button|submit|reset|image|checkbox|radio|file|color|range|hidden)$/.test(t.type)) return;
+      var form = t.form;
+      for (var i = 0; i < form.elements.length; i++) if (isSubmitter(form.elements[i])) return;
+      setTimeout(function () {
+        if (!e.defaultPrevented) replaySubmit(form, null);
+      }, 0);
+    },
+    true
+  );
+  try {
+    if (window.HTMLFormElement && HTMLFormElement.prototype.requestSubmit) {
+      HTMLFormElement.prototype.requestSubmit = function (submitter) {
+        replaySubmit(this, submitter || null);
+      };
+    }
+  } catch (e) {
+    /* rien */
+  }
 
   /** Ligne et colonne dans le document de l'outil, d'après l'évènement ou une pile d'appels (skip : cadres à ignorer). */
   function whereOf(line, col, stack, skip) {

@@ -48,6 +48,30 @@ const InputFieldSchema = z
   })
   .strict();
 
+/** Familles de fichiers qu'une opération peut renvoyer (ADR-005) ; contrôlées d'après le contenu (connectors/files.ts). */
+export const FILE_FAMILIES = ['data', 'office', 'pdf'] as const;
+export type FileFamily = (typeof FILE_FAMILIES)[number];
+/** Taille maximale d'un fichier renvoyé (Ko). */
+export const MAX_FILE_KB = 10_240;
+
+const FieldPath = z.string().regex(/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/, 'chemin de champ (ex. « data » ou « fichier.contenu »)');
+
+/**
+ * Opération qui renvoie un fichier (ADR-005). field : champ de la réponse JSON qui contient le fichier encodé ; absent,
+ * la réponse est le fichier lui-même. nameField : champ qui donne son nom. types : familles acceptées (toutes par défaut).
+ */
+const FileOutputSchema = z
+  .object({
+    field: FieldPath.optional(),
+    encoding: z.enum(['base64', 'base64url']).optional(),
+    nameField: FieldPath.optional(),
+    types: z.array(z.enum(FILE_FAMILIES)).min(1).max(FILE_FAMILIES.length).optional(),
+    maxKb: z.number().int().min(1).max(MAX_FILE_KB).optional(),
+  })
+  .strict()
+  .refine((f) => !f.field || f.encoding, { message: 'fichier dans un champ : précisez son encodage (base64 ou base64url)' })
+  .refine((f) => f.field || (!f.encoding && !f.nameField), { message: 'fichier brut (sans champ) : ni encodage, ni champ de nom' });
+
 const OperationSchema = z
   .object({
     id: z.string().regex(OP_ID, 'identifiant en minuscules, sans espace (ex. "lire_fiche")'),
@@ -76,6 +100,8 @@ const OperationSchema = z
       .object({
         pick: z.array(z.string().regex(/^[A-Za-z0-9_]+(\[\])?(\.[A-Za-z0-9_]+(\[\])?)*$/)).min(1).max(300).optional(),
         fields: z.array(z.string().min(1).max(300)).max(200).optional(),
+        /** La réponse est (ou contient) un fichier : contrôlé et remis comme un fichier (ADR-005). */
+        file: FileOutputSchema.optional(),
       })
       .strict()
       .default({}),
@@ -221,6 +247,8 @@ const ConnectorSchema = z
     for (const o of c.operations) {
       if ((o.method === 'GET') !== (o.effect === 'read'))
         ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : ${o.method === 'GET' ? 'une lecture (GET) a l’effet « read »' : `une modification (${o.method}) a l’effet « write »`}` });
+      if (o.output.file && o.method !== 'GET') ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : une opération qui renvoie un fichier est une lecture (GET)` });
+      if (o.output.file && o.output.pick) ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id} : une opération qui renvoie un fichier ne restreint pas sa réponse (pick)` });
       for (const [name, f] of Object.entries(o.input))
         if (f.in === 'body' && o.method === 'GET') ctx.addIssue({ code: 'custom', message: `${c.id}.${o.id}.${name} : pas de corps pour une lecture (GET)` });
       for (const m of o.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)) {
@@ -534,6 +562,10 @@ export function compareConnectors(before: Connector | null, after: Connector): {
     }
     if (JSON.stringify(p.output.pick ?? null) !== JSON.stringify(o.output.pick ?? null))
       (o.output.pick ? breaking : details).push(o.output.pick ? 'réponse restreinte à certains champs' : 'réponse complète (restriction retirée)');
+    // Fichier (ADR-005) : la forme de la réponse change du tout au tout (objet File, dépôt dans un emplacement).
+    if (Boolean(p.output.file) !== Boolean(o.output.file)) breaking.push(o.output.file ? 'renvoie désormais un fichier' : 'ne renvoie plus de fichier');
+    else if (p.output.file && o.output.file && JSON.stringify(p.output.file.types ?? null) !== JSON.stringify(o.output.file.types ?? null))
+      (o.output.file.types && (!p.output.file.types || p.output.file.types.some((t) => !o.output.file!.types!.includes(t))) ? breaking : details).push('types de fichiers acceptés modifiés');
     if (JSON.stringify(p.output.fields ?? []) !== JSON.stringify(o.output.fields ?? [])) details.push('description des champs de la réponse');
     if (p.withFolderData && !o.withFolderData) breaking.push("n'est plus utilisable avec un dossier lu");
     if (!p.withFolderData && o.withFolderData) details.push('utilisable avec un dossier lu');
@@ -624,6 +656,8 @@ export interface OperationInfo {
   /** Identifiant du connecteur, et s'il demande à chaque utilisateur de se connecter (OAuth 2.0 Authorization Code). */
   connectorId: string;
   userAuthorization: boolean;
+  /** L'opération renvoie un fichier (ADR-005). */
+  file?: boolean;
 }
 
 export function describeOperation(ref: string, doc: ConnectorsDoc = currentConnectors().content): OperationInfo | null {
@@ -642,7 +676,15 @@ export function describeOperation(ref: string, doc: ConnectorsDoc = currentConne
     reason: a.reason,
     connectorId: c.id,
     userAuthorization: needsUserAuthorization(c.auth),
+    file: Boolean(o.output.file),
   };
+}
+
+/** Types de fichiers qu'une opération peut renvoyer, en clair (vide si elle ne renvoie pas de fichier). */
+export function fileTypesText(o: Operation): string {
+  if (!o.output.file) return '';
+  const labels: Record<FileFamily, string> = { data: 'données (CSV, TSV, texte, JSON, XML)', office: 'document bureautique (Word, Excel, PowerPoint, OpenDocument)', pdf: 'PDF' };
+  return (o.output.file.types ?? FILE_FAMILIES).map((f) => labels[f]).join(', ');
 }
 
 function fieldDoc(name: string, f: InputField): string {
@@ -678,6 +720,8 @@ export function operationPromptDoc(ref: string, doc: ConnectorsDoc = currentConn
     champs_utiles: o.output.fields?.join(' ; ') ?? '',
     exemple: o.example ? JSON.stringify(o.example) : '',
     interdit_dossier: !o.withFolderData,
+    fichier: Boolean(o.output.file),
+    types_fichier: fileTypesText(o),
   });
 }
 

@@ -40,7 +40,10 @@ texts:
       chaque variable du chemin est une entrée OBLIGATOIRE de même nom (minuscules, chiffres, « _ ») ; si la documentation
       donne une valeur fixe ou spéciale pour un paramètre du chemin (valeur désignant l'utilisateur ou le compte connecté,
       version d'API…), écris cette valeur directement dans le chemin au lieu d'en faire une entrée ;
-    - réponses JSON uniquement (pas de CSV, XML, image, fichier binaire) ;
+    - réponses JSON ; ou un FICHIER de données (CSV, TSV, texte, JSON, XML), document bureautique (Word, Excel, PowerPoint,
+      OpenDocument) ou PDF, que la Forge contrôle elle-même d'après son contenu (macros et PDF actifs refusés) : soit la
+      réponse est le fichier lui-même (contenu brut), soit un champ de la réponse JSON le contient encodé en base64 ou
+      base64url (ex. une pièce jointe de messagerie) — ces fonctions sont UTILISABLES ; pas d'image, d'archive ni d'exécutable ;
     - adresse de base en HTTPS ;
     - authentification : aucune, clé d'API (en-tête ou paramètre), jeton Bearer applicatif, OAuth 2.0 « Client Credentials »
       (la Forge s'authentifie avec son propre client), OAuth 2.0 « Authorization Code » avec PKCE (chaque utilisateur se
@@ -80,6 +83,11 @@ texts:
                          "minLength":3,"maxLength":200,"pattern":"regex","enum":["…"],"min":1,"max":100}
         },
         "output": {"fields": ["chemin.du.champ (type) : signification", "…"]},  // description des champs utiles pour l'IA qui écrira les outils
+        // Fonction qui renvoie un FICHIER : "output": {"file": {"field": "data", "encoding": "base64url", "nameField": "filename"}}
+        //   "field" : champ qui contient le fichier encodé (absent si la réponse EST le fichier, et alors ni "encoding" ni "nameField") ;
+        //   "encoding" : "base64" ou "base64url" (obligatoire avec "field") ; "nameField" : champ du nom du fichier, s'il existe ;
+        //   "types" (facultatif) : parmi "data", "office", "pdf" pour restreindre ; "maxKb" (facultatif, ≤ 10240) ;
+        //   "fields" peut décrire les autres champs ; jamais "pick" avec "file".
         "withFolderData": false,                     // true seulement si envoyer des données lues dans un fichier de l'utilisateur à ce service est acceptable (données publiques, service de confiance)
         "example": {"nom_entree": "valeur réaliste"}  // exemple d'appel qui fonctionne
       }]
@@ -124,6 +132,7 @@ texts:
       techniques sans intérêt pour un outil bureautique ; libellés en français ; "param" = nom exact attendu par l'API
       quand il diffère du nom de l'entrée ;
     - "output.fields" : les champs de la réponse utiles à un outil, avec leur signification (20 au plus par fonction) ;
+    - fonction qui renvoie un fichier (pièce jointe, export, document) : "output.file" comme indiqué dans le format ;
     - "example" : un appel réaliste qui fonctionne ;
     - limites : respecte la limite de débit du fournisseur si elle est connue (maxPerSecond), sinon valeurs prudentes ;
     - secret : si une clé est nécessaire, nom « {{secret}} ».

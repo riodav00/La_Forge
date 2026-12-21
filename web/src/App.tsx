@@ -6,7 +6,7 @@ import { CatalogPage } from './pages/CatalogPage.tsx';
 import { StorePage } from './pages/StorePage.tsx';
 import { NewToolPage } from './pages/NewToolPage.tsx';
 import { SolutionPage } from './pages/SolutionPage.tsx';
-import { PilotBanner } from './pilotBanner.tsx';
+import { OwnerBanner, PilotBanner } from './pilotBanner.tsx';
 import { TriagePage } from './pages/TriagePage.tsx';
 import { ImportToolPage } from './pages/ImportToolPage.tsx';
 import { SessionPage } from './pages/SessionPage.tsx';
@@ -127,15 +127,16 @@ export function App() {
           <Route path="/catalogue" element={<StorePage />} />
           <Route path="/nouveau" element={<NewToolPage />} />
           <Route path="/nouveau/aide" element={<TriagePage />} />
+          <Route path="/nouveau/aide/:id" element={<TriagePage key="existante" />} />
           <Route path="/importer" element={<ImportToolPage />} />
           <Route path="/demande/:id" element={<><PilotBanner kind="app" param="id" /><SessionPage /></>} />
-          <Route path="/outils/:id" element={<ToolPage />} />
+          <Route path="/outils/:id" element={<><OwnerBanner kind="app" /><ToolPage /></>} />
           <Route path="/preferences" element={<PreferencesPage />} />
           <Route path="/tableau-de-bord" element={<DashboardPage />} />
           <Route path="/workflows" element={<Navigate to="/?type=workflows" replace />} />
-          <Route path="/workflows/:id" element={<><PilotBanner kind="workflow" param="id" /><WorkflowEditor /></>} />
+          <Route path="/workflows/:id" element={<><PilotBanner kind="workflow" param="id" /><OwnerBanner kind="workflow" /><WorkflowEditor /></>} />
           <Route path="/studio" element={<Navigate to="/?type=agents" replace />} />
-          <Route path="/studio/:id" element={<StudioPage />} />
+          <Route path="/studio/:id" element={<><OwnerBanner kind="agent" /><StudioPage /></>} />
           <Route path="/studio/assistant/:draftId" element={<><PilotBanner kind="agent" param="draftId" /><StudioPage /></>} />
           <Route path="/solutions/:id" element={<SolutionPage />} />
           <Route path="/admin/*" element={user.role === 'admin' ? <AdminPage /> : <Navigate to="/" />} />

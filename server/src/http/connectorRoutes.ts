@@ -31,7 +31,7 @@ import {
 import { all, one } from '../core/db.ts';
 import { secretsProviderInfo } from '../core/secrets.ts';
 import { analyzeDocumentation, buildConnector, deleteDraft, getDraft, listDrafts } from '../connectors/assistant.ts';
-import { callOperation, ConnectorError, connectorStats, type CallContext } from '../connectors/gateway.ts';
+import { callOperation, ConnectorError, connectorStats, type CallContext, type CallResult } from '../connectors/gateway.ts';
 import { forgetApplicationTokens } from '../connectors/oauth.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
 import { planOperations, type Plan } from '../workflows/plan.ts';
@@ -144,6 +144,11 @@ async function gatewayCall(ref: string, input: unknown, ctx: CallContext) {
   }
 }
 
+/** Réponse à un outil : la valeur, et le fichier contrôlé (ADR-005), en base 64, dont l'interface fait un objet File. */
+function callReply(r: CallResult) {
+  return { value: r.value, ...(r.file ? { file: { name: r.file.name, type: r.file.mime, size: r.file.size, data: r.file.data.toString('base64') } } : {}) };
+}
+
 export function connectorRoutes(app: FastifyInstance) {
   /** Description des opérations (libellé, service, disponibilité), pour le panneau « Accès et données ». */
   app.get('/api/connectors/describe', async (req) => {
@@ -164,7 +169,7 @@ export function connectorRoutes(app: FastifyInstance) {
     const body = CallBody.parse(req.body);
     const { capabilities } = usableCapabilities(tool, user, body.version);
     const r = await gatewayCall(body.operation, body.input, { userId: user.id, toolId: tool.id, declared: capabilities.connectors });
-    return { value: r.value };
+    return callReply(r);
   });
 
   /** Appel pendant l'essai d'un outil en création : opérations lues dans l'essai final de la demande, réservé à son auteur. */
@@ -180,7 +185,7 @@ export function connectorRoutes(app: FastifyInstance) {
     const body = CallBody.parse(req.body);
     const { capabilities } = extractCapabilities(row.artifact);
     const r = await gatewayCall(body.operation, body.input, { userId: user.id, sessionId: id, declared: capabilities.connectors });
-    return { value: r.value };
+    return callReply(r);
   });
 
   // ---------------------------------------------------------------- Console de la DSI : catalogue
@@ -415,7 +420,8 @@ export function connectorRoutes(app: FastifyInstance) {
     if (draft && body.operation.split('.')[0] !== draft.id) throw new UserError('Opération étrangère à la définition essayée.');
     const r = await gatewayCall(body.operation, body.input, { userId: admin.id, declared: null, test: { connector: draft } });
     audit(admin.id, 'connectors.test', 'connector', body.operation, { status: r.status, ms: r.durationMs, draft: Boolean(draft) });
-    return { value: r.value, status: r.status, durationMs: r.durationMs, bytes: r.bytes };
+    // Essai de la console : description du fichier reconnu, pas son contenu.
+    return { value: r.value, status: r.status, durationMs: r.durationMs, bytes: r.bytes, ...(r.file ? { file: { name: r.file.name, type: r.file.mime, size: r.file.size } } : {}) };
   });
 
   // ---------------------------------------------------------------- Console de la DSI : assistant IA

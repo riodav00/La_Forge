@@ -21,7 +21,7 @@ import { z } from 'zod';
 import { audit } from '../core/audit.ts';
 import type { User } from '../core/auth.ts';
 import { dataDir, getAppConfig } from '../core/config.ts';
-import { json, one, run } from '../core/db.ts';
+import { all, json, one, run } from '../core/db.ts';
 import { renderPrompt } from '../core/promptTemplates.ts';
 import { currentSkill } from '../core/skills.ts';
 import { canView, getTool } from '../catalog/access.ts';
@@ -114,7 +114,12 @@ export const BRIEF_SECTIONS = [
 ] as const;
 export type BriefKey = (typeof BRIEF_SECTIONS)[number]['key'];
 export type BriefState = 'clair' | 'hypothese' | 'a_preciser';
-export type Brief = Record<BriefKey, { state: BriefState; text: string }>;
+export type Brief = Record<BriefKey, { state: BriefState; text: string; /** Hypothèse confirmée par l'utilisateur d'un clic. */ confirmed?: boolean }>;
+
+/** Sections qui ne sont pas « claires » : une solution ne se fabrique pas tant qu'il en reste (décision 20). */
+export function unclearSections(b: Brief | null): { key: BriefKey; label: string; state: BriefState; text: string }[] {
+  return BRIEF_SECTIONS.map((s) => ({ key: s.key, label: s.label, state: b?.[s.key]?.state ?? 'a_preciser', text: b?.[s.key]?.text ?? '' })).filter((x) => x.state !== 'clair');
+}
 
 export function emptyBrief(): Brief {
   return Object.fromEntries(BRIEF_SECTIONS.map((s) => [s.key, { state: 'a_preciser', text: '' }])) as Brief;
@@ -128,8 +133,13 @@ function mergeBrief(previous: Brief, raw: unknown): Brief {
     const v = obj[s.key];
     if (!v || typeof v !== 'object') continue;
     const r = v as { state?: unknown; text?: unknown };
-    const state = r.state === 'clair' || r.state === 'hypothese' || r.state === 'a_preciser' ? r.state : out[s.key].state;
     const text = typeof r.text === 'string' ? r.text.trim().slice(0, 1500) : out[s.key].text;
+    // Une hypothèse confirmée par l'utilisateur reste claire : l'IA peut préciser le texte, pas la rouvrir.
+    if (out[s.key].confirmed) {
+      out[s.key] = { state: 'clair', text: text || out[s.key].text, confirmed: true };
+      continue;
+    }
+    const state = r.state === 'clair' || r.state === 'hypothese' || r.state === 'a_preciser' ? r.state : out[s.key].state;
     out[s.key] = { state, text };
   }
   return out;
@@ -138,7 +148,7 @@ function mergeBrief(previous: Brief, raw: unknown): Brief {
 function briefText(b: Brief | null): string {
   if (!b) return '';
   return BRIEF_SECTIONS.filter((s) => b[s.key].text || b[s.key].state !== 'a_preciser')
-    .map((s) => `- ${s.key} (${b[s.key].state}) : ${b[s.key].text || '(rien encore)'}`)
+    .map((s) => `- ${s.key} (${b[s.key].confirmed ? 'clair, hypothèse confirmée par l’utilisateur' : b[s.key].state}) : ${b[s.key].text || '(rien encore)'}`)
     .join('\n');
 }
 
@@ -215,12 +225,24 @@ export interface ScenarioComponent {
   role: string;
 }
 
+/**
+ * Échange entre deux éléments d'une solution, pour le schéma dessiné par la Forge (décision 24) : « user » (la personne
+ * qui utilise la solution), « c1 » à « c5 » (les composants du scénario, dans l'ordre), ou le nom court d'une source ou
+ * d'un dossier (« Boîte mail », « Dossier Factures »).
+ */
+export interface Flow {
+  from: string;
+  to: string;
+  what: string;
+}
+
 export interface Scenario {
   id: string;
   title: string;
   summary: string;
   components: ScenarioComponent[];
   exchanges: string;
+  flows: Flow[];
   /** Indice de confiance (0 à 100) : probabilité que le scénario couvre le besoin. */
   confidence: number;
   covers: string[];
@@ -299,7 +321,7 @@ export interface TriageMessage {
   role: 'user' | 'assistant';
   text: string;
   /** Message de l'IA : série de questions, ou proposition de scénarios. Message de l'utilisateur : justification. */
-  kind?: 'questions' | 'proposal' | 'justification';
+  kind?: 'questions' | 'proposal' | 'justification' | 'brief';
   /** Série de questions (choix proposés). */
   questions?: { question: string; choices: string[] }[];
   /** Justification : scénario visé. */
@@ -308,7 +330,30 @@ export interface TriageMessage {
   files?: string[];
 }
 
+/** Éléments du schéma : « user », « c1 »… ou un libellé court ; les flux vers un composant inconnu sont écartés. */
+export function cleanFlows(raw: { from?: unknown; to?: unknown; what?: unknown }[], components: number): Flow[] {
+  const node = (v: unknown): string | null => {
+    const t = typeof v === 'string' ? v.trim() : '';
+    if (!t) return null;
+    if (/^(user|utilisateur|vous)$/i.test(t)) return 'user';
+    const m = /^c(\d)$/i.exec(t);
+    if (m) return Number(m[1]) >= 1 && Number(m[1]) <= components ? `c${m[1]}` : null;
+    return t.slice(0, 40);
+  };
+  const out: Flow[] = [];
+  for (const f of raw.slice(0, 12)) {
+    const from = node(f.from);
+    const to = node(f.to);
+    if (!from || !to || from === to) continue;
+    out.push({ from, to, what: typeof f.what === 'string' ? f.what.trim().slice(0, 80) : '' });
+  }
+  return out;
+}
+
 type TriageStatus = 'idle' | 'working' | 'error';
+
+/** Message de l'IA quand la conversation d'une solution a mis le cahier à jour (évolution, décision 21). */
+const BRIEF_UPDATED = 'brief';
 
 interface Row {
   id: string;
@@ -322,9 +367,10 @@ interface Row {
   status: TriageStatus;
   log: string | null;
   error: string | null;
+  solution_id: string | null;
 }
 
-const COLUMNS = 'id, user_id, messages, files, profiles, decision, brief, candidates, status, log, error';
+const COLUMNS = 'id, user_id, messages, files, profiles, decision, brief, candidates, status, log, error, solution_id';
 
 function triageDir(id: string) {
   return resolve(dataDir(), 'triage', id);
@@ -345,9 +391,31 @@ function proposalOf(r: Row): Proposal | null {
   return p && Array.isArray(p.scenarios) ? p : null;
 }
 
+/** Solution rattachée à la conversation (elle n'existe plus, ou est dissoute : null). */
+function linkedSolution(r: Row): { id: string; name: string; status: string; brief: Brief | null; evolution: boolean } | null {
+  if (!r.solution_id) return null;
+  const s = one<{ id: string; name: string; status: string; brief: string | null; evolution: string | null }>('SELECT id, name, status, brief, evolution FROM solutions WHERE id = ?', [r.solution_id]);
+  if (!s || s.status === 'dissolved') return null;
+  return { id: s.id, name: s.name, status: s.status, brief: json.parse<Brief | null>(s.brief, null), evolution: Boolean(s.evolution) };
+}
+
+/** Composants d'une solution, décrits pour l'IA (conversation d'évolution). */
+function solutionComponents(solutionId: string): string[] {
+  const kinds: Record<string, string> = { app: 'application', workflow: 'workflow', agent: 'agent IA' };
+  return all<{ kind: string; name: string; role: string }>('SELECT kind, name, role FROM solution_components WHERE solution_id = ? ORDER BY position', [solutionId]).map(
+    (c) => `- ${kinds[c.kind] ?? c.kind} « ${c.name} » : ${c.role}`,
+  );
+}
+
+function sameBrief(a: Brief | null, b: Brief | null): boolean {
+  return BRIEF_SECTIONS.every((s) => (a?.[s.key]?.text ?? '') === (b?.[s.key]?.text ?? '') && (a?.[s.key]?.state ?? '') === (b?.[s.key]?.state ?? ''));
+}
+
 export function triageState(id: string, user: User) {
   const r = ownTriage(id, user);
   const candidates = json.parse<Candidate[]>(r.candidates, []);
+  const brief = json.parse<Brief | null>(r.brief, null);
+  const solution = linkedSolution(r);
   return {
     id: r.id,
     messages: json.parse<TriageMessage[]>(r.messages, []),
@@ -356,8 +424,19 @@ export function triageState(id: string, user: User) {
     error: r.status === 'error' ? r.error : null,
     log: json.parse<ProgressStep[]>(r.log, []),
     now: Date.now(),
-    brief: json.parse<Brief | null>(r.brief, null),
+    brief,
     sections: BRIEF_SECTIONS,
+    /** Sections à clarifier avant de fabriquer (ou faire évoluer) une solution. */
+    unclear: unclearSections(brief),
+    /** Conversation d'une solution : elle met le cahier à jour au lieu de proposer des scénarios. */
+    solution: solution && {
+      id: solution.id,
+      name: solution.name,
+      status: solution.status,
+      /** Le cahier de la conversation diffère de celui de la solution : une évolution est possible. */
+      changed: !sameBrief(brief, solution.brief),
+      evolutionPending: solution.evolution,
+    },
     levels: LEVELS,
     proposal: proposalOf(r),
     /** Outils existants proposés à l'IA (noms affichés dans les scénarios). */
@@ -455,6 +534,21 @@ export function sendTriageMessage(id: string, user: User, message: string, opts:
   return triageState(id, user);
 }
 
+/** L'utilisateur confirme une hypothèse du cahier (ou ce qui est écrit dans une section) : elle devient claire. */
+export function confirmBriefSection(id: string, user: User, key: string) {
+  const r = ownTriage(id, user);
+  if (r.status === 'working') throw new UserError("Patientez : l'IA met le cahier à jour.", 409);
+  const brief = json.parse<Brief | null>(r.brief, null);
+  const section = BRIEF_SECTIONS.find((s) => s.key === key);
+  if (!brief || !section) throw new UserError('Section du cahier introuvable.', 404);
+  const v = brief[section.key];
+  if (!v.text.trim()) throw new UserError('Cette section est vide : répondez plutôt aux questions, ou précisez-la dans un message.', 400);
+  brief[section.key] = { state: 'clair', text: v.text, confirmed: true };
+  run('UPDATE triage_sessions SET brief = ? WHERE id = ?', [JSON.stringify(brief), id]);
+  audit(user.id, 'triage.confirm', 'triage', id, { section: section.key });
+  return triageState(id, user);
+}
+
 function checkMessage(message: string): string {
   const text = message.trim();
   if (text.length < 2) throw new UserError('Décrivez votre besoin en quelques mots.');
@@ -492,6 +586,7 @@ const ReplySchema = z.object({
         summary: z.string().default(''),
         components: z.array(ComponentSchema).default([]),
         exchanges: z.string().default(''),
+        flows: z.array(z.object({ from: z.unknown(), to: z.unknown(), what: z.unknown() })).default([]),
         confidence: z.coerce.number().default(0),
         covers: z.array(z.string()).default([]),
         not_covered: z.array(z.string()).default([]),
@@ -545,7 +640,9 @@ export function checkProposal(reply: Reply, candidates: Candidate[], threshold: 
     for (const c of s.components.slice(0, 5)) {
       if (!kinds.has(c.kind)) return reject(c.kind === 'agent' ? 'les agents IA ne sont pas ouverts' : c.kind === 'workflow' ? 'les workflows ne sont pas ouverts' : 'les applications ne sont pas ouvertes');
       if (c.action !== 'create') {
-        const ref = c.ref?.trim() ?? '';
+        // La liste « Outils existants » écrit [agent:id] : l'identifiant est accepté avec ou sans son type et ses crochets.
+        const bare = (c.ref?.trim() ?? '').replace(/^\[|\]$/g, '');
+        const ref = bare.startsWith(`${c.kind}:`) ? bare.slice(c.kind.length + 1) : bare;
         const known = candidates.find((k) => k.kind === c.kind && k.id === ref);
         if (!known) return reject(`outil existant inconnu (« ${c.name || ref || '?'} »)`);
         if (c.action === 'adapt' && !known.owned && !known.catalog) return reject(`« ${known.name} » vous est partagé : il s'utilise tel quel, sans adaptation`);
@@ -566,6 +663,7 @@ export function checkProposal(reply: Reply, candidates: Candidate[], threshold: 
       summary: s.summary.trim().slice(0, 800),
       components,
       exchanges: s.exchanges.trim().slice(0, 600),
+      flows: components.length > 1 ? cleanFlows(s.flows as { from?: unknown; to?: unknown; what?: unknown }[], components.length) : [],
       confidence: Math.max(0, Math.min(100, Math.round(s.confidence))),
       covers: s.covers.map((x) => x.trim()).filter(Boolean).slice(0, 5),
       notCovered: s.not_covered.map((x) => x.trim()).filter(Boolean).slice(0, 5),
@@ -610,6 +708,7 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
   const previous = json.parse<Brief | null>(r.brief, null);
   const last = messages.at(-1);
   const justification = last?.kind === 'justification';
+  const solution = linkedSolution(r);
 
   let log: ProgressStep[] = [];
   const save = () => run('UPDATE triage_sessions SET log = ? WHERE id = ?', [JSON.stringify(log), id]);
@@ -649,6 +748,7 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
     candidates,
     threshold,
     justification,
+    solution: solution ? { name: solution.name, components: solutionComponents(solution.id) } : null,
   });
   step("Réflexion de l'IA sur votre besoin", estimate('analyze', provider.model));
   let phase = 'think' as 'think' | 'questions' | 'scenarios';
@@ -677,6 +777,21 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
     .map((q) => ({ question: q.question.trim(), choices: q.choices.map((c) => c.trim()).filter(Boolean).slice(0, 5) }))
     .filter((q) => q.question)
     .slice(0, TRIAGE_MAX_QUESTIONS);
+  // Conversation d'une solution (évolution) : pas de scénarios, le cahier est mis à jour.
+  if (solution && !(reply.status === 'questions' && questions.length && rounds < TRIAGE_MAX_ROUNDS)) {
+    done();
+    const unclear = unclearSections(brief);
+    messages.push({
+      role: 'assistant',
+      kind: BRIEF_UPDATED,
+      text: unclear.length
+        ? `J'ai mis le cahier à jour. Reste à clarifier : ${unclear.map((u) => u.label.toLowerCase()).join(', ')}. Répondez, ou confirmez les hypothèses dans le cahier.`
+        : 'Le cahier est à jour et tout y est clair. Vous pouvez faire évoluer la solution : l’architecte vous dira ce qui change pour chaque composant.',
+    });
+    run("UPDATE triage_sessions SET messages = ?, brief = ?, status = 'idle' WHERE id = ?", [JSON.stringify(messages), JSON.stringify(brief), id]);
+    audit(user.id, 'triage.brief', 'triage', id, { solution: solution.id, unclear: unclear.length });
+    return;
+  }
   if (reply.status === 'questions' && questions.length && rounds < TRIAGE_MAX_ROUNDS && !justification) {
     if (phase !== 'questions') step('Questions pour préciser votre besoin');
     done([plural(questions.length, 'question')]);
@@ -688,8 +803,14 @@ async function turn(id: string, user: User, firstTurn: boolean): Promise<void> {
 
   if (phase !== 'scenarios') step('Scénarios, du plus sobre au plus lourd');
   const proposal = checkProposal(reply, candidates, threshold);
-  if (!proposal.scenarios.length || !proposal.recommended)
-    throw new UserError("Le modèle d'IA n'a pas su proposer de scénario réalisable. Renvoyez votre message avec une précision, ou choisissez directement le type de création.");
+  if (!proposal.scenarios.length || !proposal.recommended) {
+    // Le cahier mis à jour par ce tour est gardé : les réponses de l'utilisateur ne sont pas perdues.
+    run('UPDATE triage_sessions SET brief = ? WHERE id = ?', [JSON.stringify(brief), id]);
+    const reasons = proposal.dropped.map((d) => `« ${d.title} » : ${d.reason}`);
+    throw new UserError(
+      `Le modèle d'IA n'a pas su proposer de scénario réalisable${reasons.length ? ` (écartés par la Forge : ${reasons.join(' ; ')})` : ''}. Renvoyez votre message avec une précision, ou choisissez directement le type de création.`,
+    );
+  }
   const rec = proposal.scenarios.find((s) => s.id === proposal.recommended)!;
   done([...proposal.scenarios.map((s) => `${s.title} : ${s.confidence}/100${s.choosable ? '' : ' (à justifier)'}`), ...proposal.dropped.map((d) => `Écarté : ${d.title} (${d.reason})`)]);
   const text = proposal.justificationReview
@@ -751,7 +872,12 @@ export function createFromTriage(id: string, user: User, scenarioId: string): Cr
   let created: CreatedFromTriage;
   if (s.solution) {
     if (!solutionFactory) throw new UserError("Les solutions ne sont pas encore ouvertes : choisissez un scénario à un seul composant.", 503);
+    if (r.solution_id && linkedSolution(r)) throw new UserError('Cette conversation appartient déjà à une solution : faites-la évoluer depuis son dossier.', 409);
+    const unclear = unclearSections(brief);
+    if (unclear.length)
+      throw new UserError(`Une solution ne se fabrique que sur un besoin clair. Reste à clarifier : ${unclear.map((u) => u.label.toLowerCase()).join(', ')}. Répondez, ou confirmez les hypothèses dans le cahier.`, 409, 'brief');
     created = { kind: 'solution', id: solutionFactory(id, user, s, brief, filesFor(r, acceptedForAll()), proposal) };
+    run('UPDATE triage_sessions SET solution_id = ? WHERE id = ?', [created.id, id]);
   } else {
     created = createSingle(r, user, s);
   }
@@ -862,6 +988,8 @@ export function buildTriageRequest(args: {
   candidates?: Candidate[];
   threshold?: number;
   justification?: boolean;
+  /** Conversation d'une solution existante : mise à jour du cahier, sans scénarios. */
+  solution?: { name: string; components: string[] } | null;
 }): LlmRequest {
   // Textes : prompts/triage.yaml.
   const types = args.cards.map((c) => {
@@ -881,6 +1009,8 @@ export function buildTriageRequest(args: {
     doit_proposer: args.mustPropose,
     seuil: args.threshold ?? confidenceThreshold(),
     justification: Boolean(args.justification),
+    evolution: Boolean(args.solution),
+    solution: args.solution ? `« ${args.solution.name} » :\n${args.solution.components.join('\n')}` : '',
   });
   const user = renderPrompt('triage', 'user', {
     cahier: briefText(args.brief ?? null),
@@ -894,11 +1024,14 @@ export function buildTriageRequest(args: {
 /** Au démarrage : échanges interrompus par l'arrêt du serveur, puis suppression de ceux de plus de 24 h et de leurs fichiers. */
 export function cleanupTriage(maxAgeHours = 24) {
   run("UPDATE triage_sessions SET status = 'error', error = ? WHERE status = 'working'", ["L'analyse a été interrompue par un redémarrage de la Forge. Renvoyez votre message."]);
-  run(`DELETE FROM triage_sessions WHERE created_at < datetime('now', ?)`, [`-${maxAgeHours} hours`]);
+  // La conversation d'une solution lui appartient : gardée tant que la solution existe (décision 21).
+  const kept = "SELECT triage_id FROM solutions WHERE triage_id IS NOT NULL AND status <> 'dissolved'";
+  run(`DELETE FROM triage_sessions WHERE created_at < datetime('now', ?) AND id NOT IN (${kept})`, [`-${maxAgeHours} hours`]);
+  const keep = new Set(all<{ triage_id: string }>(kept).map((x) => x.triage_id));
   const root = resolve(dataDir(), 'triage');
   if (!existsSync(root)) return;
   for (const d of readdirSync(root)) {
     const p = resolve(root, d);
-    if (Date.now() - statSync(p).mtimeMs > maxAgeHours * 3600_000) rmSync(p, { recursive: true, force: true });
+    if (!keep.has(d) && Date.now() - statSync(p).mtimeMs > maxAgeHours * 3600_000) rmSync(p, { recursive: true, force: true });
   }
 }

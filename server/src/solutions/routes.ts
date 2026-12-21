@@ -2,11 +2,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../http/common.ts';
-import { publishSolution, startAssembly } from './assembly.ts';
+import { solutionOwner } from '../core/solutionGuard.ts';
+import { markRecette, publishSolution, startAssembly } from './assembly.ts';
+import { cancelEvolution, confirmEvolution, proposeEvolution } from './evolution.ts';
 import { adoption, analysisEstimate, analyze, diagnosis, lastAnalysis, signalAlerts, upgrade, upgradeImpact } from './life.ts';
 import { components, ownSolution } from './solutions.ts';
 import { arbitrate, pilotAlerts, pilotOf, startPilot, stopPilot } from './pilot.ts';
-import { buildComponent, dissolve, listSolutions, removeComponent, renameSolution, saveParams, shareSolution, snapshot, solutionView } from './solutions.ts';
+import { buildComponent, detachComponent, dissolve, listSolutions, removeComponent, renameSolution, saveParams, shareSolution, solutionView } from './solutions.ts';
 
 export function solutionRoutes(app: FastifyInstance) {
   app.get('/api/solutions', async (req) => listSolutions(requireUser(req)));
@@ -105,12 +107,50 @@ export function solutionRoutes(app: FastifyInstance) {
     return solutionView(id, user);
   });
 
-  app.post('/api/solutions/:id/versions', async (req) => {
+  /** Évolution (décision 22) : plan de l'architecte, puis validation ou abandon par l'utilisateur. */
+  app.post('/api/solutions/:id/evolution', async (req) => {
     const user = requireUser(req);
     const id = (req.params as { id: string }).id;
-    const body = z.object({ comment: z.string().trim().min(1).max(300) }).parse(req.body ?? {});
-    snapshot(id, user, body.comment);
+    await proposeEvolution(id, user);
     return solutionView(id, user);
+  });
+
+  app.post('/api/solutions/:id/evolution/confirm', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    confirmEvolution(id, user);
+    return solutionView(id, user);
+  });
+
+  app.delete('/api/solutions/:id/evolution', async (req) => {
+    const user = requireUser(req);
+    const id = (req.params as { id: string }).id;
+    cancelEvolution(id, user);
+    return solutionView(id, user);
+  });
+
+  /** Recette (décision 25) : un point validé ou refusé par l'utilisateur. */
+  app.put('/api/solutions/:id/recette/:item', async (req) => {
+    const user = requireUser(req);
+    const { id, item } = req.params as { id: string; item: string };
+    const body = z.object({ state: z.enum(['ok', 'ko', 'todo']), remark: z.string().max(1000).default('') }).parse(req.body ?? {});
+    markRecette(id, user, item, body.state, body.remark);
+    return solutionView(id, user);
+  });
+
+  /** Lien fort (décision 23) : « Détacher de la solution ». */
+  app.post('/api/solutions/:id/components/:cid/detach', async (req) => {
+    const user = requireUser(req);
+    const { id, cid } = req.params as { id: string; cid: string };
+    detachComponent(id, Number(cid), user);
+    return solutionView(id, user);
+  });
+
+  /** Solution qui possède ce composant (bandeau des pages d'outil, de workflow et d'agent). */
+  app.get('/api/solutions/owner-of', async (req) => {
+    requireUser(req);
+    const q = z.object({ kind: z.enum(['app', 'workflow', 'agent']), id: z.string().max(80) }).parse(req.query);
+    return { owner: solutionOwner(q.kind, q.id) };
   });
 
   app.post('/api/solutions/:id/tests', async (req) => {
@@ -123,8 +163,7 @@ export function solutionRoutes(app: FastifyInstance) {
   app.post('/api/solutions/:id/publish', async (req) => {
     const user = requireUser(req);
     const id = (req.params as { id: string }).id;
-    const body = z.object({ comment: z.string().trim().max(300).default('') }).parse(req.body ?? {});
-    publishSolution(id, user, body.comment);
+    publishSolution(id, user);
     return solutionView(id, user);
   });
 

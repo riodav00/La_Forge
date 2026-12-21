@@ -29,7 +29,7 @@ async function session(username: string) {
 }
 
 async function newSolution(as: Awaited<ReturnType<typeof session>>, message: string): Promise<string> {
-  let t = (await as('POST', '/api/triage', { message })).json();
+  let t = (await as('POST', '/api/triage', { message: `${message} [[mock:clair]]` })).json();
   await pendingTriage(t.id);
   t = (await as('GET', `/api/triage/${t.id}`)).json();
   const s = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
@@ -85,8 +85,19 @@ describe("Pilotage par l'architecte", () => {
     await pendingAssembly(id);
     v = (await as('GET', `/api/solutions/${id}`)).json();
     expect(v.tests.ok, JSON.stringify(v.tests.checks)).toBe(true);
-    v = (await as('POST', `/api/solutions/${id}/publish`, { comment: 'Première mise en service' })).json();
-    expect(v).toMatchObject({ status: 'active', versions: [expect.objectContaining({ version: 1, comment: 'Première mise en service' })] });
+    // Recette obligatoire (décision 25) : points tirés du cahier, à valider un par un ; un refus demande une remarque.
+    expect(v.recette).toMatchObject({ blocker: null, done: false });
+    expect(v.recette.items.map((i: { id: string }) => i.id)).toEqual(expect.arrayContaining(['resultats', 'regles']));
+    const refused = await as('POST', `/api/solutions/${id}/publish`, {});
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().code).toBe('recette');
+    expect((await as('PUT', `/api/solutions/${id}/recette/resultats`, { state: 'ko' })).statusCode).toBe(400);
+    v = (await as('PUT', `/api/solutions/${id}/recette/resultats`, { state: 'ko', remark: 'Il manque le total général' })).json();
+    expect(v.recette.items.find((i: { id: string }) => i.id === 'resultats')).toMatchObject({ state: 'ko', remark: 'Il manque le total général' });
+    for (const item of v.recette.items) v = (await as('PUT', `/api/solutions/${id}/recette/${item.id}`, { state: 'ok' })).json();
+    expect(v.recette.done).toBe(true);
+    v = (await as('POST', `/api/solutions/${id}/publish`, {})).json();
+    expect(v).toMatchObject({ status: 'active', versions: [expect.objectContaining({ version: 1, comment: 'Mise en service' })] });
 
     // La sécurité prime sur l'épinglage : application en quarantaine → écart bloquant.
     run("UPDATE tools SET status = 'quarantined' WHERE id = ?", [app.ref]);

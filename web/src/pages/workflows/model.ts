@@ -60,7 +60,7 @@ export interface AgentDocument {
 
 export type Step = Base &
   (
-    | { type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; on_error?: OnError }
+    | { type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; save_to?: string; save_path?: Value; on_error?: OnError }
     | { type: 'for_each'; items: Value; as: string; steps: Step[]; collect?: { item: boolean; columns: Record<string, Value> } }
     | { type: 'if'; condition: Condition; then: Step[]; else: Step[] }
     | { type: 'set'; values: Record<string, Value> }
@@ -231,6 +231,8 @@ export interface CatalogOperation {
   effect: string;
   input: Record<string, InputField>;
   fields: string[];
+  /** L'opération renvoie un fichier (ADR-005) : types en clair ; absent sinon. */
+  file?: string | null;
   /** Délai (s) et nouvelles tentatives par défaut du connecteur. */
   timeoutS?: number;
   retries?: number;
@@ -611,8 +613,11 @@ function stepFields(s: Step, catalog: Catalog | null): string[] {
 
 function ownFields(s: Step, catalog: Catalog | null): string[] {
   switch (s.type) {
-    case 'connector':
-      return catalog?.operations.find((o) => o.ref === s.operation)?.fields ?? [];
+    case 'connector': {
+      const op = catalog?.operations.find((o) => o.ref === s.operation);
+      if (op?.file) return ['fichier', 'fichier.nom', 'fichier.chemin', 'fichier.emplacement', 'fichier.type', 'fichier.taille', 'fichier.simule', 'reponse'];
+      return op?.fields ?? [];
+    }
     case 'read_file':
       return ['content', 'name', 'path', 'size', ...(s.as === 'csv' || s.as === 'excel' ? ['columns', 'rowCount'] : []), ...(s.as === 'excel' ? ['sheet', 'sheets'] : []), ...(s.as === 'pdf' ? ['pages', 'pageCount'] : [])];
     case 'write_file':

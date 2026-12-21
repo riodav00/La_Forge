@@ -12,7 +12,7 @@ import type { LlmRequest } from '../src/llm/types.ts';
 import { loadModules } from '../src/modules/registry.ts';
 import { platformCapabilities, savePlatformCapabilities } from '../src/core/capabilities.ts';
 import { createSession, pendingJob, sessionView } from '../src/pipeline/orchestrator.ts';
-import { markChoosable, pendingTriage, scenarioLevel, TRIAGE_MAX_ROUNDS } from '../src/pipeline/triage.ts';
+import { checkProposal, markChoosable, pendingTriage, scenarioLevel, TRIAGE_MAX_ROUNDS } from '../src/pipeline/triage.ts';
 import { saveStudioSettings, STUDIO_DEFAULTS } from '../src/studio/settings.ts';
 import { pendingAssistant } from '../src/workflows/assistant.ts';
 import { saveWorkflowSettings, workflowSettings } from '../src/workflows/settings.ts';
@@ -226,6 +226,18 @@ describe('Assistant de conception', () => {
     } finally {
       saveStudioSettings({ ...STUDIO_DEFAULTS, enabled: false });
     }
+  });
+
+  it("outil existant : l'identifiant est reconnu avec ou sans type ni crochets, comme dans la liste « Outils existants »", () => {
+    const candidates = [{ kind: 'app' as const, id: 't_abc', name: 'Tableau', description: '', owned: true, catalog: false }];
+    const scenario = (ref: string) => ({ id: ref, title: ref, summary: '', components: [{ kind: 'app' as const, action: 'reuse' as const, ref, name: '', role: 'r' }], exchanges: '', flows: [], confidence: 80, covers: [], not_covered: [], ai_reason: '', request: '' });
+    const p = checkProposal(
+      { status: 'proposal', questions: [], choices: [], scenarios: ['app:t_abc', '[app:t_abc]', 'agent:t_abc', 't_zzz'].map(scenario), recommended: 'app:t_abc' },
+      candidates,
+      60,
+    );
+    expect(p.scenarios.map((s) => s.title)).toEqual(['app:t_abc', '[app:t_abc]']);
+    expect(p.dropped.map((d) => d.title)).toEqual(['agent:t_abc', 't_zzz']);
   });
 
   it("un écran et un traitement automatique : la solution est le seul scénario qui répond au besoin", async () => {

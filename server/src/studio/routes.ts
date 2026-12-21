@@ -55,6 +55,7 @@ import { agentCatalog } from './design.ts';
 import { forgeFunctions } from './tools.ts';
 import { agentBrief, agentNeeds, needsOfTools } from './lookup.ts';
 import { readOutput } from './outputs.ts';
+import { assertNotSolutionOwned } from '../core/solutionGuard.ts';
 
 function requireStudio() {
   if (!studioSettings().enabled) throw new UserError("Les agents IA ne sont pas ouverts par l'administration.", 403, 'studio_disabled');
@@ -379,6 +380,7 @@ export function studioRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     requireStudio();
     const a = editableAgent((req.params as { id: string }).id, user);
+    assertNotSolutionOwned('agent', a.id);
     const body = z
       .object({ spec: z.unknown(), baseVersion: z.number().int(), comment: z.string().max(200).optional(), confirmImpact: z.boolean().optional() })
       .parse(req.body);

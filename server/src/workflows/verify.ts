@@ -524,6 +524,9 @@ function checkConnectorStep(s: Extract<Step, { type: 'connector' }>, doc: Connec
   // Un connecteur réservé à certains types d'outils ne s'ouvre aux workflows que s'il les cite (« workflows »).
   if (!connectorUsableBy(c, 'workflows')) err(s.id, `Le connecteur « ${c.name} » est réservé à certains outils : il n'est pas ouvert aux workflows`);
   for (const name of Object.keys(s.input)) if (!(name in op.input)) err(s.id, `Paramètre « ${name} » inconnu de l'opération « ${op.label} »`);
+  // Fichier renvoyé (ADR-005) : déposé dans un emplacement ; une autre opération ne dépose rien.
+  if (op.output.file && !s.save_to) err(s.id, `« ${op.label} » renvoie un fichier : choisissez l'emplacement où le déposer`);
+  if (!op.output.file && (s.save_to || s.save_path)) err(s.id, `« ${op.label} » ne renvoie pas de fichier : rien à déposer`);
   for (const [name, f] of Object.entries(op.input)) {
     const v = s.input[name];
     const empty = !v || (v.kind === 'literal' && (v.value === null || v.value === '')) || (v.kind === 'template' && !v.text.trim());
@@ -609,6 +612,7 @@ export function safetyChecks(plan: Plan, doc: ConnectorsDoc = currentConnectors(
     }
     if (s.type === 'list_files') pathValue(s, 'sous-dossier', s.folder);
     if (s.type === 'agent') pathValue(s, 'sous-dossier', s.files_folder);
+    if (s.type === 'connector') pathValue(s, 'fichier', s.save_path);
     if (s.type === 'read_file' || s.type === 'write_file') pathValue(s, 'fichier', s.path);
     if (s.type === 'move_file') {
       pathValue(s, 'fichier', s.path);
@@ -784,7 +788,8 @@ export function describePlan(plan: Plan, doc: ConnectorsDoc = currentConnectors(
           const params = Object.entries(s.input).map(([k, v]) => `${k} = ${valueText(v)}`);
           const verb = found?.operation.effect === 'write' ? 'Modifier dans' : 'Interroger';
           const note = found?.operation.effect === 'write' ? ' (modification du service, non faite en simulation)' : '';
-          lines.push({ depth, text: `${verb} ${label}${params.length ? ` avec ${params.join(', ')}` : ''}${note}.` });
+          const saved = s.save_to ? ` ; le fichier renvoyé est déposé dans « ${loc(s.save_to)} »${s.save_path ? ` sous ${valueText(s.save_path)}` : ''}` : '';
+          lines.push({ depth, text: `${verb} ${label}${params.length ? ` avec ${params.join(', ')}` : ''}${note}${saved}.` });
           break;
         }
         case 'agent': {

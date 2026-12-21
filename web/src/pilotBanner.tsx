@@ -32,3 +32,23 @@ export function PilotBanner({ kind, param }: { kind: 'app' | 'workflow' | 'agent
     </div>
   );
 }
+
+/**
+ * Bandeau d'un composant qui appartient à une solution (ADR-004, décision 23) : il ne se modifie que depuis elle ; on
+ * peut l'utiliser, le réemployer ou le copier.
+ */
+export function OwnerBanner({ kind }: { kind: 'app' | 'workflow' | 'agent' }) {
+  const { id } = useParams();
+  const [owner, setOwner] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    if (id) void api<{ owner: typeof owner }>(`/api/solutions/owner-of?kind=${kind}&id=${encodeURIComponent(id)}`).then((r) => setOwner(r.owner), () => setOwner(null));
+  }, [kind, id]);
+  if (!owner) return null;
+  return (
+    <div className="message info bandeau-pilote">
+      {kind === 'app' ? 'Cette application appartient' : kind === 'workflow' ? 'Ce workflow appartient' : 'Cet agent IA appartient'} à la solution{' '}
+      <Link to={`/solutions/${owner.id}`}>« {owner.name} »</Link> : {kind === 'app' ? 'elle' : 'il'} se modifie depuis son dossier (onglet Besoin, « Clarifier ou
+      faire évoluer le besoin »), ou après l'en avoir détaché{kind === 'app' ? 'e' : ''}. Vous pouvez toujours l'utiliser, le réemployer ou le copier.
+    </div>
+  );
+}

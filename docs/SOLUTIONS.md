@@ -19,7 +19,8 @@ Noms gardés dans le code et l'API : `triage` (table `triage_sessions`, routes `
 1. **Comprendre.** L'utilisateur décrit son besoin et peut joindre des fichiers d'exemple. L'IA tient le **cahier du
    besoin** en 8 sections : qui l'utilise, ce qui déclenche, données de départ, règles de gestion, résultats attendus,
    volumes et fréquence, cas particuliers, qui voit quoi. Chaque section est *claire*, *hypothèse* ou *à préciser*. Le
-   cahier s'affiche à côté de la conversation (au-dessus sur un écran étroit).
+   cahier s'affiche à côté de la conversation (au-dessus sur un écran étroit). Une hypothèse se confirme d'un clic
+   (« Je confirme ») : la section devient claire, l'IA ne la remet plus en hypothèse.
 2. **Questions.** Tant que le besoin n'est pas clair, l'IA pose des séries de 1 à 3 questions à choix (même
    présentation que pour les applications et les workflows). Il n'y a pas de limite fixe de séries ; un garde-fou de
    6 séries oblige ensuite l'IA à proposer avec des hypothèses.
@@ -33,7 +34,13 @@ Noms gardés dans le code et l'API : `triage` (table `triage_sessions`, routes `
    règles). Le résultat est affiché : « L'IA est-elle nécessaire à l'usage ? », avec les vérifications.
 5. **Scénarios.** L'IA propose 2 ou 3 scénarios, dont toujours au moins un sans solution. Chacun : composants (créer,
    adapter, réutiliser), échanges entre eux, indice de confiance (0 à 100), ce qu'il couvre et ce qu'il ne couvre pas,
-   raison de l'agent IA s'il y en a un, demande de création.
+   raison de l'agent IA s'il y en a un, demande de création. Un scénario à plusieurs composants porte ses **échanges
+   structurés** (`flows` : de, vers, quoi ; « user » pour l'utilisateur, `c1…cN` pour les composants, un libellé court
+   pour une source ou un dossier). La Forge en dessine le **schéma** (`web/src/solutionDiagram.tsx`), sur la carte du
+   scénario et dans l'onglet « Architecture » du dossier.
+6. **Besoin clair avant une solution.** Une solution ne se fabrique que sur un cahier entièrement clair : le bouton du
+   scénario reste verrouillé (« Clarifiez d'abord le besoin (N points) ») et le serveur refuse (409, code `brief`). Un
+   outil simple (application ou workflow seul) peut partir avec des hypothèses : sa conversation sert à les lever.
 
 ### Ce que la Forge vérifie, sans IA
 
@@ -174,16 +181,16 @@ alors l'arbitrage, signalé sur le dossier et par un avis. Les autres composants
   À l'enveloppe, l'architecte s'arrête et le signale. Si l'on tranche en donnant un montant, l'enveloppe est relevée.
 - **Reprendre la main.** Le bouton figure sur le dossier et sur le bandeau des conversations pilotées (demande d'outil,
   workflow, conception d'agent). Le pilotage s'arrête et chaque conversation se poursuit avec l'utilisateur.
-- **Fin.** Quand tous les composants sont prêts, la solution passe « en essai » et les essais d'assemblage se lancent
-  (lot 5).
+- **Fin.** Quand tous les composants sont prêts, la solution passe « en recette » et les contrôles se lancent (lot 5).
 - **Redémarrage.** Au démarrage du serveur, le pilotage des solutions pilotées reprend.
 
 Limite : en mode piloté, les conversations ne sont pas verrouillées. L'utilisateur peut y écrire, ce qui revient à
 reprendre la main sur ce composant.
 
-## Essais d'assemblage et mise en service (lot 5)
+## Contrôles, recette et mise en service (lot 5, complément du 2026-12-21)
 
-Les essais se lancent à la fin d'une fabrication pilotée. On peut aussi les lancer depuis l'onglet « Essais ». Code :
+L'onglet « Contrôles et recette » enchaîne deux étapes. Les **contrôles** se lancent à la fin d'une fabrication
+pilotée ; « Relancer les contrôles » les rejoue. Code :
 `server/src/solutions/assembly.ts`. Ils n'utilisent **pas d'IA**. Un écart (rouge) bloque la mise en service ; un
 point « à surveiller » (orange) la laisse possible.
 
@@ -200,8 +207,37 @@ point « à surveiller » (orange) la laisse possible.
 Pour une simulation, chaque entrée reçoit dans l'ordre : le paramètre de la solution de même nom, sinon la valeur par
 défaut, sinon un exemple.
 
-**Mise en service.** Elle demande des essais sans écart. Elle fige une version (`solution_versions`) et passe la
-solution « en service ». Plus tard, « Publier une nouvelle version » fige une nouvelle version après de nouveaux essais.
+**Recette, obligatoire.** Les contrôles disent que les composants s'accordent, pas que la solution répond au besoin. La
+recette, si : un point par section utile du cahier (déclencheur, résultats, règles, cas particuliers, accès), que
+l'utilisateur valide (« Conforme ») ou refuse avec une remarque d'au moins 5 caractères. Un point refusé propose
+« Faire évoluer le besoin » : la conversation de la solution s'ouvre, la remarque déjà saisie. La recette est attachée
+aux versions épinglées : si l'une change, elle est à refaire.
+
+**Mise en service.** Elle demande des contrôles sans écart et une recette entièrement validée (sinon 409, code
+`recette`). Elle fige une version (`solution_versions`) et passe la solution « en service ». Il n'y a plus de version
+manuelle : la version naît de la mise en service, d'une évolution ou d'une montée de version, avec un commentaire
+automatique (« Mise en service », « Remise en service », « Évolution : … »).
+
+## Conversation et évolution d'une solution (complément du 2026-12-21)
+
+- **La conversation appartient à la solution.** La conversation de conception est rattachée à la solution
+  (`triage_sessions.solution_id`) et n'est jamais purgée tant que la solution n'est pas dissoute. L'onglet « Besoin »
+  la rouvre (« Clarifier ou faire évoluer le besoin »). En mode solution, l'assistant ne propose plus de scénarios : il
+  met le cahier à jour et pose ses questions.
+- **Évolution.** Quand le cahier a changé et qu'il est entièrement clair, « Faire évoluer la solution » demande à
+  l'architecte ce qui change pour chaque composant (prompt `prompts/conception.evolution.yaml`, code
+  `server/src/solutions/evolution.ts`). Le plan s'affiche dans l'onglet « Avancement » : composants à reprendre, avec
+  ce qui change, et composants réemployés que la solution ne modifie pas. « Lancer l'évolution » reprend chaque
+  composant concerné par une nouvelle version, en fabrication pilotée ; viennent ensuite les contrôles, la recette, et
+  la mise en service crée la nouvelle version de la solution. Sans composant à reprendre, seul le cahier est mis à jour.
+- **Lien fort.** Un composant créé pour la solution, ou copié pour elle, lui **appartient** (`solution_components.owned`).
+  Une fois prêt, il ne se modifie que depuis la solution : les fabriques (application, workflow, agent) refusent
+  (409, code `solution`) et sa page affiche un bandeau. Il reste utilisable, réemployable et copiable.
+  « Détacher » (carte du composant) le rend indépendant : la solution le traite alors comme un composant réemployé
+  (versions épinglées, montée de version après analyse d'impact). Un composant réemployé n'est jamais modifié par une
+  solution.
+
+
 
 ## Vie de la solution (lot 6)
 
@@ -225,7 +261,7 @@ L'onglet « Vie » du dossier est réservé au concepteur. Code : `server/src/so
   - pour une application : workflows déclarés ;
   - pour un agent : forme de réponse et accès (même analyse que les agents).
 
-  La montée rejoue ensuite les essais d'assemblage. En cas d'écart, l'ancienne version reste épinglée. Si la solution
+  La montée rejoue ensuite les contrôles. En cas d'écart, l'ancienne version reste épinglée. Si la solution
   est en service, une nouvelle version de la solution est figée.
 - **Adoption.** L'onglet indique le nombre de personnes qui utilisent la solution et, par composant :
   - les utilisateurs de l'application ;
@@ -237,9 +273,12 @@ L'onglet « Vie » du dossier est réservé au concepteur. Code : `server/src/so
 - Une application lancée hors de la Forge (fichier téléchargé) ne lance pas de workflow : `forge.workflow` exige la
   Forge.
 - L'épinglage s'applique aux workflows lancés par une application. Un agent sollicité utilise sa version courante, et la
-  montée de version d'un agent sert à suivre et à rejouer les essais.
+  montée de version d'un agent sert à suivre et à rejouer les contrôles.
 - En mode piloté, les conversations des fabriques restent modifiables. Écrire dans une conversation revient à reprendre
   la main sur ce composant.
+- Pendant une évolution, une application reprise sert sa nouvelle version dès qu'elle est publiée par sa fabrique : une
+  application sert toujours sa version courante. Les workflows, eux, restent à la version épinglée jusqu'à la mise en
+  service.
 - Les espaces de stockage restent ceux des applications. Le dossier de la solution réunit les résultats des
   exécutions.
 - Le savoir-faire `html-app` enregistré en base avant le lot 2 doit recevoir la capacité `workflow`

@@ -26,7 +26,7 @@ export interface OperationDef {
   /** « write » : modifie le service ; jamais ouvert aux applications, confirmé dans les agents, non fait en simulation. */
   effect?: 'read' | 'write';
   input: Record<string, InputDef>;
-  output: { pick?: string[]; fields?: string[] };
+  output: { pick?: string[]; fields?: string[]; file?: FileOutput };
   withFolderData?: boolean;
   example?: Record<string, unknown>;
 }
@@ -99,6 +99,8 @@ export interface TestResult {
   status: number;
   durationMs: number;
   bytes: number;
+  /** Fichier reconnu par la Forge (opération « fichier ») : description, pas le contenu. */
+  file?: { name: string; type: string; size: number };
 }
 
 export const AUTH_LABEL: Record<string, string> = {
@@ -137,3 +139,19 @@ export function emptyConnector(): ConnectorDef {
 export function emptyOperation(n: number): OperationDef {
   return { id: n === 1 ? 'rechercher' : `operation_${n}`, label: '', description: '', method: 'GET', path: '/', input: {}, output: {}, withFolderData: false };
 }
+
+/** Opération qui renvoie un fichier (ADR-005). */
+export type FileFamily = 'data' | 'office' | 'pdf';
+export interface FileOutput {
+  /** Champ de la réponse JSON qui contient le fichier encodé ; absent : la réponse est le fichier. */
+  field?: string;
+  encoding?: 'base64' | 'base64url';
+  nameField?: string;
+  types?: FileFamily[];
+  maxKb?: number;
+}
+export const FILE_FAMILIES: [FileFamily, string][] = [
+  ['data', 'Données (CSV, TSV, texte, JSON, XML)'],
+  ['office', 'Documents bureautiques (Word, Excel, PowerPoint, OpenDocument)'],
+  ['pdf', 'PDF'],
+];

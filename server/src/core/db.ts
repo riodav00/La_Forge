@@ -663,6 +663,8 @@ function migrate(d: DatabaseSync): void {
   }
   // Appels de connecteurs faits par une exécution de workflow (ADR-002).
   if (!columns('connector_calls').includes('workflow_run_id')) d.exec('ALTER TABLE connector_calls ADD COLUMN workflow_run_id INTEGER');
+  // ADR-005 : type reconnu d'un fichier renvoyé par un connecteur (csv, xlsx, pdf…), jamais son contenu.
+  if (!columns('connector_calls').includes('file_type')) d.exec('ALTER TABLE connector_calls ADD COLUMN file_type TEXT');
   // Assistant de conception en tâche de fond : état et avancement.
   if (!columns('triage_sessions').includes('brief'))
     d.exec(`ALTER TABLE triage_sessions ADD COLUMN brief TEXT;
@@ -703,6 +705,17 @@ function migrate(d: DatabaseSync): void {
   if (!columns('solutions').includes('tests')) d.exec('ALTER TABLE solutions ADD COLUMN tests TEXT');
   if (!columns('solutions').includes('piloted')) d.exec('ALTER TABLE solutions ADD COLUMN piloted INTEGER NOT NULL DEFAULT 0');
   if (!columns('solution_components').includes('escalation')) d.exec('ALTER TABLE solution_components ADD COLUMN escalation TEXT');
+  // Complément ADR-004 (décisions 20 à 25) : conversation rattachée, évolution, recette, lien fort.
+  if (!columns('triage_sessions').includes('solution_id')) d.exec('ALTER TABLE triage_sessions ADD COLUMN solution_id TEXT');
+  if (!columns('solutions').includes('evolution')) d.exec('ALTER TABLE solutions ADD COLUMN evolution TEXT');
+  if (!columns('solutions').includes('recette')) d.exec('ALTER TABLE solutions ADD COLUMN recette TEXT');
+  if (!columns('solution_components').includes('owned')) {
+    d.exec('ALTER TABLE solution_components ADD COLUMN owned INTEGER NOT NULL DEFAULT 0');
+    // Composants déjà fabriqués par une solution : ils lui appartiennent (lien fort).
+    d.exec("UPDATE solution_components SET owned = 1 WHERE action = 'create'");
+  }
+  if (!columns('solution_components').includes('base_version')) d.exec('ALTER TABLE solution_components ADD COLUMN base_version INTEGER');
+  if (!columns('solution_components').includes('change')) d.exec('ALTER TABLE solution_components ADD COLUMN change TEXT');
   d.exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(workflow_run_id);
           CREATE INDEX IF NOT EXISTS idx_llm_calls_user ON llm_calls(user_id, at);

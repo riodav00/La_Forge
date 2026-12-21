@@ -38,6 +38,7 @@ import { profileFile } from '../src/pipeline/profile.ts';
 import { buildAnalyzeRequest, buildAnswerRequest, buildDataBlock, buildReviewRequest, type FileContent } from '../src/pipeline/prompts.ts';
 import { architectRequest } from '../src/solutions/pilot.ts';
 import { analysisRequest } from '../src/solutions/life.ts';
+import { evolutionRequest } from '../src/solutions/evolution.ts';
 import { buildTriageRequest, emptyBrief, type Candidate, type CreationCard } from '../src/pipeline/triage.ts';
 import { analysisPrompt, buildPrompt, buildRequest as buildWorkflowRequest, workflowContext, type WorkflowSkill } from '../src/workflows/assistant.ts';
 import type { Plan } from '../src/workflows/plan.ts';
@@ -247,6 +248,25 @@ describe("architecte d'une solution", () => {
     ]);
     const b = analysisRequest(solution, list, []);
     await expect(`${flat(a)}\n\n----- sans constat -----\n\n${flat(b).split('Diagnostic de la Forge')[1]}`).toMatchFileSnapshot(golden('conception-diagnostic'));
+  });
+});
+
+describe('évolution d’une solution', () => {
+  it('composants fabriqués et réemployés, cahier avant et après', async () => {
+    const before = emptyBrief();
+    before.resultats = { state: 'clair', text: 'Totaux par mois' };
+    const after = { ...before, resultats: { state: 'clair' as const, text: 'Totaux par mois et par fournisseur' } };
+    const req = evolutionRequest(
+      { name: 'Dépenses', description: 'Factures et tableau de bord', architecture: JSON.stringify({ summary: 'Un agent lit les factures, une application les affiche.', exchanges: 'L’application confie chaque facture à l’agent.' }) },
+      before,
+      after,
+      [
+        { id: 3, kind: 'agent', name: 'Lecteur de factures', role: 'Lit chaque facture', owned: 1 },
+        { id: 4, kind: 'app', name: 'Tableau de bord', role: 'Affiche les dépenses', owned: 1 },
+        { id: 5, kind: 'workflow', name: 'Archivage', role: '', owned: 0 },
+      ],
+    );
+    await expect(flat(req)).toMatchFileSnapshot(golden('conception-evolution'));
   });
 });
 
@@ -461,6 +481,18 @@ describe('aide-moi à choisir', () => {
           candidates,
           threshold: 60,
           justification: true,
+        }),
+      ),
+      // Conversation d'une solution existante (décision 21) : mise à jour du cahier, sans scénarios ; hypothèse confirmée.
+      flat(
+        buildTriageRequest({
+          cards,
+          messages: [{ role: 'user', text: 'Je veux aussi la répartition par fournisseur' }],
+          profiles: [],
+          mustPropose: false,
+          brief: { ...brief, regles: { state: 'clair', text: 'Montants hors taxes', confirmed: true } },
+          threshold: 60,
+          solution: { name: 'Tableau de bord des dépenses', components: ['- application « Tableau de bord » : affiche les dépenses', '- agent IA « Lecteur de factures » : lit chaque facture'] },
         }),
       ),
     ].join('\n-----\n');

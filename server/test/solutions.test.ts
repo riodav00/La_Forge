@@ -79,7 +79,27 @@ describe('Solutions', () => {
     let t = (await as('POST', '/api/triage', { message: 'Une application pour saisir les demandes, et chaque nuit un traitement automatique qui les regroupe dans un fichier' })).json();
     await pendingTriage(t.id);
     t = (await as('GET', `/api/triage/${t.id}`)).json();
-    const s = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
+    let s = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
+    // Décision 20 : pas de solution tant que le cahier n'est pas entièrement clair.
+    expect(t.unclear.length).toBeGreaterThan(0);
+    const blocked = await as('POST', `/api/triage/${t.id}/create`, { scenarioId: s.id });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json()).toMatchObject({ code: 'brief' });
+    expect(blocked.json().error).toContain('Reste à clarifier');
+    // Une hypothèse se confirme d'un clic ; une section vide demande une réponse.
+    const confirmed = (await as('POST', `/api/triage/${t.id}/brief/regles/confirm`, {})).json();
+    expect(confirmed.brief.regles).toMatchObject({ state: 'clair', confirmed: true });
+    expect((await as('POST', `/api/triage/${t.id}/brief/volumes/confirm`, {})).statusCode).toBe(400);
+    await as('POST', `/api/triage/${t.id}/message`, { message: 'Une dizaine de demandes par jour, rien de particulier [[mock:clair]]' });
+    await pendingTriage(t.id);
+    t = (await as('GET', `/api/triage/${t.id}`)).json();
+    expect(t.unclear).toEqual([]);
+    s = t.proposal.scenarios.find((x: { solution: boolean }) => x.solution);
+    expect(s.flows).toEqual([
+      { from: 'user', to: 'c1', what: 'saisit les demandes' },
+      { from: 'c1', to: 'c2', what: 'lance le traitement' },
+      { from: 'c2', to: 'Dossier Résultats', what: 'dépose les résultats' },
+    ]);
     const r = await as('POST', `/api/triage/${t.id}/create`, { scenarioId: s.id });
     expect(r.statusCode).toBe(200);
     expect(r.json().kind).toBe('solution');
@@ -132,9 +152,20 @@ describe('Solutions', () => {
     expect(v.components[1]).toMatchObject({ status: 'ready', ref: 't-sol-app', pinnedVersion: 1 });
     expect(v.events.map((e: { kind: string }) => e.kind)).toEqual(expect.arrayContaining(['ready', 'build']));
 
-    // Une nouvelle version du workflow n'est pas prise d'office : l'application lance la version épinglée.
+    // Lien fort (décision 23) : prêt, le workflow fabriqué par la solution ne se modifie plus directement.
     const now = (await as('GET', `/api/workflows/${wf}`)).json();
     const changed = { ...PLAN, steps: [...PLAN.steps, { id: 'nouveau', type: 'output', label: 'Nouveau', value: ref('inputs.service') }] };
+    expect(v.components[0].owned).toBe(true);
+    expect((await as('GET', `/api/solutions/owner-of?kind=workflow&id=${wf}`)).json().owner).toMatchObject({ id: solutionId });
+    const direct = await as('PUT', `/api/workflows/${wf}`, { plan: changed, baseVersion: now.currentVersion });
+    expect(direct.statusCode).toBe(409);
+    expect(direct.json()).toMatchObject({ code: 'solution', error: expect.stringContaining('appartient à la solution') });
+    expect((await as('POST', `/api/workflows/${wf}/assistant`, { message: 'Ajoute une étape' })).statusCode).toBe(409);
+    // Détaché, il vit seul (lien faible) : la solution garde sa version épinglée.
+    v = (await as('POST', `/api/solutions/${solutionId}/components/${v.components[0].id}/detach`, {})).json();
+    expect(v.components[0].owned).toBe(false);
+    expect(v.events[0].text).toContain('détaché');
+    // Une nouvelle version du workflow n'est pas prise d'office : l'application lance la version épinglée.
     expect((await as('PUT', `/api/workflows/${wf}`, { plan: changed, baseVersion: now.currentVersion })).statusCode).toBe(200);
     v = (await as('GET', `/api/solutions/${solutionId}`)).json();
     expect(v.components[0]).toMatchObject({ pinnedVersion: pinned, newer: true });

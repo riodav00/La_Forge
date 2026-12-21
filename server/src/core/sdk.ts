@@ -29,7 +29,7 @@ export function forgeSdk(): { content: string; sha256: string } {
  * capacités. Elle observe les erreurs et les signale à la Forge ; vérifiée par empreinte, non analysée (postMessage).
  */
 export const WATCH_ATTR = 'data-forge-watch';
-export const WATCH_VERSION = '2';
+export const WATCH_VERSION = '3';
 
 let cachedWatch: { content: string; sha256: string } | undefined;
 
@@ -46,7 +46,10 @@ let previousWatch: Map<string, number> | undefined;
  */
 export function acceptedWatchVersion(hash: string): number | null {
   if (hash === forgeWatch().sha256) return Number(WATCH_VERSION);
-  previousWatch ??= new Map([[readSdk('forge-watch-1.js').sha256, 1]]);
+  previousWatch ??= new Map([
+    [readSdk('forge-watch-1.js').sha256, 1],
+    [readSdk('forge-watch-2.js').sha256, 2],
+  ]);
   return previousWatch.get(hash) ?? null;
 }
 

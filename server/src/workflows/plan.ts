@@ -170,7 +170,7 @@ export const ERROR_KINDS = ['timeout', 'network', 'quota', 'daily_quota', 'not_f
 export const RECOVERABLE_STEPS = ['connector', 'list_files', 'read_file', 'write_file', 'append_file', 'move_file', 'agent'] as const;
 
 export type Step =
-  | { id: string; title?: string; type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; on_error?: OnError }
+  | { id: string; title?: string; type: 'connector'; operation: string; input: Record<string, Value>; timeout_s?: number; retries?: number; save_to?: string; save_path?: Value; on_error?: OnError }
   | { id: string; title?: string; type: 'for_each'; items: Value; as: string; steps: Step[]; collect?: Collect }
   | { id: string; title?: string; type: 'if'; condition: Condition; then: Step[]; else: Step[] }
   | { id: string; title?: string; type: 'set'; values: Record<string, Value> }
@@ -385,6 +385,12 @@ export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
         /** Délai de réponse (secondes) et nouvelles tentatives : à la place des réglages du connecteur. */
         timeout_s: z.number().int().min(1).max(60).optional(),
         retries: z.number().int().min(0).max(3).optional(),
+        /**
+         * Opération qui renvoie un fichier (ADR-005) : emplacement où le déposer (nouveau nom s'il existe), et chemin
+         * facultatif dans l'emplacement (sinon, le nom donné par le service). L'extension est celle du type reconnu.
+         */
+        save_to: name('Emplacement').optional(),
+        save_path: ValueSchema.optional(),
         ...recoverable,
       })
       .strict(),
@@ -780,6 +786,8 @@ export function stepLocations(step: Step): { location: string; need: 'read' | 'w
     case 'write_file':
     case 'append_file':
       return [{ location: step.location, need: 'write' }];
+    case 'connector':
+      return step.save_to ? [{ location: step.save_to, need: 'write' }] : [];
     case 'agent':
       return [
         ...[...new Set(step.documents.map((d) => d.location))].map((location) => ({ location, need: 'read' as const })),

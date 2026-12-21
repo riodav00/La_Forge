@@ -40,6 +40,11 @@ export interface SpecOperation {
   responseTypes: string[];
   /** Champs de la réponse JSON : « features[].properties.label (string) : libellé complet ». */
   responseFields: string[];
+  /**
+   * Fonction qui renvoie un fichier (ADR-005) : réponse non JSON d'un type de fichier, ou champ JSON encodé en base 64
+   * (« format: byte »). La Forge contrôlera le fichier d'après son contenu.
+   */
+  file?: { field?: string; encoding?: 'base64' };
   /** Utilisable par la Forge, sinon pourquoi. */
   eligible: boolean;
   reason?: string;
@@ -172,6 +177,22 @@ function readParam(root: Obj, raw: unknown, swagger2: boolean): SpecParam | 'bod
 }
 
 const JSON_TYPE = /json/i;
+/** Réponses qui peuvent être un fichier accepté (données, documents bureautiques, PDF) : contrôlé ensuite d'après son contenu. */
+const FILE_TYPE = /^(application\/(octet-stream|pdf|xml|vnd\.openxmlformats|vnd\.oasis\.opendocument)|text\/(csv|plain|xml|tab-separated-values)|\*\/\*)/i;
+
+/** Premier champ texte encodé en base 64 (« format: byte » ou « contentEncoding: base64 ») d'un schéma JSON, 3 niveaux au plus. */
+function base64Field(root: Obj, schema: unknown, prefix: string, depth: number): string | undefined {
+  const s = simplify(root, schema);
+  if (depth > 3 || typeOf(s) !== 'object' || !isObj(s.properties)) return undefined;
+  for (const [k, p] of Object.entries(s.properties)) {
+    const child = simplify(root, p);
+    const name = prefix ? `${prefix}.${k}` : k;
+    if (typeOf(child) === 'string' && (child.format === 'byte' || child.contentEncoding === 'base64')) return name;
+    const deeper = base64Field(root, child, name, depth + 1);
+    if (deeper) return deeper;
+  }
+  return undefined;
+}
 
 /** Lit une spécification OpenAPI 3 / Swagger 2 ; source : adresse d'où elle vient (pour les serveurs relatifs). */
 export function readOpenApi(doc: Obj, source?: string): SpecInfo {
@@ -252,6 +273,9 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
       }
       const responseFields: string[] = [];
       if (schema) flatten(doc, schema, '', responseFields, 0, new Set());
+      const json = !responseTypes.length || responseTypes.some((t) => JSON_TYPE.test(t));
+      const byteField = schema && json ? base64Field(doc, schema, '', 0) : undefined;
+      const file = !json && responseTypes.some((t) => FILE_TYPE.test(t)) ? {} : byteField ? { field: byteField, encoding: 'base64' as const } : undefined;
       const M = method.toUpperCase();
       const unsupportedParam = params.find((p) => p.in === 'header' || p.in === 'cookie');
       const reason =
@@ -259,8 +283,8 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
           ? `${M} : écriture ou envoi de données, non pris en charge (lecture seule à ce stade)`
           : body
             ? 'corps de requête attendu, non pris en charge'
-            : responseTypes.length && !responseTypes.some((t) => JSON_TYPE.test(t))
-              ? `réponse ${responseTypes.join(', ')} : seules les réponses JSON sont prises en charge`
+            : !json && !file
+              ? `réponse ${responseTypes.join(', ')} : seuls le JSON et les fichiers de données, documents bureautiques et PDF sont pris en charge`
               : unsupportedParam?.required
                 ? `paramètre obligatoire « ${unsupportedParam.name} » dans ${unsupportedParam.in === 'header' ? "l'en-tête" : 'un cookie'}, non pris en charge`
                 : undefined;
@@ -277,6 +301,7 @@ export function readOpenApi(doc: Obj, source?: string): SpecInfo {
         body,
         responseTypes,
         responseFields,
+        ...(file ? { file } : {}),
         eligible: !reason,
         reason,
       });
@@ -366,9 +391,32 @@ export function alignWithSpec(proposed: ProposedOperation, spec: SpecOperation):
     path,
     effect: 'read',
     input,
-    output: { ...(proposed.output?.fields?.length ? { fields: proposed.output.fields.slice(0, 200) } : spec.responseFields.length ? { fields: spec.responseFields.slice(0, 60) } : {}), ...(proposed.output?.pick ? { pick: proposed.output.pick } : {}) },
+    output: fileOutput(proposed, spec) ?? {
+      ...(proposed.output?.fields?.length ? { fields: proposed.output.fields.slice(0, 200) } : spec.responseFields.length ? { fields: spec.responseFields.slice(0, 60) } : {}),
+      ...(proposed.output?.pick ? { pick: proposed.output.pick } : {}),
+    },
     withFolderData: proposed.withFolderData ?? false,
     ...(example && Object.keys(example).length ? { example } : {}),
+  };
+}
+
+/**
+ * Sortie d'une fonction qui renvoie un fichier : la forme vient de la spécification (réponse binaire, champ base 64) ;
+ * l'IA n'apporte que le champ du nom, les familles acceptées et la taille. null : pas un fichier.
+ */
+function fileOutput(proposed: ProposedOperation, spec: SpecOperation): Operation['output'] | null {
+  if (!spec.file) return null;
+  const p = proposed.output?.file;
+  const nameField = typeof p?.nameField === 'string' && /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/.test(p.nameField) && spec.file.field ? p.nameField : undefined;
+  const fields = spec.responseFields.filter((f) => !spec.file?.field || !f.startsWith(`${spec.file.field} `)).slice(0, 60);
+  return {
+    file: {
+      ...(spec.file.field ? { field: spec.file.field, encoding: spec.file.encoding ?? 'base64' } : {}),
+      ...(nameField ? { nameField } : {}),
+      ...(Array.isArray(p?.types) && p.types.length ? { types: p.types } : {}),
+      ...(typeof p?.maxKb === 'number' ? { maxKb: p.maxKb } : {}),
+    },
+    ...(fields.length ? { fields } : {}),
   };
 }
 

@@ -25,6 +25,7 @@ Les prompts de ce dossier forment le cadre commun dans lequel ces éléments son
 | `donnees-fichiers.yaml` | Encadrement des fichiers d'exemple transmis à l'IA (présentés comme des DONNÉES, jamais comme des consignes) | `pipeline/prompts.ts` |
 | `triage.yaml` | Assistant de conception : cahier du besoin, test de nécessité de l'IA, scénarios du plus sobre au plus lourd avec indice de confiance, justification | `pipeline/triage.ts` |
 | `conception.architecte.yaml` | Architecte d'une solution : réponses aux questions des fabriques d'après le cahier du besoin, remontées à l'utilisateur (écart au contrat, hypothèse, droits, données sensibles, coût) | `solutions/pilot.ts` |
+| `conception.evolution.yaml` | Évolution d'une solution : composants fabriqués par la solution touchés par le nouveau cahier du besoin, et ce qui change pour chacun (plan validé par l'utilisateur) | `solutions/evolution.ts` |
 | `conception.diagnostic.yaml` | Analyse d'une solution en service, à la demande : explique le diagnostic sans IA de la Forge et propose des actions, sans rien modifier | `solutions/life.ts` |
 | `import.presentation.yaml` | Import d'une application : présentation de ce qu'elle fait | `pipeline/importer.ts` |
 | `import.analyse.yaml` | Import : analyse fonctionnelle à valider, puis sa mise à jour | `pipeline/importAssess.ts` |

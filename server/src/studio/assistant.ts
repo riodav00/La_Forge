@@ -38,6 +38,7 @@ import { createAgent, editableAgent, getAgent, migrateStudio, newId, saveAgent, 
 import { studioSettings } from './settings.ts';
 import { trustScore } from './trust.ts';
 import { agentImpact } from './impact.ts';
+import { assertNotSolutionOwned } from '../core/solutionGuard.ts';
 
 // ------------------------------------------------------------------ Tables
 
@@ -328,6 +329,7 @@ export function createAgentDraft(user: User, message: string, files: SampleFile[
 export function draftForAgent(agentId: string, user: User): string {
   migrate();
   editableAgent(agentId, user);
+  assertNotSolutionOwned('agent', agentId);
   const found = one<{ id: string }>('SELECT id FROM agent_drafts WHERE agent_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 1', [agentId, user.id]);
   if (found) return found.id;
   const id = newId();

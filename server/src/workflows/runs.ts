@@ -34,7 +34,15 @@ const HostArgs = {
   call: z.tuple([
     z.string().max(80),
     z.unknown(),
-    z.object({ timeoutMs: z.number().int().min(CALL_TIMEOUT_MS.min).max(CALL_TIMEOUT_MS.max).optional(), retries: z.number().int().min(0).max(CALL_RETRIES_MAX).optional() }).strict().default({}),
+    z
+      .object({
+        timeoutMs: z.number().int().min(CALL_TIMEOUT_MS.min).max(CALL_TIMEOUT_MS.max).optional(),
+        retries: z.number().int().min(0).max(CALL_RETRIES_MAX).optional(),
+        /** Fichier renvoyé (ADR-005) : emplacement et chemin où le déposer. */
+        saveTo: z.object({ location: text, path: text.nullable() }).strict().optional(),
+      })
+      .strict()
+      .default({}),
   ]),
   list: z.tuple([text, z.object({ folder: text, pattern: text.nullable(), recursive: z.boolean() }).strict()]),
   read: z.tuple([text, text]),
@@ -235,7 +243,21 @@ export function startRun(w: WorkflowRow, version: number, plan: Plan, user: User
     switch (method) {
       case 'call': {
         // Seules les opérations du plan vérifié sont permises (déclaration relue côté serveur, jamais celle du processus).
-        const [operation, input, callOpts] = HostArgs.call.parse(args);
+        const [operation, input, { saveTo, ...callOpts }] = HostArgs.call.parse(args);
+        // Opération qui renvoie un fichier (ADR-005) : contrôlé par la passerelle, déposé ici avec les règles de l'emplacement.
+        if (findOperation(operation)?.operation.output.file) {
+          if (!saveTo) throw new Error("Cette opération renvoie un fichier : choisissez l'emplacement où le déposer");
+          if (!plan.locations.some((l) => l.id === saveTo.location)) throw new Error(`Emplacement « ${saveTo.location} » absent du workflow vérifié`);
+          const wanted = saveTo.path ? saveTo.path.replace(/\\/g, '/') : null;
+          const r = await callOperation(operation, input, { userId: user.id, declared: verification.operations, workflowRunId: runId, ...callOpts, fileName: wanted?.split('/').pop() ?? null });
+          const file = r.file!;
+          const folder = wanted && wanted.includes('/') ? wanted.slice(0, wanted.lastIndexOf('/') + 1) : '';
+          const change = await files.write(saveTo.location, `${folder}${file.name}`, file.data.toString('base64'), 'rename');
+          return {
+            fichier: { nom: change.name, chemin: change.path, emplacement: saveTo.location, type: file.ext, taille: file.size, simule: change.simulated },
+            ...(r.value && typeof r.value === 'object' && Object.keys(r.value).length ? { reponse: r.value } : {}),
+          };
+        }
         // Modification d'un service externe : jamais faite en simulation, signalée à la passerelle en réel (jamais rejouée).
         if (findOperation(operation)?.operation.effect === 'write') {
           if (opts.mode === 'simulation') return { simule: true, operation, message: "Modification non faite : exécution en simulation" };
