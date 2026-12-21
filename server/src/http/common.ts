@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { userFromToken, type User } from '../core/auth.ts';
 import { UserError } from '../pipeline/orchestrator.ts';
+import { LlmConfigError } from '../llm/types.ts';
 
 export const COOKIE = 'forge_sid';
 
@@ -32,6 +33,8 @@ export function isAdvanced(req: FastifyRequest): boolean {
 
 export function sendError(reply: FastifyReply, e: unknown) {
   if (e instanceof UserError) return reply.status(e.status).send({ error: e.message, ...(e.code ? { code: e.code } : {}) });
+  // Service d'IA non configuré (pas de clé attribuée, proxy absent) : le message dit qui contacter.
+  if (e instanceof LlmConfigError) return reply.status(400).send({ error: e.message });
   const err = e as { statusCode?: number; message?: string; name?: string; issues?: unknown };
   if (err?.name === 'ZodError') {
     // Le message nomme les champs refusés et la règle attendue (sinon l'utilisateur ne sait pas quoi corriger).

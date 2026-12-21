@@ -28,7 +28,7 @@ import { canView, getTool } from '../catalog/access.ts';
 import { bm25, findSimilar, words } from '../catalog/similar.ts';
 import { callLlm, providerForUser } from '../llm/gateway.ts';
 import { llmUserMessage } from '../llm/explain.ts';
-import type { LlmRequest } from '../llm/types.ts';
+import { LlmConfigError, type LlmRequest } from '../llm/types.ts';
 import { enabledModules } from '../modules/registry.ts';
 import type { SampleFile } from '../modules/types.ts';
 import { acceptedExtensions } from '../workflows/attachments.ts';
@@ -378,7 +378,10 @@ function startTurn(id: string, user: User, firstTurn: boolean) {
   run("UPDATE triage_sessions SET status = 'working', error = NULL, log = '[]' WHERE id = ?", [id]);
   const job = turn(id, user, firstTurn)
     .catch((e) => {
-      const message = e instanceof UserError ? e.message : "Un problème inattendu est survenu. Renvoyez votre message.";
+      // Service d'IA non configuré pour cette personne (pas de clé, proxy absent) : le message dit quoi faire.
+      const known = e instanceof UserError || e instanceof LlmConfigError;
+      if (!known) console.error(`[triage ${id}]`, e);
+      const message = known ? (e as Error).message : "Un problème inattendu est survenu. Renvoyez votre message.";
       const log = json.parse<ProgressStep[]>(getRow(id)?.log, []);
       run("UPDATE triage_sessions SET status = 'error', error = ?, log = ? WHERE id = ?", [
         message,
